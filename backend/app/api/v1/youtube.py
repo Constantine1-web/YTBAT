@@ -1,0 +1,156 @@
+"""YouTube OAuth connection, private upload, processing status polling, and gated public publishing."""
+
+import secrets
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.auth import AuthenticatedOwner, get_current_owner
+from app.db.models import OAuthCredential, YouTubeUpload
+from app.db.session import get_db
+from app.youtube.client import YouTubeService
+from app.youtube.oauth import YouTubeOAuthManager
+
+router = APIRouter(prefix="/youtube", tags=["youtube"])
+
+
+class OAuthCallbackRequest(BaseModel):
+    code: str
+
+
+@router.get("/connection")
+def get_youtube_connection(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    cred = db.scalar(
+        select(OAuthCredential).where(
+            OAuthCredential.owner_user_id == owner.user_id,
+            OAuthCredential.provider == "youtube",
+        )
+    )
+    if cred is None:
+        return {"connected": False, "channel_id": None, "channel_title": None, "scopes": []}
+    return {
+        "connected": True,
+        "channel_id": cred.channel_id,
+        "channel_title": cred.channel_title,
+        "scopes": cred.scopes,
+        "updated_at": cred.updated_at.isoformat(),
+    }
+
+
+@router.get("/oauth/start")
+def start_youtube_oauth(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    state = f"{owner.user_id}:{secrets.token_urlsafe(16)}"
+    url = YouTubeOAuthManager(db).build_authorization_url(state=state)
+    return {"authorization_url": url, "state": state}
+
+
+@router.post("/oauth/callback")
+def complete_youtube_oauth(
+    payload: OAuthCallbackRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    cred = YouTubeOAuthManager(db).exchange_code_and_store(owner.user_id, payload.code)
+    return {
+        "connected": True,
+        "channel_id": cred.channel_id,
+        "channel_title": cred.channel_title,
+    }
+
+
+@router.get("/uploads")
+def list_youtube_uploads(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    uploads = list(
+        db.scalars(
+            select(YouTubeUpload)
+            .where(YouTubeUpload.owner_user_id == owner.user_id)
+            .order_by(YouTubeUpload.created_at.desc())
+        )
+    )
+    return [
+        {
+            "id": str(u.id),
+            "production_id": str(u.production_id),
+            "youtube_video_id": u.youtube_video_id,
+            "privacy_status": u.privacy_status,
+            "processing_status": u.processing_status,
+            "contains_synthetic_media": u.contains_synthetic_media,
+            "made_for_kids": u.made_for_kids,
+            "submitted_title": u.submitted_title,
+            "youtube_url": u.youtube_url,
+            "uploaded_at": u.uploaded_at.isoformat() if u.uploaded_at else None,
+            "published_at": u.published_at.isoformat() if u.published_at else None,
+        }
+        for u in uploads
+    ]
+
+
+@router.post("/productions/{production_id}/upload-private")
+def upload_production_privately(
+    production_id: UUID,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    service = YouTubeService(db, use_mock=use_mock)
+    upload_rec = service.upload_private(production_id, owner.user_id)
+    return {
+        "upload_id": str(upload_rec.id),
+        "youtube_video_id": upload_rec.youtube_video_id,
+        "privacy_status": upload_rec.privacy_status,
+        "processing_status": upload_rec.processing_status,
+        "youtube_url": upload_rec.youtube_url,
+    }
+
+
+@router.post("/productions/{production_id}/poll-processing")
+def poll_youtube_processing(
+    production_id: UUID,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    upload_rec = db.scalar(
+        select(YouTubeUpload).where(
+            YouTubeUpload.production_id == production_id,
+            YouTubeUpload.owner_user_id == owner.user_id,
+        )
+    )
+    if upload_rec is None:
+        raise HTTPException(status_code=404, detail="Upload record not found.")
+    updated = YouTubeService(db, use_mock=use_mock).poll_processing_status(production_id)
+    return {
+        "youtube_video_id": updated.youtube_video_id,
+        "processing_status": updated.processing_status,
+        "privacy_status": updated.privacy_status,
+    }
+
+
+@router.post("/productions/{production_id}/publish")
+def publish_production_publicly(
+    production_id: UUID,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Explicit Stage 2 server-gated public publish endpoint."""
+    service = YouTubeService(db, use_mock=use_mock)
+    published = service.publish_public(production_id, owner.user_id)
+    return {
+        "youtube_video_id": published.youtube_video_id,
+        "privacy_status": published.privacy_status,
+        "youtube_url": published.youtube_url,
+        "published_at": published.published_at.isoformat() if published.published_at else None,
+    }

@@ -1,0 +1,70 @@
+"""Provider factory resolving explicitly configured providers or explicit test mocks."""
+
+from app.config import Settings, get_settings
+from app.core.exceptions import PaidIntegrationDisabledError
+from app.providers.interfaces import (
+    ImageGenerationProvider,
+    LLMProvider,
+    VideoGenerationProvider,
+    VoiceProvider,
+)
+from app.providers.mocks import (
+    MockImageProvider,
+    MockLLMProvider,
+    MockVideoProvider,
+    MockVoiceProvider,
+)
+
+
+def get_llm_provider(model_name: str | None = None, settings: Settings | None = None, use_mock: bool = False) -> LLMProvider:
+    if use_mock:
+        return MockLLMProvider()
+    cfg = settings or get_settings()
+    if not cfg.google_api_key:
+        raise PaidIntegrationDisabledError("google_gemini (GOOGLE_API_KEY is not configured)")
+    from app.providers.gemini_llm import GeminiLLMProvider
+
+    return GeminiLLMProvider(model_name=model_name, settings=cfg)
+
+
+def get_video_provider(
+    provider_name: str | None = None,
+    model_name: str | None = None,
+    settings: Settings | None = None,
+    use_mock: bool = False,
+) -> VideoGenerationProvider:
+    if use_mock:
+        return MockVideoProvider()
+    cfg = settings or get_settings()
+    if not cfg.video_generation_enabled:
+        raise PaidIntegrationDisabledError("video_generation (VIDEO_GENERATION_ENABLED=false)")
+    target = provider_name or cfg.video_provider
+    if target == "google_veo":
+        from app.providers.video_veo import VertexVeoVideoProvider
+
+        return VertexVeoVideoProvider(model_name=model_name, settings=cfg)
+    from app.providers.video_omni import GeminiOmniVideoProvider
+
+    return GeminiOmniVideoProvider(model_name=model_name, settings=cfg)
+
+
+def get_image_provider(model_name: str | None = None, settings: Settings | None = None, use_mock: bool = False) -> ImageGenerationProvider:
+    if use_mock:
+        return MockImageProvider()
+    cfg = settings or get_settings()
+    if not cfg.image_generation_enabled:
+        raise PaidIntegrationDisabledError("image_generation (IMAGE_GENERATION_ENABLED=false)")
+    from app.providers.image_gemini import GeminiImageProvider
+
+    return GeminiImageProvider(model_name=model_name, settings=cfg)
+
+
+def get_voice_provider(settings: Settings | None = None, use_mock: bool = False) -> VoiceProvider:
+    if use_mock:
+        return MockVoiceProvider()
+    cfg = settings or get_settings()
+    if not cfg.google_cloud_tts_enabled:
+        raise PaidIntegrationDisabledError("google_cloud_tts (GOOGLE_CLOUD_TTS_ENABLED=false)")
+    from app.providers.image_gemini import GoogleCloudTTSProvider
+
+    return GoogleCloudTTSProvider(settings=cfg)

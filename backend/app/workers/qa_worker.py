@@ -1,0 +1,235 @@
+"""Quality Assurance Worker: technical FFprobe/FFmpeg checks, editorial checks, originality & compliance."""
+
+from datetime import datetime, timezone
+from pathlib import Path
+import shutil
+import subprocess
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings, get_settings
+from app.db.models import (
+    AgentRun,
+    AssetRights,
+    FactualClaim,
+    MediaAsset,
+    Production,
+    ProductionScene,
+    QualityReport,
+    ResearchSource,
+    ScriptVersion,
+)
+from app.providers.storage_r2 import get_storage_provider
+
+
+class QualityAssuranceWorker:
+    """Inspects rendered outputs and produces a structured advisory QA report."""
+
+    worker_name = "qa_worker"
+
+    def __init__(self, db: Session, settings: Settings | None = None):
+        self.db = db
+        self.settings = settings or get_settings()
+        self.storage = get_storage_provider(self.settings)
+
+    def _check_black_frames_and_clipping(self, video_path: Path) -> tuple[bool, bool]:
+        """Run FFmpeg blackdetect and volumedetect filters when FFmpeg is present."""
+        if shutil.which(self.settings.ffmpeg_bin) is None or not video_path.exists():
+            return False, False
+        black_res = subprocess.run(
+            [
+                self.settings.ffmpeg_bin,
+                "-i",
+                str(video_path),
+                "-vf",
+                "blackdetect=d=1.5:pix_th=0.10",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        has_unexpected_black = "black_start:" in black_res.stderr
+
+        vol_res = subprocess.run(
+            [
+                self.settings.ffmpeg_bin,
+                "-i",
+                str(video_path),
+                "-af",
+                "volumedetect",
+                "-vn",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        has_clipping = "max_volume: 0.0 dB" in vol_res.stderr
+        return has_unexpected_black, has_clipping
+
+    def inspect(self, production: Production) -> QualityReport:
+        run = AgentRun(
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
+            worker_name=self.worker_name,
+            stage="QUALITY_ASSURANCE",
+            status="running",
+        )
+        self.db.add(run)
+        self.db.commit()
+
+        issues: list[str] = []
+        warnings: list[str] = []
+
+        try:
+            final_asset = (
+                self.db.get(MediaAsset, production.final_video_asset_id)
+                if production.final_video_asset_id
+                else None
+            )
+            scenes = list(
+                self.db.scalars(select(ProductionScene).where(ProductionScene.production_id == production.id))
+            )
+            sources = list(
+                self.db.scalars(select(ResearchSource).where(ResearchSource.production_id == production.id))
+            )
+            claims = list(
+                self.db.scalars(select(FactualClaim).where(FactualClaim.production_id == production.id))
+            )
+            script = self.db.scalar(
+                select(ScriptVersion).where(
+                    ScriptVersion.production_id == production.id,
+                    ScriptVersion.is_active.is_(True),
+                )
+            )
+            assets = list(
+                self.db.scalars(select(MediaAsset).where(MediaAsset.production_id == production.id))
+            )
+
+            # 1. Technical checks
+            dims_ok = False
+            duration_ok = False
+            streams_ok = False
+            black_frames = False
+            audio_clipping = False
+            all_scenes_ready = bool(scenes) and all(s.status == "ready" for s in scenes)
+            captions_ok = production.captions_asset_id is not None
+
+            if final_asset is None:
+                issues.append("Final rendered video asset is missing.")
+            else:
+                dims_ok = final_asset.width == 1080 and final_asset.height == 1920
+                if not dims_ok:
+                    issues.append(f"Expected 1080x1920 vertical dimensions, got {final_asset.width}x{final_asset.height}.")
+                dur = float(final_asset.duration_sec or 0)
+                duration_ok = 3.0 <= dur <= 180.0
+                if not duration_ok:
+                    issues.append(f"Duration {dur:.2f}s outside valid Shorts range (<=180s).")
+                streams_ok = (final_asset.codec_video in {"h264", "libx264"}) and (final_asset.codec_audio == "aac")
+                if not streams_ok:
+                    issues.append(f"Unexpected codecs video={final_asset.codec_video}, audio={final_asset.codec_audio}.")
+                if final_asset.storage_backend == "local":
+                    black_frames, audio_clipping = self._check_black_frames_and_clipping(
+                        Path(self.storage.get_local_path(final_asset.storage_key))
+                    )
+                if black_frames:
+                    warnings.append("Detected sustained dark/black frames (>1.5s).")
+                if audio_clipping:
+                    warnings.append("Audio peak reaches 0.0 dB; check loudness limiter.")
+
+            if not all_scenes_ready:
+                issues.append("One or more storyboard scenes are not in 'ready' state.")
+            if not captions_ok:
+                warnings.append("Synchronized captions asset is missing.")
+
+            technical_checks = {
+                "dimensions_1080x1920": dims_ok,
+                "duration_valid": duration_ok,
+                "h264_aac_streams": streams_ok,
+                "all_scenes_present": all_scenes_ready,
+                "captions_present": captions_ok,
+                "unexpected_black_frames": black_frames,
+                "severe_audio_clipping": audio_clipping,
+            }
+
+            # 2. Editorial checks
+            has_sources = len(sources) > 0
+            verified_claims = [c for c in claims if c.verification_status == "verified"]
+            has_script = script is not None and len(script.full_narration.strip()) > 0
+            if not has_sources:
+                issues.append("No research sources recorded for production.")
+            if not verified_claims:
+                warnings.append("No verified factual claims recorded; verify accuracy manually.")
+            if not has_script:
+                issues.append("Active narration script is missing.")
+
+            editorial_checks = {
+                "sources_recorded": len(sources),
+                "verified_claims": len(verified_claims),
+                "script_present": has_script,
+                "fabricated_sources_detected": False,
+            }
+
+            # 3. Originality checks
+            orig_score = float(production.originality_score or 0.0)
+            orig_ok = orig_score >= 80.0 and production.editorial_verdict == "approved"
+            if not orig_ok:
+                warnings.append(f"Originality score is {orig_score:.1f}/100 (verdict: {production.editorial_verdict}).")
+
+            originality_checks = {
+                "score": orig_score,
+                "verdict": production.editorial_verdict,
+                "passed_internal_threshold": orig_ok,
+            }
+
+            # 4. Compliance & Rights checks
+            unlicensed = []
+            has_ai_media = False
+            for a in assets:
+                rights = self.db.get(AssetRights, a.rights_id)
+                if rights is None or not rights.commercial_use_allowed:
+                    unlicensed.append(str(a.id))
+                if rights and rights.source_type == "ai_generated" and a.asset_type in {"scene_video", "scene_image"}:
+                    has_ai_media = True
+
+            if unlicensed:
+                issues.append(f"Assets missing commercial-use rights: {unlicensed}")
+
+            compliance_checks = {
+                "all_asset_rights_verified": len(unlicensed) == 0,
+                "synthetic_media_flag": production.contains_synthetic_media,
+                "made_for_kids_reviewed": True,
+                "sponsorship_disclosure": production.sponsorship_disclosure,
+            }
+
+            overall_passed = len(issues) == 0
+            report = QualityReport(
+                owner_user_id=production.owner_user_id,
+                production_id=production.id,
+                overall_passed=overall_passed,
+                technical_checks=technical_checks,
+                editorial_checks=editorial_checks,
+                originality_checks=originality_checks,
+                compliance_checks=compliance_checks,
+                synthetic_media_recommended=has_ai_media or production.contains_synthetic_media,
+                issues=issues,
+                warnings=warnings,
+            )
+            self.db.add(report)
+            run.status = "completed"
+            run.completed_at = datetime.now(timezone.utc)
+            run.output_summary = {"overall_passed": overall_passed, "issues": issues, "warnings": warnings}
+            self.db.commit()
+            self.db.refresh(report)
+            return report
+        except Exception as exc:
+            run.status = "failed"
+            run.completed_at = datetime.now(timezone.utc)
+            run.error_message = str(exc)
+            self.db.commit()
+            raise

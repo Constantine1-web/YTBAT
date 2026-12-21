@@ -1,0 +1,13 @@
+# Backend API Reference (`/api/v1`)
+
+All endpoints except `/api/v1/health` require a valid Supabase Auth Bearer JWT (or explicit local dev bypass when `APP_ENV=development` and `DEV_AUTH_BYPASS=true`).
+
+- **System**: `GET /api/v1/health`, `GET /api/v1/overview`, `GET /api/v1/jobs`
+- **Channel**: `GET /api/v1/channel`, `PUT /api/v1/channel`
+- **Content Planner**: `GET /api/v1/ideas`, `POST /api/v1/ideas`, `POST /api/v1/ideas/suggest`, `POST /api/v1/ideas/{id}/reject`, `POST /api/v1/ideas/{id}/start-production`
+- **Productions**: `GET /api/v1/productions`, `GET /api/v1/productions/{id}`, `PATCH /api/v1/productions/{id}/metadata`, `POST /api/v1/productions/{id}/approve-storyboard`, `PATCH /api/v1/productions/{id}/scenes/{scene_id}`, `POST /api/v1/productions/{id}/scenes/{scene_id}/regenerate`, `PUT /api/v1/productions/{id}/captions`, `POST /api/v1/productions/{id}/retry`
+- **Supervised Reviews**: `GET /api/v1/reviews/queue`, `POST /api/v1/reviews/{id}/stage-one`, `POST /api/v1/reviews/{id}/stage-two`
+- **YouTube Publishing**: `GET /api/v1/youtube/connection`, `GET /api/v1/youtube/oauth/start`, `POST /api/v1/youtube/oauth/callback`, `GET /api/v1/youtube/uploads`, `POST /api/v1/youtube/productions/{id}/upload-private`, `POST /api/v1/youtube/productions/{id}/poll-processing`, `POST /api/v1/youtube/productions/{id}/publish`
+- **Billing & Pricing**: `GET /api/v1/billing/budget`, `PUT /api/v1/billing/budget`, `GET /api/v1/billing/pricing`, `PUT /api/v1/billing/pricing`, `GET /api/v1/billing/usage`
+- **Assets & Music**: `GET /api/v1/assets/music-library`, `POST /api/v1/assets/music-library`, `GET /api/v1/assets/{id}/download`
+- **Analytics**: `GET /api/v1/analytics`, `POST /api/v1/analytics/sync`

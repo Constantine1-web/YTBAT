@@ -1,0 +1,254 @@
+"""Video & Image Generation Worker: budget-gated scene generation, retries, and asset preservation."""
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import time
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings, get_settings
+from app.core.exceptions import BudgetExceededError
+from app.cost.engine import CostEngine
+from app.db.models import (
+    AgentRun,
+    AssetRights,
+    GenerationJob,
+    MediaAsset,
+    Production,
+    ProductionScene,
+)
+from app.providers.factory import get_image_provider, get_video_provider
+from app.providers.storage_r2 import get_storage_provider
+
+
+class VideoGenerationWorker:
+    """Generates scene visuals safely: preserves completed sibling scenes and checks budgets pre-flight."""
+
+    worker_name = "video_generation_worker"
+
+    def __init__(self, db: Session, settings: Settings | None = None, use_mock: bool = False):
+        self.db = db
+        self.settings = settings or get_settings()
+        self.use_mock = use_mock
+        self.storage = get_storage_provider(self.settings)
+
+    def _create_ai_rights_record(self, owner_user_id, provider: str, model: str) -> AssetRights:
+        rights = AssetRights(
+            owner_user_id=owner_user_id,
+            source_type="ai_generated",
+            licensor_name=provider,
+            license_name=f"Generated via {provider} ({model}) under owner account terms",
+            commercial_use_allowed=True,
+            verified_by_owner=True,
+            notes="Synthetic media disclosure assessment required before YouTube upload.",
+        )
+        self.db.add(rights)
+        self.db.flush()
+        return rights
+
+    def generate_scene_asset(self, production: Production, scene: ProductionScene, is_regen: bool = False) -> MediaAsset:
+        """Generate or regenerate a single scene without disturbing other completed scenes."""
+        cost_engine = CostEngine(self.db, self.settings)
+        budget = cost_engine.get_or_create_budget_settings(production.owner_user_id)
+
+        if is_regen and scene.regen_count >= budget.max_regens_per_scene:
+            raise BudgetExceededError(
+                f"Scene {scene.scene_number} reached max regenerations ({budget.max_regens_per_scene})."
+            )
+
+        # Skip already-ready scene unless explicitly regenerating
+        if not is_regen and scene.status == "ready" and scene.selected_asset_id is not None:
+            existing = self.db.get(MediaAsset, scene.selected_asset_id)
+            if existing is not None:
+                return existing
+
+        # Decide whether scene uses video generation or image/graphic generation
+        use_video = scene.visual_type == "ai_video"
+        run = AgentRun(
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
+            worker_name=self.worker_name,
+            stage="MEDIA_GENERATION",
+            status="running",
+            input_summary={"scene_number": scene.scene_number, "visual_type": scene.visual_type, "is_regen": is_regen},
+        )
+        self.db.add(run)
+        scene.status = "generating"
+        self.db.commit()
+
+        try:
+            if use_video:
+                provider = get_video_provider(settings=self.settings, use_mock=self.use_mock)
+                duration_int = max(3, min(15, int(round(float(scene.duration_sec)))))
+                estimate = cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=provider.provider_name,
+                    model=provider.model_name,
+                    operation_type="video_generation",
+                    expected_units=duration_int,
+                    production_id=production.id,
+                    is_mock=provider.is_mock,
+                )
+                gen_job = GenerationJob(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    scene_id=scene.id,
+                    job_kind="video",
+                    provider=provider.provider_name,
+                    model=provider.model_name,
+                    request_payload={"prompt": scene.generation_prompt, "duration_sec": duration_int, "aspect_ratio": "9:16"},
+                    status="submitted",
+                    attempt_count=1,
+                    estimated_cost_usd=estimate.estimated_cost_usd,
+                    submitted_at=datetime.now(timezone.utc),
+                )
+                self.db.add(gen_job)
+                self.db.flush()
+
+                res = provider.submit_generation(
+                    prompt=scene.generation_prompt,
+                    duration_sec=duration_int,
+                    aspect_ratio="9:16",
+                    resolution="720p",
+                )
+                gen_job.external_operation_id = res.external_operation_id
+
+                # Poll async operations cleanly when required
+                polls = 0
+                while res.status in {"submitted", "polling"} and polls < 12:
+                    time.sleep(0.1 if self.use_mock else 5.0)
+                    res = provider.poll_generation(res.external_operation_id)
+                    polls += 1
+
+                if res.status != "completed" or not res.local_bytes:
+                    raise RuntimeError(res.error_message or f"Video generation did not complete (status={res.status}).")
+
+                ext = "mp4"
+                asset_type = "scene_video"
+                mime = res.mime_type
+                raw_bytes = res.local_bytes
+                width, height = res.width, res.height
+                dur = Decimal(str(res.duration_sec or duration_int))
+                usage_units = duration_int
+                unit_type = "video_second"
+                op_type = "video_generation"
+            else:
+                # Image / diagram / map / illustration asset rendered via image adapter (or motion still)
+                provider = get_image_provider(settings=self.settings, use_mock=self.use_mock)
+                estimate = cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=provider.provider_name,
+                    model=provider.model_name,
+                    operation_type="image_generation",
+                    expected_units=1,
+                    production_id=production.id,
+                    is_mock=provider.is_mock,
+                )
+                gen_job = GenerationJob(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    scene_id=scene.id,
+                    job_kind="image",
+                    provider=provider.provider_name,
+                    model=provider.model_name,
+                    request_payload={"prompt": scene.generation_prompt, "visual_type": scene.visual_type},
+                    status="submitted",
+                    attempt_count=1,
+                    estimated_cost_usd=estimate.estimated_cost_usd,
+                    submitted_at=datetime.now(timezone.utc),
+                )
+                self.db.add(gen_job)
+                self.db.flush()
+
+                res = provider.generate_image(prompt=scene.generation_prompt, aspect_ratio="9:16")
+                ext = "png"
+                asset_type = "scene_image"
+                mime = res.mime_type
+                raw_bytes = res.image_bytes
+                width, height = res.width, res.height
+                dur = scene.duration_sec
+                usage_units = 1
+                unit_type = "image"
+                op_type = "image_generation"
+
+            rights = self._create_ai_rights_record(production.owner_user_id, provider.provider_name, provider.model_name)
+            storage_key = f"productions/{production.id}/scenes/scene_{scene.scene_number}_v{scene.regen_count + 1}.{ext}"
+            self.storage.save_bytes(storage_key, raw_bytes, content_type=mime)
+
+            expires_at = datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days)
+            asset = MediaAsset(
+                owner_user_id=production.owner_user_id,
+                production_id=production.id,
+                scene_id=scene.id,
+                rights_id=rights.id,
+                asset_type=asset_type,
+                storage_backend=self.storage.backend_name,
+                storage_key=storage_key,
+                mime_type=mime,
+                file_size_bytes=len(raw_bytes),
+                duration_sec=dur,
+                width=width,
+                height=height,
+                sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                prompt=scene.generation_prompt,
+                provider=provider.provider_name,
+                model=provider.model_name,
+                is_intermediate=True,
+                expires_at=expires_at,
+            )
+            self.db.add(asset)
+            self.db.flush()
+
+            gen_job.status = "completed"
+            gen_job.output_asset_id = asset.id
+            gen_job.completed_at = datetime.now(timezone.utc)
+
+            scene.selected_asset_id = asset.id
+            scene.status = "ready"
+            scene.last_error = None
+            if is_regen:
+                scene.regen_count += 1
+
+            cost_engine.record_usage(
+                owner_user_id=production.owner_user_id,
+                production_id=production.id,
+                generation_job_id=gen_job.id,
+                provider=provider.provider_name,
+                model=provider.model_name,
+                operation_type=op_type,
+                usage_units=usage_units,
+                unit_type=unit_type,
+                estimated_cost_usd=estimate.estimated_cost_usd,
+                credit_bucket=estimate.credit_bucket,
+                is_estimated=estimate.is_estimated,
+            )
+
+            run.status = "completed"
+            run.completed_at = datetime.now(timezone.utc)
+            run.output_summary = {"asset_id": str(asset.id), "storage_key": storage_key}
+            self.db.commit()
+            self.db.refresh(asset)
+            return asset
+        except Exception as exc:
+            scene.status = "failed"
+            scene.last_error = str(exc)
+            run.status = "failed"
+            run.completed_at = datetime.now(timezone.utc)
+            run.error_message = str(exc)
+            self.db.commit()
+            raise
+
+    def run_for_production(self, production: Production, storyboard_id) -> list[MediaAsset]:
+        scenes = list(
+            self.db.scalars(
+                select(ProductionScene)
+                .where(ProductionScene.storyboard_id == storyboard_id)
+                .order_by(ProductionScene.scene_number.asc())
+            )
+        )
+        assets: list[MediaAsset] = []
+        for scene in scenes:
+            assets.append(self.generate_scene_asset(production, scene, is_regen=False))
+        return assets

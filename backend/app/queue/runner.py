@@ -1,0 +1,84 @@
+"""Background worker runner polling PostgreSQL job queue with heartbeats and recovery."""
+
+import logging
+import os
+import socket
+import threading
+import time
+from uuid import UUID
+
+from app.config import get_settings
+from app.db.session import get_session_factory, init_db_for_dev
+from app.queue.postgres_queue import PostgresJobQueue
+
+logger = logging.getLogger("ytbat.worker")
+
+
+def process_job_dispatch(job_id: UUID) -> None:
+    """Route a claimed job to the central production orchestrator."""
+    from app.workers.orchestrator import ProductionOrchestrator
+
+    factory = get_session_factory()
+    with factory() as db:
+        orchestrator = ProductionOrchestrator(db)
+        orchestrator.execute_job(job_id)
+
+
+def run_worker_loop(stop_event: threading.Event | None = None) -> None:
+    """Main worker loop supporting lease heartbeats and stale-job recovery."""
+    settings = get_settings()
+    init_db_for_dev()
+    worker_id = f"{socket.gethostname()}-{os.getpid()}"
+    logger.info("Starting production worker %s", worker_id)
+
+    factory = get_session_factory()
+    last_recovery = 0.0
+
+    while stop_event is None or not stop_event.is_set():
+        now = time.monotonic()
+        if now - last_recovery >= 30.0:
+            with factory() as db:
+                recovered = PostgresJobQueue(db).recover_abandoned()
+                if recovered:
+                    logger.warning("Recovered %d abandoned jobs", recovered)
+            last_recovery = now
+
+        with factory() as db:
+            queue = PostgresJobQueue(db)
+            job = queue.claim_next(worker_id, lease_seconds=settings.queue_lease_seconds)
+
+        if job is None:
+            time.sleep(settings.queue_poll_interval_seconds)
+            continue
+
+        hb_stop = threading.Event()
+
+        def _heartbeat_loop():
+            interval = max(10.0, settings.queue_lease_seconds / 3.0)
+            while not hb_stop.wait(interval):
+                try:
+                    with factory() as hb_db:
+                        PostgresJobQueue(hb_db).heartbeat(
+                            job.id, worker_id, lease_seconds=settings.queue_lease_seconds
+                        )
+                except Exception:
+                    logger.exception("Heartbeat failed for job %s", job.id)
+
+        hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
+        hb_thread.start()
+        try:
+            process_job_dispatch(job.id)
+            with factory() as db:
+                PostgresJobQueue(db).complete(job.id, worker_id)
+        except Exception as exc:
+            logger.exception("Job %s failed: %s", job.id, exc)
+            with factory() as db:
+                PostgresJobQueue(db).fail(job.id, worker_id, str(exc))
+        finally:
+            hb_stop.set()
+            hb_thread.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    run_worker_loop()

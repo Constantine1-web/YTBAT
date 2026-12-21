@@ -1,0 +1,111 @@
+"""Centralised application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed application settings with billing-safe defaults."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Application
+    app_env: Literal["development", "staging", "production"] = "development"
+    app_name: str = "YouTube Automation Studio"
+    app_base_url: str = "http://localhost:3000"
+    backend_base_url: str = "http://localhost:8000"
+    cors_origins: str = "http://localhost:3000"
+
+    # Security & single-owner access control
+    token_encryption_key: str = ""
+    owner_user_id: str = ""
+    dev_auth_bypass: bool = False
+    dev_owner_user_id: str = "00000000-0000-0000-0000-000000000001"
+
+    # Supabase & PostgreSQL
+    next_public_supabase_url: str = ""
+    next_public_supabase_anon_key: str = ""
+    supabase_service_role_key: str = ""
+    supabase_jwt_secret: str = ""
+    database_url: str = "sqlite+pysqlite:///./storage/ytbat_dev.db"
+
+    # Gemini API
+    google_api_key: str = ""
+    google_cloud_project: str = ""
+    google_cloud_location: str = "us-central1"
+    gemini_text_model: str = "gemini-3.5-flash"
+    gemini_reasoning_model: str = "gemini-3.5-flash"
+
+    # Video generation
+    video_provider: str = "google_omni"
+    video_model: str = "gemini-omni-1.2-flash"
+    video_generation_enabled: bool = False
+
+    # Voice generation
+    voice_provider: str = "google_cloud_tts"
+    google_cloud_tts_enabled: bool = False
+    google_application_credentials: str = ""
+
+    # Image generation
+    image_provider: str = "google_gemini"
+    image_model: str = "gemini-3.1-flash-lite-image"
+    image_generation_enabled: bool = False
+
+    # Storage
+    storage_backend: Literal["local", "r2"] = "local"
+    local_media_directory: str = "./storage/media"
+    intermediate_retention_days: int = 14
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket_name: str = ""
+    r2_public_base_url: str = ""
+
+    # YouTube OAuth
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    youtube_redirect_uri: str = "http://localhost:3000/api/youtube/callback"
+
+    # Cost controls (strictly safe defaults)
+    monthly_budget_usd: float = Field(default=10.0, ge=0.0)
+    max_cost_per_video_usd: float = Field(default=2.0, ge=0.0)
+    max_generated_video_seconds: int = Field(default=60, ge=0)
+    max_regens_per_scene: int = Field(default=2, ge=0)
+    max_image_attempts_per_production: int = Field(default=12, ge=0)
+    max_narration_cost_usd: float = Field(default=0.50, ge=0.0)
+    max_worker_execution_seconds: int = Field(default=600, ge=30)
+    allow_paid_api_calls: bool = False
+
+    # Media tools
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+    faster_whisper_model: str = "base"
+    faster_whisper_device: str = "cpu"
+
+    # Queue settings
+    queue_lease_seconds: int = 120
+    queue_poll_interval_seconds: float = 2.0
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def media_dir_path(self) -> Path:
+        path = Path(self.local_media_directory)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

@@ -1,0 +1,203 @@
+"""Central Production Orchestrator executing deterministic state transitions and bounded workers."""
+
+from datetime import datetime, timezone
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.state_machine import ProductionState, validate_transition
+from app.db.models import (
+    AuditLog,
+    ChannelProfile,
+    MediaAsset,
+    Production,
+    ProductionJob,
+    ProductionScene,
+    ScriptVersion,
+    Storyboard,
+)
+from app.workers.audio_worker import AudioWorker
+from app.workers.caption_worker import CaptionWorker
+from app.workers.editing_worker import EditingWorker
+from app.workers.editorial_worker import EditorialIntelligenceWorker
+from app.workers.qa_worker import QualityAssuranceWorker
+from app.workers.research_worker import ResearchWorker
+from app.workers.scriptwriter import ScriptwriterWorker
+from app.workers.visual_director import VisualDirectorWorker
+
+
+class ProductionOrchestrator:
+    """Runs bounded workers step-by-step and preserves completed assets across failures."""
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def transition_state(self, production: Production, target: ProductionState, reason: str | None = None) -> None:
+        validate_transition(production.state, target)
+        production.previous_state = production.state
+        production.state = target.value
+        if reason:
+            production.paused_reason = reason
+        self.db.add(
+            AuditLog(
+                owner_user_id=production.owner_user_id,
+                actor="orchestrator",
+                action="state_transition",
+                resource_type="production",
+                resource_id=str(production.id),
+                details={"from": production.previous_state, "to": target.value, "reason": reason},
+            )
+        )
+        self.db.commit()
+
+    def execute_job(self, job_id: UUID) -> None:
+        job = self.db.get(ProductionJob, job_id)
+        if job is None or job.production_id is None:
+            return
+        production = self.db.get(Production, job.production_id)
+        if production is None:
+            return
+
+        use_mock = bool((job.payload or {}).get("use_mock", False))
+        channel = self.db.get(ChannelProfile, production.channel_id)
+        if channel is None:
+            raise RuntimeError("Channel profile not found for production.")
+
+        try:
+            if job.job_type == "run_pipeline":
+                self._run_to_storyboard_or_final(production, channel, use_mock=use_mock)
+            elif job.job_type == "resume_after_storyboard":
+                self._run_media_to_qa(production, channel, use_mock=use_mock)
+            elif job.job_type == "regenerate_scene":
+                scene_id = UUID(str(job.payload["scene_id"]))
+                self._regenerate_single_scene(production, scene_id, use_mock=use_mock)
+            elif job.job_type == "rebuild_edit":
+                self._rebuild_audio_and_edit(production, channel, use_mock=use_mock)
+            elif job.job_type == "poll_youtube_processing":
+                from app.youtube.client import YouTubeService
+
+                YouTubeService(self.db, use_mock=use_mock).poll_processing_status(production.id)
+        except Exception as exc:
+            if production.state not in {ProductionState.BUDGET_EXCEEDED.value, ProductionState.CANCELLED.value}:
+                production.previous_state = production.state
+                production.state = ProductionState.FAILED.value
+                production.last_error = str(exc)[:2000]
+                self.db.commit()
+            raise
+
+    def _run_to_storyboard_or_final(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
+        if production.state == ProductionState.IDEA_CREATED.value:
+            self.transition_state(production, ProductionState.RESEARCHING)
+            ResearchWorker(self.db, use_mock=use_mock).run(production)
+
+        if production.state == ProductionState.RESEARCHING.value:
+            self.transition_state(production, ProductionState.EDITORIAL_EVALUATION)
+            assessment = EditorialIntelligenceWorker(self.db, use_mock=use_mock).evaluate(production, channel)
+            if assessment.verdict != "approved":
+                self.transition_state(
+                    production,
+                    ProductionState.AWAITING_OWNER_ACTION,
+                    reason=f"Editorial originality score {assessment.total_score}/100 ({assessment.verdict}). Review required.",
+                )
+                return
+
+        if production.state == ProductionState.EDITORIAL_EVALUATION.value:
+            self.transition_state(production, ProductionState.SCRIPT_DEVELOPMENT)
+            ScriptwriterWorker(self.db, use_mock=use_mock).generate_script(production, channel)
+
+        if production.state == ProductionState.SCRIPT_DEVELOPMENT.value:
+            self.transition_state(production, ProductionState.STORYBOARD_GENERATION)
+            script = self.db.scalar(
+                select(ScriptVersion).where(
+                    ScriptVersion.production_id == production.id,
+                    ScriptVersion.is_active.is_(True),
+                )
+            )
+            if script is None:
+                raise RuntimeError("Active script missing after script development.")
+            VisualDirectorWorker(self.db, use_mock=use_mock).create_storyboard(production, channel, script)
+
+            if channel.require_storyboard_approval:
+                self.transition_state(
+                    production,
+                    ProductionState.AWAITING_OWNER_ACTION,
+                    reason="Storyboard ready for owner inspection prior to media generation.",
+                )
+                return
+
+        self._run_media_to_qa(production, channel, use_mock=use_mock)
+
+    def _run_media_to_qa(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
+        from app.workers.video_worker import VideoGenerationWorker
+
+        storyboard = self.db.scalar(
+            select(Storyboard)
+            .where(Storyboard.production_id == production.id)
+            .order_by(Storyboard.version_number.desc())
+        )
+        if storyboard is None:
+            raise RuntimeError("Storyboard not found.")
+
+        if production.state in {ProductionState.STORYBOARD_GENERATION.value, ProductionState.AWAITING_OWNER_ACTION.value}:
+            self.transition_state(production, ProductionState.MEDIA_GENERATION)
+        if production.state == ProductionState.MEDIA_GENERATION.value:
+            VideoGenerationWorker(self.db, use_mock=use_mock).run_for_production(production, storyboard.id)
+            self.transition_state(production, ProductionState.AUDIO_PRODUCTION)
+
+        self._rebuild_audio_and_edit(production, channel, use_mock=use_mock)
+
+    def _rebuild_audio_and_edit(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
+        script = self.db.scalar(
+            select(ScriptVersion).where(
+                ScriptVersion.production_id == production.id,
+                ScriptVersion.is_active.is_(True),
+            )
+        )
+        storyboard = self.db.scalar(
+            select(Storyboard)
+            .where(Storyboard.production_id == production.id)
+            .order_by(Storyboard.version_number.desc())
+        )
+        if script is None or storyboard is None:
+            raise RuntimeError("Script or storyboard missing for audio/editing.")
+
+        if production.state == ProductionState.AUDIO_PRODUCTION.value:
+            audio_asset = AudioWorker(self.db, use_mock=use_mock).generate_narration(production, channel, script)
+            cap_asset, _segs = CaptionWorker(self.db).generate_captions(
+                production, script, audio_asset, use_faster_whisper=not use_mock
+            )
+            self.transition_state(production, ProductionState.VIDEO_EDITING)
+        else:
+            audio_asset = self.db.scalar(
+                select(MediaAsset)
+                .where(
+                    MediaAsset.production_id == production.id,
+                    MediaAsset.asset_type.in_(["mixed_audio", "narration_audio"]),
+                )
+                .order_by(MediaAsset.created_at.desc())
+            )
+            cap_asset = (
+                self.db.get(MediaAsset, production.captions_asset_id)
+                if production.captions_asset_id
+                else None
+            )
+
+        if production.state == ProductionState.VIDEO_EDITING.value:
+            if audio_asset is None:
+                raise RuntimeError("Audio asset missing for video editing.")
+            EditingWorker(self.db).assemble_production(production, storyboard.id, audio_asset, cap_asset)
+            self.transition_state(production, ProductionState.QUALITY_ASSURANCE)
+
+        if production.state == ProductionState.QUALITY_ASSURANCE.value:
+            QualityAssuranceWorker(self.db).inspect(production)
+            self.transition_state(production, ProductionState.AWAITING_PRODUCTION_APPROVAL)
+
+    def _regenerate_single_scene(self, production: Production, scene_id: UUID, use_mock: bool = False) -> None:
+        from app.workers.video_worker import VideoGenerationWorker
+
+        scene = self.db.get(ProductionScene, scene_id)
+        if scene is None or scene.production_id != production.id:
+            raise RuntimeError("Scene not found for production.")
+        VideoGenerationWorker(self.db, use_mock=use_mock).generate_scene_asset(production, scene, is_regen=True)
+        self.db.commit()
