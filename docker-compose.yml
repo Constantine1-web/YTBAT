@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: ytbat-postgres
+    profiles: ["local-db"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -31,9 +32,7 @@ services:
       - "8000:8000"
     volumes:
       - ./storage:/app/storage
-    depends_on:
-      postgres:
-        condition: service_healthy
+    restart: unless-stopped
 
   worker:
     build:
@@ -48,23 +47,28 @@ services:
       LOCAL_MEDIA_DIRECTORY: /app/storage/media
     volumes:
       - ./storage:/app/storage
-    depends_on:
-      postgres:
-        condition: service_healthy
+    restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${BACKEND_BASE_URL:-http://localhost:8000}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
     container_name: ytbat-frontend
     env_file:
       - .env
     environment:
       NEXT_PUBLIC_API_URL: ${BACKEND_BASE_URL:-http://localhost:8000}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
     ports:
       - "3000:3000"
     depends_on:
       - backend
+    restart: unless-stopped
 
 volumes:
   pg_data:
