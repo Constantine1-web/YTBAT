@@ -70,17 +70,16 @@ class EditingWorker:
         vf_vertical = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p"
 
         if is_image and src_path and src_path.exists():
-            # Apply subtle zoompan motion to still AI images / diagrams / maps
-            frames = int(dur * 30)
+            # Apply smooth centered Ken Burns zoompan motion to still AI images / diagrams / maps.
+            # Do NOT pass -loop 1 with zoompan d={frames}, which resets zoom per frame and multiplies encode work.
+            frames = max(1, int(round(dur * 30)))
             cmd = [
                 ffmpeg,
                 "-y",
-                "-loop",
-                "1",
                 "-i",
                 str(src_path),
                 "-vf",
-                f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0008,1.08)':d={frames}:s=1080x1920:fps=30,format=yuv420p",
+                f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0008,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,format=yuv420p",
                 "-t",
                 f"{dur:.2f}",
                 "-c:v",

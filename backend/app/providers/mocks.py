@@ -5,6 +5,7 @@ import json
 import math
 import struct
 import wave
+import zlib
 
 from app.providers.interfaces import ImageGenResult, LLMResult, VideoGenResult, VoiceGenResult
 
@@ -25,14 +26,17 @@ def build_silent_wav(duration_sec: float = 2.0, sample_rate: int = 24000, freq_h
     return buf.getvalue()
 
 
-def build_minimal_png(width: int = 16, height: int = 16) -> bytes:
-    """Return a valid tiny 1x1 PNG file header/payload for mock image generation."""
-    # Valid 1x1 dark slate PNG
-    return (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x18\x05"
-        b"\x00\x00\x0f\x00\x01\x97\x88\xfc\xd4\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def build_minimal_png(width: int = 16, height: int = 16, color: tuple[int, int, int] = (17, 24, 39)) -> bytes:
+    """Generate a standards-compliant RGB PNG buffer using stdlib zlib/struct."""
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_row = b"\x00" + bytes(color) * width
+    idat = zlib.compress(raw_row * height, level=6)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
 
 
 class MockLLMProvider:
