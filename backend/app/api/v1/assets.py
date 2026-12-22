@@ -102,7 +102,7 @@ async def upload_licensed_music(
 
 @router.get("/music-library/search-online")
 def search_online_royalty_free_music(
-    q: str = "dark documentary ambient",
+    q: str = "dark ambient",
     limit: int = 6,
     use_mock: bool = False,
     _owner: AuthenticatedOwner = Depends(get_current_owner),

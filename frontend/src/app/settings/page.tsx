@@ -13,7 +13,7 @@ export default function SettingsPage() {
   const [musicSourceType, setMusicSourceType] = useState("youtube_audio_library");
   const [musicLicenseName, setMusicLicenseName] = useState("YouTube Audio Library License");
   const [musicLicensor, setMusicLicensor] = useState("");
-  const [onlineQuery, setOnlineQuery] = useState("dark documentary ambient");
+  const [onlineQuery, setOnlineQuery] = useState("dark ambient");
   const [onlineResults, setOnlineResults] = useState<Array<Record<string, any>>>([]);
   const [searchingMusic, setSearchingMusic] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);

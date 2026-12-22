@@ -86,7 +86,6 @@ class RoyaltyFreeMusicFetcher:
             "q": query,
             "license": "cc0,by",
             "license_type": "commercial",
-            "category": "music",
             "page_size": max(5, min(20, limit * 2)),
         }
         resp = httpx.get(
@@ -97,6 +96,17 @@ class RoyaltyFreeMusicFetcher:
         )
         resp.raise_for_status()
         results = resp.json().get("results", [])
+        if not results and len(query.split()) > 2:
+            # Retry with broader 2-word query when multi-word search is too narrow
+            params["q"] = " ".join(query.split()[:2])
+            resp = httpx.get(
+                OPENVERSE_AUDIO_API,
+                params=params,
+                headers={"User-Agent": "YouTubeAutomationStudio/0.1 (royalty-free-music-fetcher)"},
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            results = resp.json().get("results", [])
 
         safe_tracks: list[dict[str, Any]] = []
         for item in results:
@@ -229,7 +239,7 @@ class RoyaltyFreeMusicFetcher:
         self.db.refresh(asset)
         return asset
 
-    def fetch_best_for_production(self, production: Production, mood_query: str = "dark documentary ambient") -> MediaAsset | None:
+    def fetch_best_for_production(self, production: Production, mood_query: str = "dark ambient") -> MediaAsset | None:
         """Fetch and attach a cleared royalty-free music track when the library is empty."""
         tracks = self.search_tracks(mood_query, limit=5)
         # Prefer CC0 (lowest attribution & Content-ID overhead), then CC-BY
