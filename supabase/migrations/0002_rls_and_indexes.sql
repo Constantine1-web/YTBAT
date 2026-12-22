@@ -44,10 +44,12 @@ BEGIN
     ]
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
-        EXECUTE format('DROP POLICY IF EXISTS owner_isolation_policy ON %I;', tbl);
-        EXECUTE format(
-            'CREATE POLICY owner_isolation_policy ON %I USING (owner_user_id = auth.uid()) WITH CHECK (owner_user_id = auth.uid());',
-            tbl
-        );
+        IF to_regprocedure('auth.uid()') IS NOT NULL THEN
+            EXECUTE format('DROP POLICY IF EXISTS owner_isolation_policy ON %I;', tbl);
+            EXECUTE format(
+                'CREATE POLICY owner_isolation_policy ON %I USING (owner_user_id = auth.uid()) WITH CHECK (owner_user_id = auth.uid());',
+                tbl
+            );
+        END IF;
     END LOOP;
 END $$;

@@ -2,9 +2,8 @@
 
 import base64
 
-from google import genai
-
 from app.config import Settings, get_settings
+from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import VideoGenResult
 
 
@@ -27,10 +26,7 @@ class GeminiOmniVideoProvider:
         self.model_name = model_name or self.settings.video_model or "gemini-omni-1.2-flash"
         if not self.settings.google_api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for GeminiOmniVideoProvider.")
-        self.client = genai.Client(
-            api_key=self.settings.google_api_key,
-            http_options={"api_version": "v1beta"},
-        )
+        self.client = build_genai_client(self.settings, http_options={"api_version": "v1beta"})
 
     def submit_generation(
         self,

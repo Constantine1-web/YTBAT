@@ -2,10 +2,10 @@
 
 import base64
 
-from google import genai
 from google.genai import types
 
 from app.config import Settings, get_settings
+from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import ImageGenResult, VoiceGenResult
 
 
@@ -20,7 +20,7 @@ class GeminiImageProvider:
         self.model_name = model_name or self.settings.image_model or "gemini-3.1-flash-lite-image"
         if not self.settings.google_api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for GeminiImageProvider.")
-        self.client = genai.Client(api_key=self.settings.google_api_key)
+        self.client = build_genai_client(self.settings)
 
     def generate_image(self, prompt: str, aspect_ratio: str = "9:16") -> ImageGenResult:
         response = self.client.models.generate_content(

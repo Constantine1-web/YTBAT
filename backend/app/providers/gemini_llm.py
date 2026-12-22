@@ -3,10 +3,10 @@
 import json
 from typing import Any
 
-from google import genai
 from google.genai import types
 
 from app.config import Settings, get_settings
+from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import LLMResult
 
 
@@ -21,7 +21,7 @@ class GeminiLLMProvider:
         self.model_name = model_name or self.settings.gemini_text_model
         if not self.settings.google_api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for live GeminiLLMProvider.")
-        self.client = genai.Client(api_key=self.settings.google_api_key)
+        self.client = build_genai_client(self.settings)
 
     def generate(
         self,

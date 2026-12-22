@@ -1,9 +1,9 @@
 """Google Veo 3.1 GA video generation adapter with async operation polling."""
 
-from google import genai
 from google.genai import types
 
 from app.config import Settings, get_settings
+from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import VideoGenResult
 
 
@@ -20,16 +20,7 @@ class VertexVeoVideoProvider:
     def __init__(self, model_name: str | None = None, settings: Settings | None = None):
         self.settings = settings or get_settings()
         self.model_name = model_name or "veo-3.1-generate-001"
-        if self.settings.google_cloud_project:
-            self.client = genai.Client(
-                vertexai=True,
-                project=self.settings.google_cloud_project,
-                location=self.settings.google_cloud_location,
-            )
-        elif self.settings.google_api_key:
-            self.client = genai.Client(api_key=self.settings.google_api_key)
-        else:
-            raise RuntimeError("GOOGLE_CLOUD_PROJECT or GOOGLE_API_KEY is required for VertexVeoVideoProvider.")
+        self.client = build_genai_client(self.settings, prefer_vertex_project=True)
 
     def submit_generation(
         self,

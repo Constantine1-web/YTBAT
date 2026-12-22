@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS productions (
         'AWAITING_OWNER_ACTION'
     )),
     previous_state TEXT,
-    target_duration_sec INTEGER NOT NULL DEFAULT 55 CHECK (target_duration_target_check IS NULL OR TRUE),
+    target_duration_sec INTEGER NOT NULL DEFAULT 55,
     actual_duration_sec NUMERIC(7,2),
     originality_score NUMERIC(5,2),
     originality_breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
