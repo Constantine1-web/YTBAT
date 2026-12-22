@@ -95,8 +95,12 @@ def test_caption_and_music_library_api_endpoints(client, owner_headers, db_sessi
         },
     )
     assert music_resp.status_code == 200
+    uploaded_id = music_resp.json()["id"]
     list_resp = client.get("/api/v1/assets/music-library", headers=owner_headers)
-    assert len(list_resp.json()) == 1
+    tracks = list_resp.json()
+    assert uploaded_id in {t["id"] for t in tracks}
+    # AudioWorker also auto-fetched one cleared Openverse royalty-free track when library was empty
+    assert any(t["storage_key"].startswith("music_library/openverse/") for t in tracks)
 
 
 def test_ffmpeg_9x16_assembly_when_available(db_session, seeded_channel, test_settings):

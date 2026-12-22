@@ -177,8 +177,28 @@ class AudioWorker:
                 is_estimated=estimate.is_estimated,
             )
 
-            # Mix narration with licensed background music if FFmpeg and music track exist
+            # Mix narration with licensed background music; auto-fetch royalty-free track online if library is empty
             music_track = self.select_licensed_music(production.owner_user_id)
+            if music_track is None:
+                from app.workers.music_fetcher import RoyaltyFreeMusicFetcher
+
+                try:
+                    music_track = RoyaltyFreeMusicFetcher(
+                        self.db, self.settings, use_mock=self.use_mock
+                    ).fetch_best_for_production(production)
+                except Exception:
+                    music_track = None
+
+            # Auto-append required CC-BY attribution line to proposed YouTube description
+            if music_track is not None:
+                music_rights = self.db.get(AssetRights, music_track.rights_id)
+                if music_rights and music_rights.attribution_required and music_rights.attribution_text:
+                    desc = production.proposed_youtube_description or ""
+                    if music_rights.attribution_text not in desc:
+                        production.proposed_youtube_description = (
+                            f"{desc.rstrip()}\n\nMusic: {music_rights.attribution_text}".strip()
+                        )
+
             mixed_asset = self._mix_audio_tracks(production, narration_asset, music_track)
 
             run.status = "completed"

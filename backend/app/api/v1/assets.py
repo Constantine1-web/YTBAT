@@ -100,6 +100,45 @@ async def upload_licensed_music(
     return {"id": str(asset.id), "storage_key": key, "license_name": license_name}
 
 
+@router.get("/music-library/search-online")
+def search_online_royalty_free_music(
+    q: str = "dark documentary ambient",
+    limit: int = 6,
+    use_mock: bool = False,
+    _owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """Search Openverse Audio API for commercial-use CC0 / CC-BY music tracks."""
+    from app.workers.music_fetcher import RoyaltyFreeMusicFetcher
+
+    return RoyaltyFreeMusicFetcher(db, use_mock=use_mock).search_tracks(q, limit=min(15, max(1, limit)))
+
+
+@router.post("/music-library/fetch-online")
+def fetch_online_royalty_free_music(
+    payload: dict,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Download a selected Openverse CC0 / CC-BY track and record its AssetRights license."""
+    from app.workers.music_fetcher import RoyaltyFreeMusicFetcher
+
+    asset = RoyaltyFreeMusicFetcher(db, use_mock=use_mock).download_and_register(
+        owner_user_id=owner.user_id,
+        track=payload,
+    )
+    rights = db.get(AssetRights, asset.rights_id)
+    return {
+        "id": str(asset.id),
+        "storage_key": asset.storage_key,
+        "license_name": rights.license_name if rights else None,
+        "attribution_required": rights.attribution_required if rights else False,
+        "attribution_text": rights.attribution_text if rights else None,
+        "content_id_risk": (rights.evidence_metadata or {}).get("content_id_risk", "low") if rights else "low",
+    }
+
+
 @router.get("/{asset_id}/download")
 def download_asset(
     asset_id: UUID,

@@ -13,6 +13,9 @@ export default function SettingsPage() {
   const [musicSourceType, setMusicSourceType] = useState("youtube_audio_library");
   const [musicLicenseName, setMusicLicenseName] = useState("YouTube Audio Library License");
   const [musicLicensor, setMusicLicensor] = useState("");
+  const [onlineQuery, setOnlineQuery] = useState("dark documentary ambient");
+  const [onlineResults, setOnlineResults] = useState<Array<Record<string, any>>>([]);
+  const [searchingMusic, setSearchingMusic] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -220,6 +223,84 @@ export default function SettingsPage() {
           <Music className="h-4 w-4 text-sky-400" />
           Curated Music Library (Rights-Verified)
         </h2>
+
+        {/* Online Royalty-Free Music Auto-Fetch (Openverse CC0 / CC-BY) */}
+        <div className="bg-studio-bg border border-studio-border rounded-lg p-4 space-y-3">
+          <div className="text-xs font-semibold text-white uppercase">
+            Auto-Fetch Online Royalty-Free Music (Openverse CC0 / CC-BY)
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Searches commercial-use CC0 / CC-BY audio only (blocks NC/ND tracks). Attribution is automatically saved and appended when required.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={onlineQuery}
+              onChange={(e) => setOnlineQuery(e.target.value)}
+              placeholder="Mood or style (e.g. dark ambient suspense)"
+              className="flex-1 min-w-[220px] rounded border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-white"
+            />
+            <button
+              type="button"
+              disabled={searchingMusic}
+              onClick={async () => {
+                setErrorMsg(null);
+                setSearchingMusic(true);
+                try {
+                  const res = await apiRequest<Array<Record<string, any>>>(
+                    `/api/v1/assets/music-library/search-online?q=${encodeURIComponent(onlineQuery)}&limit=6`
+                  );
+                  setOnlineResults(res);
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : "Online music search failed.");
+                } finally {
+                  setSearchingMusic(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+            >
+              {searchingMusic ? "Searching..." : "Search Free Tracks"}
+            </button>
+          </div>
+          {onlineResults.length > 0 && (
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {onlineResults.map((track) => (
+                <div
+                  key={track.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs bg-studio-surface border border-studio-border rounded px-3 py-2"
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-white font-medium">{track.title}</div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      {track.creator} • {String(track.license).toUpperCase()} {track.license_version} • Content-ID Risk:{" "}
+                      <span className={track.safety?.content_id_risk === "low" ? "text-emerald-300" : "text-amber-300"}>
+                        {track.safety?.content_id_risk || "low"}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      try {
+                        await apiRequest("/api/v1/assets/music-library/fetch-online", {
+                          method: "POST",
+                          body: JSON.stringify(track),
+                        });
+                        setSavedMsg(`Downloaded "${track.title}" with verified license record.`);
+                        load();
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : "Download failed.");
+                      }
+                    }}
+                    className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs text-white"
+                  >
+                    Download & Use
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         <form onSubmit={handleUploadMusic} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-studio-bg border border-studio-border rounded-lg p-4">
           <input

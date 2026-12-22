@@ -149,6 +149,33 @@ export default function ReviewQueuePage() {
     }
   };
 
+  const handleApproveAndUploadPrivate = async () => {
+    if (!selectedId) return;
+    setMsg(null);
+    setErrMsg(null);
+    try {
+      await apiRequest(`/api/v1/reviews/${selectedId}/stage-one`, {
+        method: "POST",
+        body: JSON.stringify({
+          decision: "approved",
+          notes,
+          contains_synthetic_media: syntheticMedia,
+          made_for_kids: madeForKids,
+          sponsorship_disclosure: sponsorship,
+        }),
+      });
+      await apiRequest(`/api/v1/youtube/productions/${selectedId}/upload-private`, { method: "POST" });
+      await apiRequest(`/api/v1/youtube/productions/${selectedId}/poll-processing`, { method: "POST" }).catch(() => null);
+      setMsg("Approved and uploaded privately to YouTube. Verify YouTube processing before publishing publicly.");
+      loadQueue();
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Approve & private upload failed.");
+      loadQueue();
+      loadDetail(selectedId);
+    }
+  };
+
   const handleStageTwoPublish = async () => {
     if (!selectedId) return;
     setErrMsg(null);
@@ -247,13 +274,31 @@ export default function ReviewQueuePage() {
                 )}
               </div>
 
-              {/* Automated QA Report */}
+              {/* Automated QA & YouTube Policy/Music Risk Report */}
               {qa && (
                 <div className="rounded-lg border border-studio-border bg-studio-bg p-4 space-y-2 text-xs">
-                  <div className="font-semibold text-white">
-                    Automated QA Report: {qa.overall_passed ? "PASS" : "ISSUES FOUND"}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      Automated QA Report: {qa.overall_passed ? "PASS" : "ISSUES FOUND"}
+                    </span>
+                    {qa.compliance_checks?.policy_risk && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                          qa.compliance_checks.policy_risk.overall_risk === "high"
+                            ? "bg-red-500/20 text-red-300"
+                            : qa.compliance_checks.policy_risk.overall_risk === "medium"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-emerald-500/20 text-emerald-300"
+                        }`}
+                      >
+                        POLICY RISK: {String(qa.compliance_checks.policy_risk.overall_risk).toUpperCase()}
+                      </span>
+                    )}
                   </div>
                   <p className="text-slate-400">{qa.advisory_notice}</p>
+                  {qa.compliance_checks?.policy_risk?.disclaimer && (
+                    <p className="text-[11px] text-slate-500">{qa.compliance_checks.policy_risk.disclaimer}</p>
+                  )}
                   {qa.issues?.length > 0 && <div className="text-red-300">Issues: {qa.issues.join(" | ")}</div>}
                   {qa.warnings?.length > 0 && <div className="text-amber-300">Warnings: {qa.warnings.join(" | ")}</div>}
                 </div>
@@ -381,11 +426,18 @@ export default function ReviewQueuePage() {
                 {prod.state === "AWAITING_PRODUCTION_APPROVAL" && (
                   <>
                     <button
-                      onClick={() => handleStageOne("approved")}
+                      onClick={handleApproveAndUploadPrivate}
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
                     >
+                      <UploadCloud className="h-4 w-4" />
+                      OK to Upload (Private Check)
+                    </button>
+                    <button
+                      onClick={() => handleStageOne("approved")}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-300"
+                    >
                       <CheckCircle2 className="h-4 w-4" />
-                      Stage 1: Approve for Private Upload
+                      Approve Only
                     </button>
                     <button
                       onClick={() => handleStageOne("revision_requested", "AUDIO_PRODUCTION")}

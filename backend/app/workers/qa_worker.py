@@ -200,11 +200,21 @@ class QualityAssuranceWorker:
             if unlicensed:
                 issues.append(f"Assets missing commercial-use rights: {unlicensed}")
 
+            from app.workers.policy_scanner import scan_production_policy_risk
+
+            policy_risk = scan_production_policy_risk(self.db, production)
+            for flag in policy_risk["content_flags"] + policy_risk["music_flags"]:
+                if flag["severity"] == "high":
+                    issues.append(flag["message"])
+                else:
+                    warnings.append(flag["message"])
+
             compliance_checks = {
                 "all_asset_rights_verified": len(unlicensed) == 0,
                 "synthetic_media_flag": production.contains_synthetic_media,
                 "made_for_kids_reviewed": True,
                 "sponsorship_disclosure": production.sponsorship_disclosure,
+                "policy_risk": policy_risk,
             }
 
             overall_passed = len(issues) == 0
