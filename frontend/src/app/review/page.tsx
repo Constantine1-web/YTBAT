@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Globe, RotateCcw, Save, ShieldAlert, UploadCloud, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, Globe, RotateCcw, Save, ShieldAlert, UploadCloud, XCircle } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
 
@@ -20,6 +20,7 @@ export default function ReviewQueuePage() {
   const [ytDesc, setYtDesc] = useState("");
   const [ytTags, setYtTags] = useState("");
   const [notes, setNotes] = useState("");
+  const [scheduledPublishAt, setScheduledPublishAt] = useState("");
   const [syntheticMedia, setSyntheticMedia] = useState(true);
   const [madeForKids, setMadeForKids] = useState(false);
   const [sponsorship, setSponsorship] = useState(false);
@@ -176,16 +177,55 @@ export default function ReviewQueuePage() {
     }
   };
 
-  const handleStageTwoPublish = async () => {
+  const handleSelectThumbnail = async (thumbnailAssetId: string) => {
     if (!selectedId) return;
     setErrMsg(null);
     try {
+      await apiRequest(`/api/v1/productions/${selectedId}/thumbnail`, {
+        method: "PATCH",
+        body: JSON.stringify({ thumbnail_asset_id: thumbnailAssetId }),
+      });
+      setMsg("Cover thumbnail updated.");
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Failed to select thumbnail.");
+    }
+  };
+
+  const handleStageTwoPublish = async (useSchedule = false) => {
+    if (!selectedId) return;
+    setErrMsg(null);
+    try {
+      let publishAtIso: string | null = null;
+      if (useSchedule) {
+        if (!scheduledPublishAt) {
+          setErrMsg("Choose a future date and time before scheduling.");
+          return;
+        }
+        const dt = new Date(scheduledPublishAt);
+        if (Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now() + 60_000) {
+          setErrMsg("Scheduled time must be at least 1 minute in the future.");
+          return;
+        }
+        publishAtIso = dt.toISOString();
+      }
       await apiRequest(`/api/v1/reviews/${selectedId}/stage-two`, {
         method: "POST",
-        body: JSON.stringify({ decision: "approved", notes }),
+        body: JSON.stringify({
+          decision: "approved",
+          notes: publishAtIso ? `${notes ? notes + " | " : ""}Scheduled for ${publishAtIso}` : notes,
+        }),
       });
-      await apiRequest(`/api/v1/youtube/productions/${selectedId}/publish`, { method: "POST" });
-      setMsg("Stage 2 approved & published publicly on YouTube.");
+      await apiRequest(`/api/v1/youtube/productions/${selectedId}/publish`, {
+        method: "POST",
+        body: JSON.stringify(publishAtIso ? { publish_at: publishAtIso } : {}),
+      });
+      setMsg(
+        publishAtIso
+          ? `Stage 2 approved & scheduled on YouTube for ${new Date(publishAtIso).toLocaleString()}.`
+          : "Stage 2 approved & published publicly on YouTube."
+      );
+      setScheduledPublishAt("");
       loadQueue();
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : "Stage 2 publish failed.");
@@ -254,7 +294,7 @@ export default function ReviewQueuePage() {
                 </div>
               </div>
 
-              {/* Video & Thumbnail Preview */}
+              {/* Video & Smart Thumbnail Picker */}
               <div className="flex flex-wrap gap-6 items-start">
                 {prod.final_video_asset_id && (
                   <AuthorizedVideo
@@ -262,15 +302,55 @@ export default function ReviewQueuePage() {
                     className="w-52 aspect-[9/16] rounded-lg border border-studio-border bg-black"
                   />
                 )}
-                {prod.thumbnail_asset_id && (
-                  <div className="space-y-1">
-                    <div className="text-xs text-slate-400">Cover Thumbnail</div>
-                    <AuthorizedImage
-                      assetId={prod.thumbnail_asset_id}
-                      alt="Short thumbnail"
-                      className="w-36 aspect-[9/16] object-cover rounded-lg border border-studio-border"
-                    />
+                {detail?.candidate_thumbnails?.length > 0 ? (
+                  <div className="space-y-2 flex-1 min-w-[240px]">
+                    <div className="text-xs font-medium text-slate-300">
+                      Smart Thumbnail Picker ({detail.candidate_thumbnails.length} options — click to select)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {detail.candidate_thumbnails.map((thumb: any) => {
+                        const labelMap: Record<string, string> = {
+                          bold_cover_variant: "Bold Cover",
+                          frame_20pct: "20% Frame",
+                          frame_50pct: "50% Frame",
+                          frame_75pct: "75% Frame",
+                        };
+                        return (
+                          <button
+                            key={thumb.id}
+                            type="button"
+                            onClick={() => handleSelectThumbnail(thumb.id)}
+                            className={`text-left rounded-lg overflow-hidden border-2 transition-all ${
+                              thumb.is_selected
+                                ? "border-studio-accent ring-2 ring-studio-accent/40"
+                                : "border-studio-border hover:border-slate-500"
+                            }`}
+                          >
+                            <AuthorizedImage
+                              assetId={thumb.id}
+                              alt={labelMap[thumb.model] || thumb.model}
+                              className="w-full aspect-[9/16] object-cover bg-black"
+                            />
+                            <div className="px-2 py-1 text-[10px] font-mono text-slate-200 bg-studio-bg flex items-center justify-between">
+                              <span>{labelMap[thumb.model] || thumb.model}</span>
+                              {thumb.is_selected && <span className="text-emerald-400">ACTIVE</span>}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                ) : (
+                  prod.thumbnail_asset_id && (
+                    <div className="space-y-1">
+                      <div className="text-xs text-slate-400">Cover Thumbnail</div>
+                      <AuthorizedImage
+                        assetId={prod.thumbnail_asset_id}
+                        alt="Short thumbnail"
+                        className="w-36 aspect-[9/16] object-cover rounded-lg border border-studio-border"
+                      />
+                    </div>
+                  )
                 )}
               </div>
 
@@ -473,13 +553,31 @@ export default function ReviewQueuePage() {
                 )}
 
                 {prod.state === "AWAITING_PUBLICATION_APPROVAL" && (
-                  <button
-                    onClick={handleStageTwoPublish}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-medium text-white"
-                  >
-                    <Globe className="h-4 w-4" />
-                    Stage 2: Explicitly Publish Publicly
-                  </button>
+                  <div className="w-full rounded-lg border border-studio-border bg-studio-bg p-3 flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => handleStageTwoPublish(false)}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-medium text-white"
+                    >
+                      <Globe className="h-4 w-4" />
+                      Stage 2: Publish Immediately
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 ml-auto">
+                      <input
+                        type="datetime-local"
+                        value={scheduledPublishAt}
+                        onChange={(e) => setScheduledPublishAt(e.target.value)}
+                        aria-label="Scheduled publish slot"
+                        className="rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <button
+                        onClick={() => handleStageTwoPublish(true)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                      >
+                        <CalendarClock className="h-4 w-4" />
+                        Schedule Peak Slot
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </>

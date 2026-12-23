@@ -1,9 +1,9 @@
-"""Research Worker: gathers credible sources, verifies claims, and never invents citations."""
+"""Research Worker: extracts concise entity queries, fetches full intro extracts, and verifies factual claims."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from uuid import UUID
+import re
 
 import httpx
 from sqlalchemy import select
@@ -12,10 +12,43 @@ from sqlalchemy.orm import Session
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, FactualClaim, Production, ResearchSource
 from app.providers.factory import get_llm_provider
+from app.schemas.llm_outputs import ResearchClaimsOutput
+
+QUERY_STOPWORDS = {
+    "why", "how", "what", "when", "where", "who", "did", "does", "the", "a", "an",
+    "of", "in", "on", "to", "for", "with", "about", "behind", "truth", "secret",
+    "real", "story", "explained", "actually", "really", "really", "were", "was", "is",
+}
+
+
+def extract_search_queries(topic: str) -> list[str]:
+    """Derive 1-3 concise Wikipedia/entity search queries from a narrative topic string."""
+    cleaned = re.sub(r"[^\w\s'-]", " ", topic or "").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return []
+
+    queries: list[str] = [cleaned[:120]]
+    tokens = [t for t in cleaned.split(" ") if t]
+    # Extract capitalized entity spans (e.g., "Operation Northwoods", "MKUltra", "Area 51")
+    entity_tokens = [t for t in tokens if (t[0].isupper() or any(c.isdigit() for c in t)) and t.lower() not in QUERY_STOPWORDS]
+    if 1 <= len(entity_tokens) <= 5:
+        ent_q = " ".join(entity_tokens)
+        if ent_q.lower() != cleaned.lower():
+            queries.append(ent_q)
+
+    # Extract concise non-stopword keyword query when topic is long
+    core_tokens = [t for t in tokens if t.lower() not in QUERY_STOPWORDS and len(t) > 2][:5]
+    if core_tokens:
+        core_q = " ".join(core_tokens)
+        if core_q.lower() not in {q.lower() for q in queries}:
+            queries.append(core_q)
+
+    return queries[:3]
 
 
 class ResearchWorker:
-    """Collects primary/authoritative sources (Wikipedia/Wikimedia/Crossref/user URLs) and verifies claims."""
+    """Collects primary/authoritative sources (Wikipedia full intro extracts) and verifies claims."""
 
     worker_name = "research_worker"
 
@@ -24,7 +57,7 @@ class ResearchWorker:
         self.use_mock = use_mock
 
     def _search_public_sources(self, query: str, limit: int = 4) -> list[dict]:
-        """Query open public knowledge APIs without inventing URLs."""
+        """Query Wikipedia generator=search + prop=extracts for rich plain-text intros without inventing URLs."""
         if self.use_mock:
             return [
                 {
@@ -45,45 +78,62 @@ class ResearchWorker:
                 },
             ]
 
+        queries = extract_search_queries(query) or [query]
         results: list[dict] = []
-        try:
-            resp = httpx.get(
-                "https://en.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": query,
-                    "srlimit": limit,
-                    "format": "json",
-                },
-                headers={"User-Agent": "YouTubeAutomationStudio/0.1 (research-worker)"},
-                timeout=8.0,
-            )
-            resp.raise_for_status()
-            items = resp.json().get("query", {}).get("search", [])
-            for item in items:
-                title = item.get("title", "")
-                if not title:
-                    continue
-                slug = title.replace(" ", "_")
-                snippet = (
-                    item.get("snippet", "")
-                    .replace('<span class="searchmatch">', "")
-                    .replace("</span>", "")
+        seen_urls: set[str] = set()
+        last_exc: Exception | None = None
+
+        for q in queries:
+            if len(results) >= limit:
+                break
+            try:
+                resp = httpx.get(
+                    "https://en.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": q,
+                        "gsrlimit": limit,
+                        "prop": "extracts|info",
+                        "inprop": "url",
+                        "exintro": 1,
+                        "explaintext": 1,
+                        "exchars": 1200,
+                        "format": "json",
+                    },
+                    headers={"User-Agent": "YouTubeAutomationStudio/0.1 (research-worker)"},
+                    timeout=10.0,
                 )
-                results.append(
-                    {
-                        "title": title,
-                        "url": f"https://en.wikipedia.org/wiki/{slug}",
-                        "publisher": "Wikipedia",
-                        "source_tier": "secondary",
-                        "summary": snippet,
-                        "credibility_score": 78.0,
-                    }
-                )
-        except Exception as exc:
-            # Never fabricate fallback URLs on network failure; caller inspects empty sources
-            raise RuntimeError(f"Source lookup failed for '{query}': {exc}") from exc
+                resp.raise_for_status()
+                pages = resp.json().get("query", {}).get("pages", {})
+                sorted_pages = sorted(pages.values(), key=lambda p: p.get("index", 999))
+                for page in sorted_pages:
+                    title = str(page.get("title", "")).strip()
+                    if not title:
+                        continue
+                    url = str(page.get("fullurl") or f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}")
+                    if url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    extract = re.sub(r"\s+", " ", str(page.get("extract", ""))).strip()
+                    results.append(
+                        {
+                            "title": title,
+                            "url": url,
+                            "publisher": "Wikipedia",
+                            "source_tier": "secondary",
+                            "summary": extract[:1200] if extract else f"Wikipedia article covering {title}.",
+                            "credibility_score": 78.0,
+                        }
+                    )
+                    if len(results) >= limit:
+                        break
+            except Exception as exc:
+                last_exc = exc
+                continue
+
+        if not results and last_exc is not None:
+            raise RuntimeError(f"Source lookup failed for '{query}': {last_exc}") from last_exc
         return results
 
     def run(self, production: Production) -> tuple[list[ResearchSource], list[FactualClaim]]:
@@ -126,6 +176,7 @@ class ResearchWorker:
                     publisher=s.get("publisher"),
                     source_tier=s.get("source_tier", "secondary"),
                     summary=s.get("summary", ""),
+                    excerpt=s.get("summary", "")[:500],
                     accessed_at=now,
                     credibility_score=Decimal(str(s.get("credibility_score", 70.0))),
                 )
@@ -133,7 +184,7 @@ class ResearchWorker:
                 saved_sources.append(src)
             self.db.flush()
 
-            # Cross-reference claims using LLM over strictly retrieved sources
+            # Cross-reference claims using LLM over strictly retrieved source extracts
             llm = get_llm_provider(use_mock=self.use_mock)
             cost_engine = CostEngine(self.db)
             estimate = cost_engine.check_preflight_budget(
@@ -141,13 +192,13 @@ class ResearchWorker:
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                expected_units=1.2,
+                expected_units=1.5,
                 production_id=production.id,
                 is_mock=llm.is_mock,
             )
 
             source_context = [
-                {"id": str(s.id), "title": s.title, "url": s.url, "summary": s.summary}
+                {"id": str(s.id), "title": s.title, "url": s.url, "extract": s.summary}
                 for s in saved_sources
             ]
             if self.use_mock:
@@ -170,14 +221,20 @@ class ResearchWorker:
             else:
                 res = llm.generate(
                     prompt=(
-                        f"Extract 3-5 factual claims about '{production.working_topic}' strictly from these sources:\n"
-                        f"{json.dumps(source_context)}\n"
-                        "Never invent URLs or facts. Mark unbacked statements as 'speculation' or 'unverified'. "
-                        "Return JSON: {'claims': [{'claim_text': str, 'verification_status': 'verified'|'disputed'|'speculation'|'unverified', "
-                        "'supporting_source_ids': [str], 'conflict_notes': str|null, 'confidence': number}]}"
+                        f"TASK: extract_factual_claims\n"
+                        f"Topic: {production.working_topic}\n"
+                        f"Retrieved Sources:\n{json.dumps(source_context)}\n\n"
+                        f"RULES:\n"
+                        f"1. Extract 4-6 concrete, specific factual claims (dates, actors, numbers, documented outcomes) STRICTLY grounded in the provided extracts.\n"
+                        f"2. NEVER invent URLs, dates, or facts not present in the extracts.\n"
+                        f"3. Every 'verified' claim MUST include one or more exact 'id' strings from the Retrieved Sources in supporting_source_ids.\n"
+                        f"4. Distinguish established historical/scientific record ('verified') from contested theories ('disputed') or speculation ('speculation').\n"
+                        f"5. Return strict JSON matching schema: "
+                        f'{{"claims": [{{"claim_text": str, "verification_status": "verified"|"disputed"|"speculation"|"unverified", '
+                        f'"supporting_source_ids": [str], "conflict_notes": str|null, "confidence": number}}]}}.'
                     ),
-                    system_instruction="You are a rigorous fact-checking research analyst.",
-                    response_schema={"type": "object"},
+                    system_instruction="You are a rigorous investigative fact-checker. Never fabricate evidence or overstate certainty.",
+                    response_schema=ResearchClaimsOutput,
                 )
                 parsed = res.parsed_json if isinstance(res.parsed_json, dict) else json.loads(res.text)
                 claims_payload = parsed.get("claims", [])

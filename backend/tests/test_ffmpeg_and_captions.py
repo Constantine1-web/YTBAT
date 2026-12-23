@@ -130,8 +130,14 @@ def test_ffmpeg_9x16_assembly_when_available(db_session, seeded_channel, test_se
     final_asset, thumb_asset = EditingWorker(db_session, settings=test_settings).assemble_production(
         prod, storyboard.id, audio_asset, cap_asset
     )
+    assert cap_asset.asset_type == "captions_ass"
+    assert prod.music_asset_id is not None
     assert final_asset.width == 1080
     assert final_asset.height == 1920
     assert final_asset.codec_video == "h264"
     assert final_asset.codec_audio == "aac"
     assert thumb_asset.asset_type == "thumbnail"
+    from app.db.models import MediaAsset
+
+    all_thumbs = db_session.query(MediaAsset).filter_by(production_id=prod.id, asset_type="thumbnail").all()
+    assert len(all_thumbs) == 4

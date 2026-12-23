@@ -23,6 +23,7 @@ class ProductionState(StrEnum):
     YOUTUBE_PROCESSING = "YOUTUBE_PROCESSING"
     AWAITING_PUBLICATION_APPROVAL = "AWAITING_PUBLICATION_APPROVAL"
     PUBLICATION_APPROVED = "PUBLICATION_APPROVED"
+    SCHEDULED = "SCHEDULED"
     PUBLISHED = "PUBLISHED"
 
     # Control / exception states
@@ -83,7 +84,8 @@ ALLOWED_TRANSITIONS: dict[ProductionState, set[ProductionState]] = {
     ProductionState.UPLOADED_AS_PRIVATE: {ProductionState.YOUTUBE_PROCESSING} | CONTROL_STATES,
     ProductionState.YOUTUBE_PROCESSING: {ProductionState.AWAITING_PUBLICATION_APPROVAL} | CONTROL_STATES,
     ProductionState.AWAITING_PUBLICATION_APPROVAL: {ProductionState.PUBLICATION_APPROVED} | CONTROL_STATES,
-    ProductionState.PUBLICATION_APPROVED: {ProductionState.PUBLISHED} | CONTROL_STATES,
+    ProductionState.PUBLICATION_APPROVED: {ProductionState.PUBLISHED, ProductionState.SCHEDULED} | CONTROL_STATES,
+    ProductionState.SCHEDULED: {ProductionState.PUBLISHED} | CONTROL_STATES,
     ProductionState.PUBLISHED: set(),
     ProductionState.CANCELLED: set(),
     # Recovery transitions from interrupted/paused/blocked states back into pipeline stages

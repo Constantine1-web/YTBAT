@@ -1,4 +1,4 @@
-"""Visual Director worker: translates scripts into heterogeneous scene-by-scene storyboards."""
+"""Visual Director worker: translates scripts & beats into 9:16 safe-zone storyboards synced to FFmpeg presets."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, Production, ProductionScene, ScriptVersion, Storyboard
 from app.providers.factory import get_llm_provider
+from app.schemas.llm_outputs import StoryboardOutput
 
 SUPPORTED_VISUAL_TYPES = {
     "ai_video",
@@ -21,9 +22,12 @@ SUPPORTED_VISUAL_TYPES = {
     "historical_illustration",
 }
 
+SUPPORTED_CAMERA_DIRECTIONS = {"zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "static"}
+SUPPORTED_TRANSITIONS = {"cut", "crossfade", "fade", "slide_left", "slide_right", "wipe_left", "fade_black"}
+
 
 class VisualDirectorWorker:
-    """Builds executable storyboards using diverse visual treatments suited to the story."""
+    """Builds executable 9:16 storyboards with 3-7s cuts, safe-zone composition, and FFmpeg-aligned motion presets."""
 
     worker_name = "visual_director"
 
@@ -56,23 +60,40 @@ class VisualDirectorWorker:
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                expected_units=1.5,
+                expected_units=1.8,
                 production_id=production.id,
                 is_mock=llm.is_mock,
             )
 
+            target_dur = int(production.target_duration_sec or 55)
+            target_scenes = max(4, min(12, round(target_dur / 5.5)))
+
             prompt = (
                 f"TASK: storyboard scenes\n"
-                f"Channel Visual Guide: {channel.visual_style_guide}\n"
+                f"Channel Visual Style Guide: {channel.visual_style_guide or 'High-contrast vertical documentary cinema'}\n"
+                f"Channel Brand Colors: {json.dumps(channel.brand_colors or {})}\n"
                 f"Topic: {production.working_topic}\n"
-                f"Target duration: {production.target_duration_sec}s\n"
-                f"Script Narration: {script.full_narration}\n"
-                f"Use varied visual types from {sorted(SUPPORTED_VISUAL_TYPES)} rather than forcing one generic template."
+                f"Target Duration: {target_dur}s (design {target_scenes} crisp visual scenes, 3-7 seconds each)\n"
+                f"Full Script Narration:\n{script.full_narration}\n"
+                f"Planned Scene Allocations:\n{json.dumps(script.scene_allocations or [])}\n"
+                f"On-Screen Callouts:\n{json.dumps(script.on_screen_text or [])}\n\n"
+                f"STRICT DIRECTIVES:\n"
+                f"1. 1:1 NARRATION COVERAGE: Every single sentence of Full Script Narration must appear across the scenes' narration_segment fields in order.\n"
+                f"2. VERTICAL 9:16 SAFE-ZONE FRAMING: Every generation_prompt must explicitly compose the primary focal subject inside the CENTER VERTICAL THIRD "
+                f"(leaving the top 15% and bottom 25% visually uncluttered for Shorts UI & captions) and include 'no text, no watermarks'.\n"
+                f"3. VISUAL DIVERSITY: Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style.\n"
+                f"4. CAMERA & TRANSITION ENUMS (mapped directly to our FFmpeg engine):\n"
+                f"   - camera_direction MUST be one of {sorted(SUPPORTED_CAMERA_DIRECTIONS)} (alternate directions between consecutive scenes!).\n"
+                f"   - transition MUST be one of {sorted(SUPPORTED_TRANSITIONS)}.\n"
+                f"5. Return strict JSON matching StoryboardOutput: creative_treatment, pacing_notes, and scenes[]."
             )
             result = llm.generate(
                 prompt=prompt,
-                system_instruction="You are a senior visual director designing 9:16 YouTube Shorts storyboards.",
-                response_schema={"type": "object"},
+                system_instruction=(
+                    "You are a senior visual director designing cinematic 9:16 YouTube Shorts storyboards. "
+                    "Design varied, visually arresting shots framed cleanly for mobile vertical screens."
+                ),
+                response_schema=StoryboardOutput,
             )
             data = result.parsed_json if isinstance(result.parsed_json, dict) else json.loads(result.text)
 
@@ -98,21 +119,28 @@ class VisualDirectorWorker:
                 vtype = str(item.get("visual_type", "ai_image"))
                 if vtype not in SUPPORTED_VISUAL_TYPES:
                     vtype = "ai_image"
+                cam_dir = str(item.get("camera_direction", "zoom_in")).strip().lower().replace("-", "_")
+                if cam_dir not in SUPPORTED_CAMERA_DIRECTIONS:
+                    cam_dir = ("zoom_in", "pan_right", "zoom_out", "pan_left", "tilt_up")[(idx - 1) % 5]
+                trans = str(item.get("transition", "crossfade")).strip().lower().replace("-", "_")
+                if trans not in SUPPORTED_TRANSITIONS:
+                    trans = "crossfade"
+
                 scene = ProductionScene(
                     owner_user_id=production.owner_user_id,
                     production_id=production.id,
                     storyboard_id=storyboard.id,
                     scene_number=int(item.get("scene_number", idx)),
-                    duration_sec=Decimal(str(max(2.0, float(item.get("duration_sec", 6.0))))),
+                    duration_sec=Decimal(str(max(2.0, float(item.get("duration_sec", 5.5))))),
                     narrative_purpose=str(item.get("narrative_purpose", "Story beat")),
                     visual_description=str(item.get("visual_description", "")),
                     generation_prompt=str(item.get("generation_prompt", "")),
-                    camera_direction=str(item.get("camera_direction", "static")),
+                    camera_direction=cam_dir,
                     lighting=str(item.get("lighting", "natural")),
                     aspect_ratio="9:16",
                     narration_segment=str(item.get("narration_segment", "")),
                     on_screen_text=item.get("on_screen_text"),
-                    transition=str(item.get("transition", "cut")),
+                    transition=trans,
                     visual_type=vtype,
                     status="pending",
                 )

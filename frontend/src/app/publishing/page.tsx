@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CheckCircle2, ExternalLink, Globe, RefreshCw, UploadCloud } from "lucide-react";
+import { CalendarClock, CheckCircle2, ExternalLink, Globe, RefreshCw, UploadCloud } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
 function PublishingManagerContent() {
@@ -112,6 +112,12 @@ function PublishingManagerContent() {
                     Privacy: {u.privacy_status} • Processing: {u.processing_status} • Synthetic Disclosure:{" "}
                     {String(u.contains_synthetic_media)}
                   </div>
+                  {u.scheduled_publish_at && (
+                    <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[11px] font-mono">
+                      <CalendarClock className="h-3.5 w-3.5" />
+                      SCHEDULED: {new Date(u.scheduled_publish_at).toLocaleString()}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   {u.processing_status !== "succeeded" && (

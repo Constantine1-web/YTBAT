@@ -58,7 +58,7 @@ class LLMProvider(Protocol):
     model_name: str
     is_mock: bool
 
-    def generate(self, prompt: str, system_instruction: str = "", response_schema: dict | None = None) -> LLMResult:
+    def generate(self, prompt: str, system_instruction: str = "", response_schema: Any = None) -> LLMResult:
         ...
 
 

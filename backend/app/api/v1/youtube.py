@@ -1,9 +1,10 @@
 """YouTube OAuth connection, private upload, processing status polling, and gated public publishing."""
 
+from datetime import datetime
 import secrets
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +20,10 @@ router = APIRouter(prefix="/youtube", tags=["youtube"])
 
 class OAuthCallbackRequest(BaseModel):
     code: str
+
+
+class PublishRequest(BaseModel):
+    publish_at: datetime | None = None
 
 
 @router.get("/connection")
@@ -91,6 +96,7 @@ def list_youtube_uploads(
             "submitted_title": u.submitted_title,
             "youtube_url": u.youtube_url,
             "uploaded_at": u.uploaded_at.isoformat() if u.uploaded_at else None,
+            "scheduled_publish_at": u.scheduled_publish_at.isoformat() if u.scheduled_publish_at else None,
             "published_at": u.published_at.isoformat() if u.published_at else None,
         }
         for u in uploads
@@ -142,15 +148,24 @@ def poll_youtube_processing(
 def publish_production_publicly(
     production_id: UUID,
     use_mock: bool = False,
+    payload: PublishRequest | None = Body(default=None),
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Explicit Stage 2 server-gated public publish endpoint."""
+    """Explicit Stage 2 server-gated public publish (or future scheduled publishAt) endpoint."""
     service = YouTubeService(db, use_mock=use_mock)
-    published = service.publish_public(production_id, owner.user_id)
+    try:
+        published = service.publish_public(
+            production_id,
+            owner.user_id,
+            publish_at=payload.publish_at if payload else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "youtube_video_id": published.youtube_video_id,
         "privacy_status": published.privacy_status,
         "youtube_url": published.youtube_url,
+        "scheduled_publish_at": published.scheduled_publish_at.isoformat() if published.scheduled_publish_at else None,
         "published_at": published.published_at.isoformat() if published.published_at else None,
     }

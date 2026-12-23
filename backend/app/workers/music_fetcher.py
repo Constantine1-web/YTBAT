@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.core.exceptions import RightsVerificationError
-from app.db.models import AssetRights, MediaAsset, Production
+from app.db.models import AssetRights, ChannelProfile, ContentIdea, MediaAsset, Production, ScriptVersion
 from app.providers.mocks import build_silent_wav
 from app.providers.storage_r2 import get_storage_provider
 
@@ -20,9 +20,53 @@ OPENVERSE_AUDIO_API = "https://api.openverse.org/v1/audio/"
 ALLOWED_COMMERCIAL_LICENSES = {"cc0", "by"}
 DISALLOWED_LICENSE_MARKERS = ("nc", "nd", "noncommercial", "noderivs", "sampling")
 
+# Curated Openverse-friendly 2-word mood queries mapped from channel tone, niche & script context
+MOOD_KEYWORD_MAP: list[tuple[tuple[str, ...], str]] = [
+    (("conspiracy", "classified", "declassified", "secret", "mystery", "suspense", "thriller", "covert", "shadow"), "dark suspense"),
+    (("horror", "eerie", "paranormal", "ghost", "haunted", "creepy", "unexplained"), "eerie drone"),
+    (("space", "quantum", "cyber", "ai", "robot", "future", "science", "satellite", "algorithm"), "electronic ambient"),
+    (("history", "ancient", "empire", "war", "documentary", "archive", "historical", "century"), "cinematic documentary"),
+    (("finance", "economy", "business", "startup", "market", "wealth", "invest"), "corporate minimal"),
+    (("ocean", "nature", "earth", "wildlife", "forest", "calm", "meditation"), "calm ambient"),
+    (("sport", "fitness", "fast", "comedy", "fun", "upbeat", "energy", "challenge"), "upbeat electronic"),
+]
+
 
 def _slugify(value: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip().lower()).strip("_")[:60] or "track"
+
+
+def derive_music_mood_query(
+    channel: ChannelProfile | None,
+    production: Production,
+    script: ScriptVersion | None = None,
+    idea: ContentIdea | None = None,
+) -> str:
+    """Derive a concise 2-word Openverse audio search query from script metadata, channel tone, and story topic."""
+    if idea is not None and isinstance(idea.brief, dict):
+        hint = str(idea.brief.get("music_mood_query", "")).strip()
+        if hint:
+            return " ".join(hint.split()[:3])
+
+    corpus_parts = [
+        channel.niche if channel else "",
+        channel.brand_voice_tone if channel else "",
+        channel.editorial_direction if channel else "",
+        production.title or "",
+        production.working_topic or "",
+        script.hook if script else "",
+        script.full_narration[:400] if script else "",
+    ]
+    corpus = " ".join(corpus_parts).lower()
+
+    best_query = "cinematic ambient"
+    best_hits = 0
+    for keywords, query in MOOD_KEYWORD_MAP:
+        hits = sum(1 for kw in keywords if re.search(rf"\b{re.escape(kw)}", corpus))
+        if hits > best_hits:
+            best_hits = hits
+            best_query = query
+    return best_query
 
 
 def assess_music_license_safety(license_code: str, license_type: str = "", source_name: str = "") -> dict[str, Any]:
@@ -67,7 +111,7 @@ class RoyaltyFreeMusicFetcher:
         if self.use_mock:
             return [
                 {
-                    "id": "mock-openverse-ambient-1",
+                    "id": f"mock-openverse-{_slugify(query)}",
                     "title": f"Documentary Pulse ({query[:24]})",
                     "creator": "Mock Openverse Composer",
                     "license": "cc0",
@@ -97,7 +141,6 @@ class RoyaltyFreeMusicFetcher:
         resp.raise_for_status()
         results = resp.json().get("results", [])
         if not results and len(query.split()) > 2:
-            # Retry with broader 2-word query when multi-word search is too narrow
             params["q"] = " ".join(query.split()[:2])
             resp = httpx.get(
                 OPENVERSE_AUDIO_API,
@@ -186,7 +229,11 @@ class RoyaltyFreeMusicFetcher:
         if existing is not None:
             return existing
 
-        license_label = f"CC-{lic.upper()}-{track.get('license_version', '').strip()}" if lic == "by" else f"CC0-{track.get('license_version', '1.0').strip()}"
+        license_label = (
+            f"CC-{lic.upper()}-{track.get('license_version', '').strip()}"
+            if lic == "by"
+            else f"CC0-{track.get('license_version', '1.0').strip()}"
+        )
         rights = AssetRights(
             owner_user_id=owner_user_id,
             source_type="explicitly_licensed" if lic == "by" else "public_domain",
@@ -239,9 +286,23 @@ class RoyaltyFreeMusicFetcher:
         self.db.refresh(asset)
         return asset
 
-    def fetch_best_for_production(self, production: Production, mood_query: str = "dark ambient") -> MediaAsset | None:
-        """Fetch and attach a cleared royalty-free music track when the library is empty."""
-        tracks = self.search_tracks(mood_query, limit=5)
+    def fetch_best_for_production(
+        self,
+        production: Production,
+        mood_query: str | None = None,
+        channel: ChannelProfile | None = None,
+        script: ScriptVersion | None = None,
+    ) -> MediaAsset | None:
+        """Fetch a cleared royalty-free track tailored to channel tone & script and link it onto production."""
+        if channel is None:
+            channel = self.db.get(ChannelProfile, production.channel_id)
+        idea = self.db.get(ContentIdea, production.idea_id) if production.idea_id else None
+        query = (mood_query or "").strip() or derive_music_mood_query(channel, production, script, idea)
+
+        tracks = self.search_tracks(query, limit=5)
+        if not tracks and query != "ambient instrumental":
+            tracks = self.search_tracks("ambient instrumental", limit=5)
+
         # Prefer CC0 (lowest attribution & Content-ID overhead), then CC-BY
         tracks.sort(
             key=lambda t: (
@@ -251,11 +312,14 @@ class RoyaltyFreeMusicFetcher:
         )
         for candidate in tracks:
             try:
-                return self.download_and_register(
+                asset = self.download_and_register(
                     owner_user_id=production.owner_user_id,
                     track=candidate,
                     production_id=None,  # reusable across the channel music library
                 )
+                production.music_asset_id = asset.id
+                self.db.commit()
+                return asset
             except Exception:
                 continue
         return None

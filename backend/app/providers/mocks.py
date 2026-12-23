@@ -4,6 +4,7 @@ import io
 import json
 import math
 import struct
+from typing import Any
 import wave
 import zlib
 
@@ -44,9 +45,9 @@ class MockLLMProvider:
     model_name = "mock-gemini-flash"
     is_mock = True
 
-    def generate(self, prompt: str, system_instruction: str = "", response_schema: dict | None = None) -> LLMResult:
+    def generate(self, prompt: str, system_instruction: str = "", response_schema: Any = None) -> LLMResult:
         lower = (prompt + " " + system_instruction).lower()
-        if "topic_suggestions" in lower or "suggest" in lower and "ideas" in lower:
+        if "topic_suggestions" in lower or ("suggest" in lower and "ideas" in lower):
             payload = {
                 "ideas": [
                     {
@@ -63,7 +64,15 @@ class MockLLMProvider:
                     },
                 ]
             }
-            return LLMResult(text=json.dumps(payload), parsed_json=payload, input_tokens=120, output_tokens=180, provider=self.provider_name, model=self.model_name, is_mock=True)
+            return LLMResult(
+                text=json.dumps(payload),
+                parsed_json=payload,
+                input_tokens=120,
+                output_tokens=180,
+                provider=self.provider_name,
+                model=self.model_name,
+                is_mock=True,
+            )
 
         if "originality" in lower or "scorecard" in lower:
             payload = {
@@ -76,20 +85,28 @@ class MockLLMProvider:
                 "verdict": "approved",
                 "rationale": "Strong primary-source grounding with a distinct narrative framing.",
             }
-            return LLMResult(text=json.dumps(payload), parsed_json=payload, input_tokens=200, output_tokens=140, provider=self.provider_name, model=self.model_name, is_mock=True)
+            return LLMResult(
+                text=json.dumps(payload),
+                parsed_json=payload,
+                input_tokens=200,
+                output_tokens=140,
+                provider=self.provider_name,
+                model=self.model_name,
+                is_mock=True,
+            )
 
-        if "storyboard" in lower or "scenes" in lower:
+        if "storyboard" in lower or "task: storyboard" in lower:
             payload = {
                 "creative_treatment": "Kinetic documentary pacing blending visual metaphors, map overlays, and crisp kinetic callouts.",
-                "pacing_notes": "Tight 2-second visual hook followed by 10-second investigative beats.",
+                "pacing_notes": "Tight 2-second visual hook followed by 4-7 second investigative visual beats.",
                 "scenes": [
                     {
                         "scene_number": 1,
                         "duration_sec": 6.0,
                         "narrative_purpose": "Opening hook",
                         "visual_description": "Macro view of glowing fiber strands against dark ocean floor.",
-                        "generation_prompt": "Vertical 9:16 cinematic macro of armored fiber-optic cable resting on abyssal ocean floor, bioluminescent dust, dramatic rim lighting.",
-                        "camera_direction": "slow push-in",
+                        "generation_prompt": "Vertical 9:16 cinematic macro of armored fiber-optic cable centered in middle vertical third on abyssal ocean floor, bioluminescent dust, dramatic rim lighting, no text.",
+                        "camera_direction": "zoom_in",
                         "lighting": "deep ocean rim light",
                         "aspect_ratio": "9:16",
                         "narration_segment": "Ninety-eight percent of the internet travels along glass threads thinner than a human hair.",
@@ -99,11 +116,11 @@ class MockLLMProvider:
                     },
                     {
                         "scene_number": 2,
-                        "duration_sec": 12.0,
+                        "duration_sec": 7.0,
                         "narrative_purpose": "Context & scale",
                         "visual_description": "Animated transoceanic route map tracing coastal landing stations.",
-                        "generation_prompt": "Vertical 9:16 minimalist dark bathymetric world map highlighting glowing transatlantic cable lines.",
-                        "camera_direction": "pan across Atlantic ridge",
+                        "generation_prompt": "Vertical 9:16 minimalist dark bathymetric world map centered in middle frame highlighting glowing transatlantic cable lines, clean editorial look, no words.",
+                        "camera_direction": "pan_right",
                         "lighting": "clean HUD studio lighting",
                         "aspect_ratio": "9:16",
                         "narration_segment": "Across jagged underwater trenches, those cables endure crushing pressure and shark curiosity.",
@@ -113,48 +130,74 @@ class MockLLMProvider:
                     },
                     {
                         "scene_number": 3,
-                        "duration_sec": 16.0,
+                        "duration_sec": 7.0,
                         "narrative_purpose": "Technical mechanism",
                         "visual_description": "Cross-section diagram showing steel wire, copper sheath, and silica core.",
-                        "generation_prompt": "Vertical 9:16 technical cross-section illustration of submarine cable layers: polyethylene, copper conductor, steel armor, optical core.",
-                        "camera_direction": "vertical tilt reveal",
+                        "generation_prompt": "Vertical 9:16 technical cross-section illustration of submarine cable layers centered cleanly: polyethylene, copper conductor, steel armor, optical core, zero text.",
+                        "camera_direction": "tilt_up",
                         "lighting": "clean technical studio light",
                         "aspect_ratio": "9:16",
                         "narration_segment": "Engineers wrap hair-thin silica inside copper power sleeves and high-tensile steel armor.",
                         "on_screen_text": "STEEL + COPPER + SILICA",
-                        "transition": "cut",
+                        "transition": "slide_left",
                         "visual_type": "data_viz",
                     },
                     {
                         "scene_number": 4,
-                        "duration_sec": 14.0,
+                        "duration_sec": 7.0,
                         "narrative_purpose": "Memorable conclusion",
                         "visual_description": "Cable ship winch deploying line at twilight.",
-                        "generation_prompt": "Vertical 9:16 moody documentary shot of ocean cable-laying vessel stern at dusk, crisp spray, natural film grain.",
-                        "camera_direction": "slow pull-back",
+                        "generation_prompt": "Vertical 9:16 moody documentary shot of ocean cable-laying vessel stern at dusk centered in frame, crisp spray, natural film grain, no text.",
+                        "camera_direction": "zoom_out",
                         "lighting": "twilight natural",
                         "aspect_ratio": "9:16",
                         "narration_segment": "Every message you send crosses an engineered lifeline built to survive the planet's harshest frontier.",
                         "on_screen_text": "ENGINEERED LIFELINE",
-                        "transition": "fade_out",
+                        "transition": "fade_black",
                         "visual_type": "ai_image",
                     },
                 ],
             }
-            return LLMResult(text=json.dumps(payload), parsed_json=payload, input_tokens=260, output_tokens=420, provider=self.provider_name, model=self.model_name, is_mock=True)
+            return LLMResult(
+                text=json.dumps(payload),
+                parsed_json=payload,
+                input_tokens=260,
+                output_tokens=420,
+                provider=self.provider_name,
+                model=self.model_name,
+                is_mock=True,
+            )
 
-        if "script" in lower or "narration" in lower:
+        if "task: script" in lower or "script narration" in lower:
             payload = {
                 "hook": "Ninety-eight percent of the internet travels along glass threads thinner than a human hair.",
                 "context": "Across jagged underwater trenches, those cables endure crushing pressure and shifting tectonic plates.",
                 "development": "Instead of fragile bare fibers, engineers wrap silica cores inside copper power sleeves and high-tensile steel armor.",
                 "supporting_facts": "According to documented submarine cable surveys, repeaters spaced every 60 kilometers boost laser pulses using sea-level power feeds.",
                 "conclusion": "Every message you send crosses an engineered lifeline built to survive the planet's harshest frontier.",
+                "scene_allocations": [
+                    {"beat": "hook", "text": "Ninety-eight percent of the internet travels along glass threads thinner than a human hair.", "est_sec": 6.0},
+                    {"beat": "context", "text": "Across jagged underwater trenches, those cables endure crushing pressure and shifting tectonic plates.", "est_sec": 10.0},
+                    {"beat": "development", "text": "Instead of fragile bare fibers, engineers wrap silica cores inside copper power sleeves and high-tensile steel armor.", "est_sec": 12.0},
+                    {"beat": "supporting_facts", "text": "According to documented submarine cable surveys, repeaters spaced every 60 kilometers boost laser pulses using sea-level power feeds.", "est_sec": 11.0},
+                    {"beat": "conclusion", "text": "Every message you send crosses an engineered lifeline built to survive the planet's harshest frontier.", "est_sec": 9.0},
+                ],
                 "on_screen_text": ["98% OF THE INTERNET", "8,000 METERS DEEP", "STEEL + COPPER + SILICA", "ENGINEERED LIFELINE"],
-                "pronunciation_notes": {"silica": "SIL-ih-kuh"},
+                "pronunciation_notes": [{"term": "silica", "guide": "SIL-ih-kuh"}],
                 "estimated_duration_sec": 48.0,
+                "proposed_youtube_title": "How Hair-Thin Ocean Cables Carry 98% of the Internet",
+                "proposed_tags": ["engineering", "submarine cables", "internet", "shorts", "documentary"],
+                "music_mood_query": "electronic ambient",
             }
-            return LLMResult(text=json.dumps(payload), parsed_json=payload, input_tokens=220, output_tokens=260, provider=self.provider_name, model=self.model_name, is_mock=True)
+            return LLMResult(
+                text=json.dumps(payload),
+                parsed_json=payload,
+                input_tokens=220,
+                output_tokens=260,
+                provider=self.provider_name,
+                model=self.model_name,
+                is_mock=True,
+            )
 
         return LLMResult(
             text="Mock LLM structured response.",
@@ -181,7 +224,6 @@ class MockVideoProvider:
         negative_prompt: str = "",
         reference_image_bytes: bytes | None = None,
     ) -> VideoGenResult:
-        # Produce deterministic placeholder bytes (tests needing real MP4 use FFmpeg fixture helper)
         return VideoGenResult(
             external_operation_id="mock-op-1",
             status="completed",

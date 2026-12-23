@@ -1,17 +1,27 @@
-"""Google Gemini API adapter using the official google-genai SDK."""
+"""Google Gemini API adapter using the official google-genai SDK with strict Structured Outputs."""
 
 import json
+import re
 from typing import Any
 
 from google.genai import types
+from pydantic import BaseModel
 
 from app.config import Settings, get_settings
 from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import LLMResult
 
 
+def _strip_json_fences(raw_text: str) -> str:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
 class GeminiLLMProvider:
-    """Configurable Gemini reasoning/text adapter (no hardcoded model IDs)."""
+    """Configurable Gemini reasoning/text adapter (no hardcoded model IDs) with strict JSON schema enforcement."""
 
     provider_name = "google_gemini"
     is_mock = False
@@ -27,13 +37,19 @@ class GeminiLLMProvider:
         self,
         prompt: str,
         system_instruction: str = "",
-        response_schema: dict[str, Any] | None = None,
+        response_schema: Any = None,
     ) -> LLMResult:
         config_kwargs: dict[str, Any] = {}
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
+
+        is_pydantic_schema = isinstance(response_schema, type) and issubclass(response_schema, BaseModel)
+        has_structured_dict_schema = isinstance(response_schema, dict) and bool(response_schema.get("properties"))
+
         if response_schema is not None:
             config_kwargs["response_mime_type"] = "application/json"
+            if is_pydantic_schema or has_structured_dict_schema:
+                config_kwargs["response_schema"] = response_schema
 
         response = self.client.models.generate_content(
             model=self.model_name,
@@ -41,10 +57,18 @@ class GeminiLLMProvider:
             config=types.GenerateContentConfig(**config_kwargs) if config_kwargs else None,
         )
         text = response.text or ""
-        parsed = None
+        parsed: dict[str, Any] | list[Any] | None = None
         if response_schema is not None and text.strip():
+            cleaned = _strip_json_fences(text)
             try:
-                parsed = json.loads(text)
+                raw_obj = json.loads(cleaned)
+                if is_pydantic_schema:
+                    try:
+                        parsed = response_schema.model_validate(raw_obj).model_dump()
+                    except Exception:
+                        parsed = raw_obj
+                else:
+                    parsed = raw_obj
             except json.JSONDecodeError:
                 parsed = None
 

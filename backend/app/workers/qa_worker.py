@@ -110,6 +110,10 @@ class QualityAssuranceWorker:
             assets = list(
                 self.db.scalars(select(MediaAsset).where(MediaAsset.production_id == production.id))
             )
+            if production.music_asset_id:
+                linked_music = self.db.get(MediaAsset, production.music_asset_id)
+                if linked_music is not None and all(a.id != linked_music.id for a in assets):
+                    assets.append(linked_music)
 
             # 1. Technical checks
             dims_ok = False

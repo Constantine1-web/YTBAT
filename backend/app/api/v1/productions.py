@@ -27,7 +27,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
-from app.workers.caption_worker import CaptionWorker, parse_srt_to_segments
+from app.workers.caption_worker import CaptionWorker, parse_captions_to_segments
 
 router = APIRouter(prefix="/productions", tags=["productions"])
 
@@ -61,6 +61,7 @@ class ProductionOut(BaseModel):
     final_video_asset_id: UUID | None
     thumbnail_asset_id: UUID | None
     captions_asset_id: UUID | None
+    music_asset_id: UUID | None = None
     published_youtube_id: str | None
     published_url: str | None
     published_at: datetime | None
@@ -86,6 +87,10 @@ class ScenePatchRequest(BaseModel):
 
 class CaptionUpdateRequest(BaseModel):
     segments: list[dict[str, Any]]
+
+
+class ThumbnailSelectRequest(BaseModel):
+    thumbnail_asset_id: UUID
 
 
 @router.get("", response_model=list[ProductionOut])
@@ -145,12 +150,18 @@ def get_production_detail(
         else []
     )
     assets = list(db.scalars(select(MediaAsset).where(MediaAsset.production_id == prod.id)))
+    if prod.music_asset_id:
+        linked_music = db.get(MediaAsset, prod.music_asset_id)
+        if linked_music is not None and all(a.id != linked_music.id for a in assets):
+            assets.append(linked_music)
     rights_ids = {a.rights_id for a in assets}
     rights_map = (
         {r.id: r for r in db.scalars(select(AssetRights).where(AssetRights.id.in_(rights_ids)))}
         if rights_ids
         else {}
     )
+    thumb_candidates = [a for a in assets if a.asset_type == "thumbnail"]
+    thumb_candidates.sort(key=lambda a: (0 if a.model == "bold_cover_variant" else 1, a.created_at))
     qa_reports = list(
         db.scalars(
             select(QualityReport)
@@ -275,6 +286,16 @@ def get_production_detail(
             }
             for a in assets
         ],
+        "candidate_thumbnails": [
+            {
+                "id": str(t.id),
+                "model": t.model or "frame_extract",
+                "is_selected": t.id == prod.thumbnail_asset_id,
+                "width": t.width,
+                "height": t.height,
+            }
+            for t in thumb_candidates
+        ],
         "quality_reports": [
             {
                 "id": str(qr.id),
@@ -316,6 +337,42 @@ def get_production_detail(
             for ap in approvals
         ],
     }
+
+
+@router.patch("/{production_id}/thumbnail", response_model=ProductionOut)
+def select_production_thumbnail(
+    production_id: UUID,
+    payload: ThumbnailSelectRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> ProductionOut:
+    """Switch the active cover thumbnail among extracted candidate frames / cover variants."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    thumb = db.scalar(
+        select(MediaAsset).where(
+            MediaAsset.id == payload.thumbnail_asset_id,
+            MediaAsset.owner_user_id == owner.user_id,
+            MediaAsset.production_id == prod.id,
+            MediaAsset.asset_type == "thumbnail",
+        )
+    )
+    if thumb is None:
+        raise HTTPException(status_code=404, detail="Thumbnail candidate not found for this production.")
+
+    prod.thumbnail_asset_id = thumb.id
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="thumbnail_selected",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"thumbnail_asset_id": str(thumb.id), "model": thumb.model},
+        )
+    )
+    db.commit()
+    db.refresh(prod)
+    return ProductionOut.model_validate(prod)
 
 
 @router.patch("/{production_id}/metadata", response_model=ProductionOut)
@@ -426,7 +483,7 @@ def get_captions(
     if asset is None:
         return {"captions_asset_id": None, "segments": []}
     raw = CaptionWorker(db).storage.read_bytes(asset.storage_key).decode("utf-8")
-    return {"captions_asset_id": str(asset.id), "segments": parse_srt_to_segments(raw)}
+    return {"captions_asset_id": str(asset.id), "segments": parse_captions_to_segments(raw)}
 
 
 @router.put("/{production_id}/captions")

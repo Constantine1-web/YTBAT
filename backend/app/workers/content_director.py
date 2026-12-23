@@ -1,4 +1,4 @@
-"""Content Director worker: topic ideation, historical deduplication, and production briefs."""
+"""Content Director worker: analytics-informed topic ideation, deduplication, and production briefs."""
 
 import json
 from uuid import UUID
@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, ContentIdea, Production
 from app.providers.factory import get_llm_provider
+from app.schemas.llm_outputs import TopicSuggestionsOutput
+from app.youtube.analytics import YouTubeAnalyticsService
 
 
 class ContentDirectorWorker:
-    """Generates and evaluates candidate Shorts topics without inventing a hardcoded niche."""
+    """Generates and evaluates original Shorts topics informed by channel analytics without cloning past uploads."""
 
     worker_name = "content_director"
 
@@ -44,6 +46,8 @@ class ContentDirectorWorker:
             )
         )
 
+        perf_summary = YouTubeAnalyticsService(self.db).get_channel_performance_summary(owner_user_id)
+
         llm = get_llm_provider(use_mock=self.use_mock)
         cost_engine = CostEngine(self.db)
         estimate = cost_engine.check_preflight_budget(
@@ -62,10 +66,24 @@ class ContentDirectorWorker:
             provider=llm.provider_name,
             model=llm.model_name,
             status="running",
-            input_summary={"channel": channel.channel_name, "niche": channel.niche, "seed_theme": seed_theme},
+            input_summary={
+                "channel": channel.channel_name,
+                "niche": channel.niche,
+                "seed_theme": seed_theme,
+                "analytics_feedback_active": perf_summary["has_data"],
+            },
         )
         self.db.add(run)
         self.db.commit()
+
+        perf_block = ""
+        if perf_summary["has_data"]:
+            perf_block = (
+                f"\nCHANNEL PERFORMANCE FEEDBACK (use for hook/framing calibration ONLY — NEVER clone or repeat topics):\n"
+                f"Summary: {perf_summary['insights']}\n"
+                f"Top Performers: {json.dumps(perf_summary['top_performers'][:3])}\n"
+                f"Underperformers: {json.dumps(perf_summary['underperformers'][:2])}\n"
+            )
 
         prompt = (
             f"TASK: topic_suggestions\n"
@@ -73,17 +91,28 @@ class ContentDirectorWorker:
             f"Niche: {channel.niche}\n"
             f"Target audience: {channel.target_audience}\n"
             f"Editorial direction: {channel.editorial_direction}\n"
-            f"Seed theme: {seed_theme or 'Any high-craft topic matching channel niche'}\n"
-            f"Avoid repeating previous titles/ideas: {existing_titles + existing_ideas}\n"
-            f"Return JSON object {{'ideas': [{{'title': str, 'topic': str, 'editorial_angle': str, 'audience_interest_score': number}}]}} "
-            f"with up to {count} original YouTube Shorts ideas."
+            f"Brand voice tone: {channel.brand_voice_tone}\n"
+            f"Target Short duration: {channel.default_duration_target_sec} seconds\n"
+            f"Seed theme: {seed_theme or 'Any high-craft, verifiable topic matching the channel niche'}\n"
+            f"{perf_block}"
+            f"STRICT DEDUPLICATION — Do NOT repeat, reword, or superficially remix any of these prior titles/ideas:\n"
+            f"{json.dumps((existing_titles + existing_ideas)[:40])}\n\n"
+            f"REQUIREMENTS:\n"
+            f"1. Propose exactly {count} original, researchable YouTube Shorts ideas rooted in real documented events, science, history, or verifiable records.\n"
+            f"2. Each title must be crisp, curiosity-driven, under 70 characters, and free of clickbait spam.\n"
+            f"3. Each editorial_angle must specify the unique investigative lens that makes this Short stand apart.\n"
+            f"4. Return strict JSON matching schema: "
+            f'{{"ideas": [{{"title": str, "topic": str, "editorial_angle": str, "audience_interest_score": number}}]}}.'
         )
 
         try:
             result = llm.generate(
                 prompt=prompt,
-                system_instruction="You are a senior editorial director for original short-form documentaries and explainers.",
-                response_schema={"type": "object"},
+                system_instruction=(
+                    "You are a senior editorial director for original short-form documentaries and explainers. "
+                    "Prioritize factual verifiability, originality, and high viewer retention over mass-produced templates."
+                ),
+                response_schema=TopicSuggestionsOutput,
             )
             data = result.parsed_json if isinstance(result.parsed_json, dict) else json.loads(result.text)
             raw_ideas = data.get("ideas", [])[:count]
@@ -103,6 +132,7 @@ class ContentDirectorWorker:
                         "channel_niche": channel.niche,
                         "target_duration_sec": channel.default_duration_target_sec,
                         "tone": channel.brand_voice_tone,
+                        "analytics_informed": perf_summary["has_data"],
                     },
                 )
                 self.db.add(idea)
@@ -122,7 +152,10 @@ class ContentDirectorWorker:
             )
 
             run.status = "completed"
-            run.output_summary = {"ideas_created": len(created)}
+            run.output_summary = {
+                "ideas_created": len(created),
+                "analytics_feedback_used": perf_summary["has_data"],
+            }
             self.db.commit()
             for idea in created:
                 self.db.refresh(idea)

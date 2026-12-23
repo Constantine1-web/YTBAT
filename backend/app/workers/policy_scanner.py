@@ -70,7 +70,12 @@ def scan_production_policy_risk(db: Session, production: Production) -> dict[str
                 break
 
     # Scan all linked music & media assets for licensing and Content-ID risks
+    # Include reusable channel library music track linked via production.music_asset_id (production_id may be None)
     assets = list(db.scalars(select(MediaAsset).where(MediaAsset.production_id == production.id)))
+    if production.music_asset_id:
+        linked_music = db.get(MediaAsset, production.music_asset_id)
+        if linked_music is not None and all(a.id != linked_music.id for a in assets):
+            assets.append(linked_music)
     music_flags: list[dict[str, Any]] = []
     music_risk = "low"
     missing_attributions: list[str] = []

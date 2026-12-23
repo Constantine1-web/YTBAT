@@ -45,6 +45,7 @@ class YouTubeAPIClient(Protocol):
         youtube_video_id: str,
         contains_synthetic_media: bool,
         made_for_kids: bool,
+        publish_at: datetime | None = None,
     ) -> dict:
         ...
 
@@ -92,15 +93,16 @@ class MockYouTubeAPIClient:
         youtube_video_id: str,
         contains_synthetic_media: bool,
         made_for_kids: bool,
+        publish_at: datetime | None = None,
     ) -> dict:
-        payload = {
-            "id": youtube_video_id,
-            "status": {
-                "privacyStatus": "public",
-                "containsSyntheticMedia": contains_synthetic_media,
-                "selfDeclaredMadeForKids": made_for_kids,
-            },
+        status_block: dict = {
+            "privacyStatus": "private" if publish_at is not None else "public",
+            "containsSyntheticMedia": contains_synthetic_media,
+            "selfDeclaredMadeForKids": made_for_kids,
         }
+        if publish_at is not None:
+            status_block["publishAt"] = publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        payload = {"id": youtube_video_id, "status": status_block}
         self.status_updates.append(payload)
         return payload
 
@@ -172,16 +174,18 @@ class GoogleYouTubeAPIClient:
         youtube_video_id: str,
         contains_synthetic_media: bool,
         made_for_kids: bool,
+        publish_at: datetime | None = None,
     ) -> dict:
-        # Must re-include containsSyntheticMedia & selfDeclaredMadeForKids because videos.update replaces status object
-        body = {
-            "id": youtube_video_id,
-            "status": {
-                "privacyStatus": "public",
-                "selfDeclaredMadeForKids": made_for_kids,
-                "containsSyntheticMedia": contains_synthetic_media,
-            },
+        # Must re-include containsSyntheticMedia & selfDeclaredMadeForKids because videos.update replaces status object.
+        # Per YouTube Data API v3, scheduled videos MUST keep privacyStatus="private" alongside ISO-8601 UTC publishAt.
+        status_block: dict = {
+            "privacyStatus": "private" if publish_at is not None else "public",
+            "selfDeclaredMadeForKids": made_for_kids,
+            "containsSyntheticMedia": contains_synthetic_media,
         }
+        if publish_at is not None:
+            status_block["publishAt"] = publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body = {"id": youtube_video_id, "status": status_block}
         return self.youtube.videos().update(part="status", body=body).execute()
 
 
@@ -358,8 +362,13 @@ class YouTubeService:
         self.db.refresh(upload_rec)
         return upload_rec
 
-    def publish_public(self, production_id: UUID, owner_user_id: UUID) -> YouTubeUpload:
-        """Server-enforced Stage 2 publication gate. Never publishes without explicit approval records."""
+    def publish_public(
+        self,
+        production_id: UUID,
+        owner_user_id: UUID,
+        publish_at: datetime | None = None,
+    ) -> YouTubeUpload:
+        """Server-enforced Stage 2 publication gate (immediate public OR scheduled future publishAt slot)."""
         production = self.db.get(Production, production_id)
         if production is None or production.owner_user_id != owner_user_id:
             raise ApprovalRequiredError("Production not found or unauthorized.")
@@ -367,6 +376,17 @@ class YouTubeService:
         # Enforce BOTH mandatory human approval stages on the server
         self._require_approval(production.id, "production")
         pub_approval = self._require_approval(production.id, "publication")
+
+        now = datetime.now(timezone.utc)
+        scheduled_utc: datetime | None = None
+        if publish_at is not None:
+            scheduled_utc = (
+                publish_at.replace(tzinfo=timezone.utc)
+                if publish_at.tzinfo is None
+                else publish_at.astimezone(timezone.utc)
+            )
+            if (scheduled_utc - now).total_seconds() < 60:
+                raise ValueError("Scheduled publish_at must be at least 1 minute in the future (UTC).")
 
         upload_rec = self.db.scalar(
             select(YouTubeUpload)
@@ -383,40 +403,60 @@ class YouTubeService:
             production.previous_state = production.state
             production.state = ProductionState.PUBLICATION_APPROVED.value
 
+        target_state = ProductionState.SCHEDULED if scheduled_utc is not None else ProductionState.PUBLISHED
         if production.state != ProductionState.PUBLICATION_APPROVED.value:
-            raise InvalidTransitionError(production.state, ProductionState.PUBLISHED.value)
+            raise InvalidTransitionError(production.state, target_state.value)
 
         client = self._get_client(owner_user_id)
         resp = client.set_public_status(
             youtube_video_id=upload_rec.youtube_video_id,
             contains_synthetic_media=upload_rec.contains_synthetic_media,
             made_for_kids=upload_rec.made_for_kids,
+            publish_at=scheduled_utc,
         )
 
-        now = datetime.now(timezone.utc)
         upload_rec.publication_approval_id = pub_approval.id
-        upload_rec.privacy_status = "public"
-        upload_rec.published_at = now
         upload_rec.processing_response = {**upload_rec.processing_response, "publish_update": resp}
 
-        validate_transition(production.state, ProductionState.PUBLISHED)
-        production.previous_state = production.state
-        production.state = ProductionState.PUBLISHED.value
-        production.published_youtube_id = upload_rec.youtube_video_id
-        production.published_url = upload_rec.youtube_url
-        production.published_at = now
+        if scheduled_utc is not None:
+            upload_rec.privacy_status = "private"
+            upload_rec.scheduled_publish_at = scheduled_utc
+            upload_rec.published_at = None
+            validate_transition(production.state, ProductionState.SCHEDULED)
+            production.previous_state = production.state
+            production.state = ProductionState.SCHEDULED.value
+            production.published_youtube_id = upload_rec.youtube_video_id
+            production.published_url = upload_rec.youtube_url
+            audit_action = "scheduled_public"
+            audit_details = {
+                "youtube_video_id": upload_rec.youtube_video_id,
+                "publication_approval_id": str(pub_approval.id),
+                "scheduled_publish_at": scheduled_utc.isoformat(),
+            }
+        else:
+            upload_rec.privacy_status = "public"
+            upload_rec.scheduled_publish_at = None
+            upload_rec.published_at = now
+            validate_transition(production.state, ProductionState.PUBLISHED)
+            production.previous_state = production.state
+            production.state = ProductionState.PUBLISHED.value
+            production.published_youtube_id = upload_rec.youtube_video_id
+            production.published_url = upload_rec.youtube_url
+            production.published_at = now
+            audit_action = "published_public"
+            audit_details = {
+                "youtube_video_id": upload_rec.youtube_video_id,
+                "publication_approval_id": str(pub_approval.id),
+            }
 
         self.db.add(
             AuditLog(
                 owner_user_id=owner_user_id,
                 actor="owner",
-                action="published_public",
+                action=audit_action,
                 resource_type="youtube_upload",
                 resource_id=str(upload_rec.id),
-                details={
-                    "youtube_video_id": upload_rec.youtube_video_id,
-                    "publication_approval_id": str(pub_approval.id),
-                },
+                details=audit_details,
             )
         )
         self.db.commit()

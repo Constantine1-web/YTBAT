@@ -1,4 +1,4 @@
-"""FFmpeg Editing Worker: automated 9:16 1080x1920 30FPS assembly, FFprobe inspection, and thumbnails."""
+"""FFmpeg Editing Worker: audio-synced pacing, Ken Burns motion, xfade transitions, ASS captions, & 4 thumbnails."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import textwrap
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,9 +23,163 @@ from app.db.models import (
 )
 from app.providers.storage_r2 import get_storage_provider
 
+XFADE_DURATION_SEC = 0.30
+MOTION_PRESET_CYCLE = ("zoom_in", "pan_right", "zoom_out", "pan_left", "tilt_up")
+BOLD_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+
+
+def compute_synced_scene_durations(
+    planned_durations: list[float],
+    audio_duration_sec: float,
+    xfade_duration_sec: float = XFADE_DURATION_SEC,
+    tail_pad_sec: float = 0.40,
+) -> list[float]:
+    """Scale scene durations proportionally so stitched video matches narration + tail pad without clipping."""
+    n = len(planned_durations)
+    if n == 0:
+        return []
+    safe_planned = [max(1.5, float(d)) for d in planned_durations]
+    if audio_duration_sec <= 0.2:
+        return [round(d, 3) for d in safe_planned]
+
+    min_clip = max(1.2, xfade_duration_sec + 0.65)
+    target_video_dur = max(min_clip, float(audio_duration_sec) + tail_pad_sec)
+
+    if n == 1:
+        return [round(target_video_dur, 3)]
+
+    overlap_total = (n - 1) * xfade_duration_sec
+    target_sum = target_video_dur + overlap_total
+    planned_sum = sum(safe_planned) or float(n)
+    scale = target_sum / planned_sum
+
+    scaled = [max(min_clip, d * scale) for d in safe_planned]
+    # Frame-align to 30fps (1/30s increments) and reconcile rounding onto last scene
+    aligned = [round(round(d * 30.0) / 30.0, 3) for d in scaled]
+    actual_stitched = sum(aligned) - overlap_total
+    drift = target_video_dur - actual_stitched
+    if abs(drift) > 0.05:
+        adjusted_last = max(min_clip, aligned[-1] + drift)
+        aligned[-1] = round(round(adjusted_last * 30.0) / 30.0, 3)
+    return aligned
+
+
+def resolve_motion_preset(camera_direction: str | None, scene_index: int) -> str:
+    """Map storyboard camera_direction to a Ken Burns preset, alternating smoothly when unspecified."""
+    raw = (camera_direction or "").strip().lower().replace("-", "_")
+    if raw in MOTION_PRESET_CYCLE:
+        return raw
+    if any(k in raw for k in ("pull", "zoom_out", "zoom out", "wide", "back")):
+        return "zoom_out"
+    if any(k in raw for k in ("pan_left", "pan left", "left")):
+        return "pan_left"
+    if any(k in raw for k in ("pan_right", "pan right", "right", "pan across", "pan")):
+        return "pan_right"
+    if any(k in raw for k in ("tilt", "vertical", "rise", "up")):
+        return "tilt_up"
+    if any(k in raw for k in ("push", "zoom_in", "zoom in", "macro", "close")):
+        return "zoom_in"
+    return MOTION_PRESET_CYCLE[scene_index % len(MOTION_PRESET_CYCLE)]
+
+
+def build_ken_burns_filter(preset: str, frames: int) -> str:
+    """Build smooth 1080x1920 30fps zoompan filter using 1.2x oversampled canvas to avoid edge artifacts."""
+    total_frames = max(1, int(frames))
+    denom = max(1, total_frames - 1)
+
+    if preset == "zoom_out":
+        zp = f"z='max(1.12-0.12*on/{denom},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    elif preset == "pan_right":
+        zp = f"z='1.12':x='min(max((iw-iw/zoom)*on/{denom},0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+    elif preset == "pan_left":
+        zp = f"z='1.12':x='min(max((iw-iw/zoom)*(1-on/{denom}),0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+    elif preset == "tilt_up":
+        zp = f"z='1.12':x='iw/2-(iw/zoom/2)':y='min(max((ih-ih/zoom)*(1-on/{denom}),0),ih-ih/zoom)'"
+    else:
+        zp = f"z='min(1.0+0.12*on/{denom},1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+
+    return (
+        f"scale=1296:2304:force_original_aspect_ratio=increase,crop=1296:2304,"
+        f"zoompan={zp}:d={total_frames}:s=1080x1920:fps=30,format=yuv420p"
+    )
+
+
+def map_transition_to_xfade(transition: str | None) -> str:
+    """Map storyboard transition tokens onto valid FFmpeg xfade transition names."""
+    key = (transition or "").strip().lower().replace("-", "_").replace(" ", "_")
+    mapping = {
+        "cut": "fade",
+        "crossfade": "fade",
+        "dissolve": "dissolve",
+        "fade": "fade",
+        "fade_black": "fadeblack",
+        "fadeblack": "fadeblack",
+        "fade_out": "fadeblack",
+        "slide_left": "slideleft",
+        "slideleft": "slideleft",
+        "slide_right": "slideright",
+        "slideright": "slideright",
+        "wipe_left": "wipeleft",
+        "wipeleft": "wipeleft",
+        "wipe_right": "wiperight",
+        "wiperight": "wiperight",
+        "smooth_left": "smoothleft",
+        "smoothleft": "smoothleft",
+    }
+    return mapping.get(key, "fade")
+
+
+def build_xfade_filtergraph(
+    clip_durations: list[float],
+    transitions: list[str],
+    xfade_duration_sec: float = XFADE_DURATION_SEC,
+) -> str:
+    """Build deterministic timebase-synchronized FFmpeg xfade filter_complex chaining N clips."""
+    n = len(clip_durations)
+    if n < 2:
+        raise ValueError("build_xfade_filtergraph requires at least 2 clips.")
+
+    parts: list[str] = []
+    for idx in range(n):
+        parts.append(f"[{idx}:v]fps=30,settb=1/30000,format=yuv420p[v{idx}]")
+
+    prev_label = "v0"
+    cumulative_dur = max(xfade_duration_sec + 0.1, float(clip_durations[0]))
+    for idx in range(1, n):
+        tr_name = map_transition_to_xfade(transitions[idx - 1] if idx - 1 < len(transitions) else "fade")
+        offset = max(0.05, cumulative_dur - xfade_duration_sec)
+        out_label = "vout" if idx == n - 1 else f"xf{idx}"
+        parts.append(
+            f"[{prev_label}][v{idx}]xfade=transition={tr_name}:duration={xfade_duration_sec:.3f}:offset={offset:.3f}[{out_label}]"
+        )
+        cumulative_dur = offset + max(xfade_duration_sec + 0.1, float(clip_durations[idx]))
+        prev_label = out_label
+
+    return ";".join(parts)
+
+
+def _escape_drawtext(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+    )
+
+
+def _find_bold_font() -> str | None:
+    for candidate in BOLD_FONT_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    return None
+
 
 class EditingWorker:
-    """Assembles scenes, narration, captions, and color grade into a 1080x1920 30FPS H.264/AAC MP4."""
+    """Assembles scenes, narration, captions, transitions, and 4 cover thumbnails into 1080x1920 30FPS MP4."""
 
     worker_name = "editing_worker"
 
@@ -50,10 +205,28 @@ class EditingWorker:
         res = subprocess.run(cmd, check=True, capture_output=True, text=True)
         return json.loads(res.stdout)
 
-    def _prepare_scene_clip(self, scene: ProductionScene, asset: MediaAsset | None, work_dir: Path) -> Path:
-        """Normalize each scene asset (video, image, or fallback card) into 1080x1920 30fps H.264 segment."""
+    def _safe_probe_duration(self, file_path: Path, fallback: float) -> float:
+        if not file_path.exists() or shutil.which(self.settings.ffprobe_bin) is None:
+            return fallback
+        try:
+            probe = self.probe_media(file_path)
+            dur = float(probe.get("format", {}).get("duration", 0.0))
+            return dur if dur > 0.1 else fallback
+        except Exception:
+            return fallback
+
+    def _prepare_scene_clip(
+        self,
+        scene: ProductionScene,
+        asset: MediaAsset | None,
+        work_dir: Path,
+        target_duration_sec: float,
+        scene_index: int,
+    ) -> tuple[Path, float]:
+        """Normalize each scene asset into a 1080x1920 30fps H.264 clip with varied Ken Burns motion."""
         clip_out = work_dir / f"norm_scene_{scene.scene_number:02d}.mp4"
-        dur = max(1.5, float(scene.duration_sec))
+        frames = max(36, int(round(max(1.2, target_duration_sec) * 30)))
+        dur = frames / 30.0
         ffmpeg = self.settings.ffmpeg_bin
 
         src_path = Path(self.storage.get_local_path(asset.storage_key)) if asset else None
@@ -70,18 +243,17 @@ class EditingWorker:
         vf_vertical = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p"
 
         if is_image and src_path and src_path.exists():
-            # Apply smooth centered Ken Burns zoompan motion to still AI images / diagrams / maps.
-            # Do NOT pass -loop 1 with zoompan d={frames}, which resets zoom per frame and multiplies encode work.
-            frames = max(1, int(round(dur * 30)))
+            preset = resolve_motion_preset(scene.camera_direction, scene_index)
+            vf_kb = build_ken_burns_filter(preset, frames)
             cmd = [
                 ffmpeg,
                 "-y",
                 "-i",
                 str(src_path),
                 "-vf",
-                f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0008,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,format=yuv420p",
+                vf_kb,
                 "-t",
-                f"{dur:.2f}",
+                f"{dur:.3f}",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -92,18 +264,22 @@ class EditingWorker:
                 str(clip_out),
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return clip_out
+            actual_dur = self._safe_probe_duration(clip_out, dur)
+            return clip_out, actual_dur
 
         if is_valid_video:
+            # Loop short video clips smoothly if target scene duration exceeds clip length
             cmd = [
                 ffmpeg,
                 "-y",
+                "-stream_loop",
+                "-1",
                 "-i",
                 str(src_path),
                 "-vf",
                 vf_vertical,
                 "-t",
-                f"{dur:.2f}",
+                f"{dur:.3f}",
                 "-r",
                 "30",
                 "-c:v",
@@ -116,16 +292,19 @@ class EditingWorker:
                 str(clip_out),
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return clip_out
+            actual_dur = self._safe_probe_duration(clip_out, dur)
+            return clip_out, actual_dur
 
-        # Fallback procedural slate card (e.g., when mock video bytes were used in offline tests)
+        # Fallback procedural slate card with subtle scene-specific tint (for offline/mock video bytes)
+        palette = ("#0f172a", "#111827", "#172033", "#1e1b2e", "#0c1f24")
+        bg_hex = palette[scene_index % len(palette)]
         cmd = [
             ffmpeg,
             "-y",
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#111827:s=1080x1920:r=30:d={dur:.2f}",
+            f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.3f}",
             "-c:v",
             "libx264",
             "-preset",
@@ -135,7 +314,147 @@ class EditingWorker:
             str(clip_out),
         ]
         subprocess.run(cmd, check=True, capture_output=True, text=True)
-        return clip_out
+        actual_dur = self._safe_probe_duration(clip_out, dur)
+        return clip_out, actual_dur
+
+    def _stitch_clips(
+        self,
+        clips: list[Path],
+        clip_durations: list[float],
+        transitions: list[str],
+        work_dir: Path,
+    ) -> Path:
+        video_only = work_dir / "stitched.mp4"
+        if len(clips) == 1:
+            shutil.copy2(clips[0], video_only)
+            return video_only
+
+        xfade_dur = min(XFADE_DURATION_SEC, min(clip_durations) * 0.35)
+        filter_complex = build_xfade_filtergraph(clip_durations, transitions, xfade_duration_sec=xfade_dur)
+        cmd = [self.settings.ffmpeg_bin, "-y"]
+        for c in clips:
+            cmd.extend(["-i", str(c)])
+        cmd.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-r",
+                "30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                str(video_only),
+            ]
+        )
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        return video_only
+
+    def _extract_candidate_thumbnails(
+        self,
+        final_mp4: Path,
+        duration_val: float,
+        production: Production,
+        work_dir: Path,
+    ) -> list[tuple[str, Path]]:
+        """Extract 3 candidate scene frames (20%, 50%, 75%) plus 1 bold title-overlay cover variant."""
+        ffmpeg = self.settings.ffmpeg_bin
+        candidates: list[tuple[str, Path]] = []
+        ratios = (("frame_20pct", 0.20), ("frame_50pct", 0.50), ("frame_75pct", 0.75))
+
+        for label, frac in ratios:
+            ts = max(0.1, min(max(0.1, duration_val - 0.15), duration_val * frac))
+            out_png = work_dir / f"thumb_{label}.png"
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-ss",
+                    f"{ts:.2f}",
+                    "-i",
+                    str(final_mp4),
+                    "-vframes",
+                    "1",
+                    str(out_png),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            if out_png.exists():
+                candidates.append((label, out_png))
+
+        # Build 4th bold cover variant using the 20% frame with dramatic contrast + bold title banner
+        base_frame = candidates[0][1] if candidates else None
+        if base_frame is not None:
+            cover_png = work_dir / "thumb_bold_cover.png"
+            raw_title = (production.proposed_youtube_title or production.title or "SHORT").strip().upper()
+            wrapped_lines = textwrap.wrap(raw_title[:68], width=18)[:3]
+            font_file = _find_bold_font()
+            cover_created = False
+
+            if font_file and wrapped_lines:
+                filters = [
+                    "eq=contrast=1.12:saturation=1.18:brightness=-0.04",
+                    "drawbox=x=0:y=680:w=iw:h=520:color=black@0.58:t=fill",
+                ]
+                font_esc = font_file.replace(":", "\\:")
+                line_height = 104
+                start_y = 940 - int((len(wrapped_lines) * line_height) / 2)
+                for idx, line in enumerate(wrapped_lines):
+                    txt_esc = _escape_drawtext(line)
+                    y_pos = start_y + idx * line_height
+                    filters.append(
+                        f"drawtext=fontfile='{font_esc}':text='{txt_esc}':fontcolor=white:"
+                        f"fontsize=78:borderw=6:bordercolor=black:x=(w-text_w)/2:y={y_pos}"
+                    )
+                try:
+                    subprocess.run(
+                        [
+                            ffmpeg,
+                            "-y",
+                            "-i",
+                            str(base_frame),
+                            "-vf",
+                            ",".join(filters),
+                            "-vframes",
+                            "1",
+                            str(cover_png),
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    cover_created = cover_png.exists()
+                except Exception:
+                    cover_created = False
+
+            if not cover_created:
+                subprocess.run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-i",
+                        str(base_frame),
+                        "-vf",
+                        "eq=contrast=1.14:saturation=1.20,vignette=PI/5",
+                        "-vframes",
+                        "1",
+                        str(cover_png),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            if cover_png.exists():
+                candidates.insert(0, ("bold_cover_variant", cover_png))
+
+        return candidates
 
     def assemble_production(
         self,
@@ -144,7 +463,7 @@ class EditingWorker:
         audio_asset: MediaAsset,
         captions_asset: MediaAsset | None = None,
     ) -> tuple[MediaAsset, MediaAsset]:
-        """Render final 9:16 1080x1920 30FPS H.264/AAC MP4 and thumbnail image."""
+        """Render final 9:16 1080x1920 30FPS H.264/AAC MP4 and 4 selectable cover thumbnails."""
         if shutil.which(self.settings.ffmpeg_bin) is None:
             raise RuntimeError("FFmpeg binary is not installed or not on PATH; cannot assemble video.")
 
@@ -154,7 +473,7 @@ class EditingWorker:
             worker_name=self.worker_name,
             stage="VIDEO_EDITING",
             provider="ffmpeg",
-            model="libx264+aac",
+            model="libx264+aac+xfade+ass",
             status="running",
             input_summary={"storyboard_id": str(storyboard_id)},
         )
@@ -172,52 +491,54 @@ class EditingWorker:
             if not scenes:
                 raise RuntimeError("No storyboard scenes found for video assembly.")
 
+            audio_path = Path(self.storage.get_local_path(audio_asset.storage_key))
+            actual_audio_dur = self._safe_probe_duration(
+                audio_path,
+                fallback=float(audio_asset.duration_sec or 0.0),
+            )
+            synced_durations = compute_synced_scene_durations(
+                planned_durations=[float(sc.duration_sec) for sc in scenes],
+                audio_duration_sec=actual_audio_dur,
+                xfade_duration_sec=XFADE_DURATION_SEC,
+            )
+
             with tempfile.TemporaryDirectory(prefix=f"ytbat_{production.id}_") as tmp:
                 work_dir = Path(tmp)
                 clips: list[Path] = []
-                for sc in scenes:
+                actual_clip_durations: list[float] = []
+                transitions: list[str] = []
+
+                for idx, (sc, target_dur) in enumerate(zip(scenes, synced_durations)):
                     asset = self.db.get(MediaAsset, sc.selected_asset_id) if sc.selected_asset_id else None
-                    clips.append(self._prepare_scene_clip(sc, asset, work_dir))
+                    clip_path, clip_dur = self._prepare_scene_clip(
+                        sc, asset, work_dir, target_duration_sec=target_dur, scene_index=idx
+                    )
+                    clips.append(clip_path)
+                    actual_clip_durations.append(clip_dur)
+                    transitions.append(sc.transition)
 
-                concat_list = work_dir / "concat.txt"
-                concat_list.write_text(
-                    "\n".join(f"file '{c.as_posix()}'" for c in clips),
-                    encoding="utf-8",
-                )
-                video_only = work_dir / "stitched.mp4"
-                subprocess.run(
-                    [
-                        self.settings.ffmpeg_bin,
-                        "-y",
-                        "-f",
-                        "concat",
-                        "-safe",
-                        "0",
-                        "-i",
-                        str(concat_list),
-                        "-c",
-                        "copy",
-                        str(video_only),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-
-                audio_path = Path(self.storage.get_local_path(audio_asset.storage_key))
+                video_only = self._stitch_clips(clips, actual_clip_durations, transitions, work_dir)
                 final_mp4 = work_dir / "final_short.mp4"
 
                 vf_filters = ["eq=contrast=1.04:saturation=1.05"]
                 if captions_asset is not None:
-                    srt_src = Path(self.storage.get_local_path(captions_asset.storage_key))
-                    if srt_src.exists():
-                        srt_local = work_dir / "captions.srt"
-                        srt_local.write_bytes(srt_src.read_bytes())
-                        escaped = srt_local.as_posix().replace(":", "\\:")
-                        vf_filters.append(
-                            f"subtitles='{escaped}':force_style='FontName=Arial,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=65'"
-                        )
+                    cap_src = Path(self.storage.get_local_path(captions_asset.storage_key))
+                    if cap_src.exists():
+                        is_ass = captions_asset.asset_type == "captions_ass" or cap_src.suffix.lower() == ".ass"
+                        if is_ass:
+                            ass_local = work_dir / "captions.ass"
+                            ass_local.write_bytes(cap_src.read_bytes())
+                            escaped = ass_local.as_posix().replace(":", "\\:")
+                            vf_filters.append(f"ass='{escaped}'")
+                        else:
+                            srt_local = work_dir / "captions.srt"
+                            srt_local.write_bytes(cap_src.read_bytes())
+                            escaped = srt_local.as_posix().replace(":", "\\:")
+                            vf_filters.append(
+                                f"subtitles='{escaped}':force_style='FontName=Liberation Sans,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=120'"
+                            )
 
+                # Pad audio tail slightly so video finishes cleanly after full narration without truncating voice
                 subprocess.run(
                     [
                         self.settings.ffmpeg_bin,
@@ -228,6 +549,8 @@ class EditingWorker:
                         str(audio_path),
                         "-vf",
                         ",".join(vf_filters),
+                        "-af",
+                        "apad=pad_dur=0.6",
                         "-r",
                         "30",
                         "-c:v",
@@ -259,23 +582,8 @@ class EditingWorker:
                 a_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "audio"), {})
                 duration_val = float(probe.get("format", {}).get("duration", 0.0))
 
-                # Extract representative cover thumbnail frame
-                thumb_path = work_dir / "thumbnail.png"
-                subprocess.run(
-                    [
-                        self.settings.ffmpeg_bin,
-                        "-y",
-                        "-ss",
-                        f"{min(1.0, max(0.0, duration_val / 3.0)):.2f}",
-                        "-i",
-                        str(final_mp4),
-                        "-vframes",
-                        "1",
-                        str(thumb_path),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
+                candidate_thumbs = self._extract_candidate_thumbnails(
+                    final_mp4, duration_val, production, work_dir
                 )
 
                 rights = AssetRights(
@@ -310,52 +618,60 @@ class EditingWorker:
                     codec_audio=a_stream.get("codec_name", "aac"),
                     sha256=hashlib.sha256(final_bytes).hexdigest(),
                     provider="ffmpeg",
-                    model="h264_aac_30fps",
+                    model="h264_aac_30fps_xfade",
                     is_intermediate=False,
                     ffprobe_metadata=probe,
                 )
                 self.db.add(final_asset)
                 self.db.flush()
 
-                thumb_bytes = thumb_path.read_bytes()
-                thumb_key = f"productions/{production.id}/final/thumbnail.png"
-                self.storage.save_bytes(thumb_key, thumb_bytes, content_type="image/png")
-
-                thumb_asset = MediaAsset(
-                    owner_user_id=production.owner_user_id,
-                    production_id=production.id,
-                    rights_id=rights.id,
-                    asset_type="thumbnail",
-                    storage_backend=self.storage.backend_name,
-                    storage_key=thumb_key,
-                    mime_type="image/png",
-                    file_size_bytes=len(thumb_bytes),
-                    width=1080,
-                    height=1920,
-                    sha256=hashlib.sha256(thumb_bytes).hexdigest(),
-                    provider="ffmpeg",
-                    model="frame_extract",
-                    is_intermediate=False,
-                )
-                self.db.add(thumb_asset)
+                thumb_assets: list[MediaAsset] = []
+                for label, thumb_file in candidate_thumbs:
+                    t_bytes = thumb_file.read_bytes()
+                    t_key = f"productions/{production.id}/final/thumbnail_{label}.png"
+                    self.storage.save_bytes(t_key, t_bytes, content_type="image/png")
+                    t_asset = MediaAsset(
+                        owner_user_id=production.owner_user_id,
+                        production_id=production.id,
+                        rights_id=rights.id,
+                        asset_type="thumbnail",
+                        storage_backend=self.storage.backend_name,
+                        storage_key=t_key,
+                        mime_type="image/png",
+                        file_size_bytes=len(t_bytes),
+                        width=1080,
+                        height=1920,
+                        sha256=hashlib.sha256(t_bytes).hexdigest(),
+                        provider="ffmpeg",
+                        model=label,
+                        is_intermediate=False,
+                    )
+                    self.db.add(t_asset)
+                    thumb_assets.append(t_asset)
                 self.db.flush()
 
+                if not thumb_assets:
+                    raise RuntimeError("Failed to extract any cover thumbnail frame from final render.")
+                primary_thumb = thumb_assets[0]
+
                 production.final_video_asset_id = final_asset.id
-                production.thumbnail_asset_id = thumb_asset.id
+                production.thumbnail_asset_id = primary_thumb.id
                 production.actual_duration_sec = Decimal(str(round(duration_val, 2)))
 
                 run.status = "completed"
                 run.completed_at = datetime.now(timezone.utc)
                 run.output_summary = {
                     "final_video_asset_id": str(final_asset.id),
-                    "thumbnail_asset_id": str(thumb_asset.id),
+                    "thumbnail_asset_id": str(primary_thumb.id),
+                    "candidate_thumbnail_count": len(thumb_assets),
                     "duration_sec": duration_val,
+                    "audio_duration_sec": round(actual_audio_dur, 3),
                     "resolution": f"{final_asset.width}x{final_asset.height}",
                 }
                 self.db.commit()
                 self.db.refresh(final_asset)
-                self.db.refresh(thumb_asset)
-                return final_asset, thumb_asset
+                self.db.refresh(primary_thumb)
+                return final_asset, primary_thumb
         except Exception as exc:
             run.status = "failed"
             run.completed_at = datetime.now(timezone.utc)

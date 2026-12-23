@@ -1,4 +1,4 @@
-"""Scriptwriter worker: spoken-word Shorts scripts with versioning and source citations."""
+"""Scriptwriter worker: high-retention spoken Shorts scripts with word-budget math & analytics feedback."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,12 +8,34 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.cost.engine import CostEngine
-from app.db.models import AgentRun, ChannelProfile, FactualClaim, Production, ResearchSource, ScriptVersion
+from app.db.models import (
+    AgentRun,
+    ChannelProfile,
+    ContentIdea,
+    FactualClaim,
+    Production,
+    ResearchSource,
+    ScriptVersion,
+)
 from app.providers.factory import get_llm_provider
+from app.schemas.llm_outputs import ScriptOutput
+from app.youtube.analytics import YouTubeAnalyticsService
+
+
+def _normalize_pronunciation_notes(raw_notes) -> dict[str, str]:
+    if isinstance(raw_notes, dict):
+        return {str(k).strip(): str(v).strip() for k, v in raw_notes.items() if str(k).strip()}
+    if isinstance(raw_notes, list):
+        out: dict[str, str] = {}
+        for item in raw_notes:
+            if isinstance(item, dict) and item.get("term"):
+                out[str(item["term"]).strip()] = str(item.get("guide", "")).strip()
+        return out
+    return {}
 
 
 class ScriptwriterWorker:
-    """Writes natural spoken-word Shorts scripts (hook, context, development, facts, conclusion)."""
+    """Writes natural spoken-word Shorts scripts calibrated to exact speaking duration and channel tone."""
 
     worker_name = "scriptwriter"
 
@@ -40,6 +62,8 @@ class ScriptwriterWorker:
             claims = list(
                 self.db.scalars(select(FactualClaim).where(FactualClaim.production_id == production.id))
             )
+            idea = self.db.get(ContentIdea, production.idea_id) if production.idea_id else None
+            perf_summary = YouTubeAnalyticsService(self.db).get_channel_performance_summary(production.owner_user_id)
 
             llm = get_llm_provider(use_mock=self.use_mock)
             cost_engine = CostEngine(self.db)
@@ -48,25 +72,59 @@ class ScriptwriterWorker:
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                expected_units=1.5,
+                expected_units=1.8,
                 production_id=production.id,
                 is_mock=llm.is_mock,
             )
 
+            target_sec = int(production.target_duration_sec or 55)
+            target_words = max(45, int(round(target_sec * 2.5)))
+            min_words = max(35, int(round(target_words * 0.88)))
+            max_words = int(round(target_words * 1.12))
+
+            verified_claims = [c.claim_text for c in claims if c.verification_status == "verified"]
+            disputed_claims = [c.claim_text for c in claims if c.verification_status in {"disputed", "speculation"}]
+
+            perf_block = ""
+            if perf_summary["has_data"]:
+                perf_block = (
+                    f"\nCHANNEL RETENTION & HOOK INSIGHTS (adapt pacing/hook mechanics ONLY; never clone past scripts):\n"
+                    f"{perf_summary['insights']}\n"
+                    f"Top Hooks: {[p['hook'] for p in perf_summary['top_performers'][:3] if p.get('hook')]}\n"
+                )
+
             prompt = (
                 f"TASK: script narration\n"
-                f"Channel: {channel.channel_name} | Tone: {channel.brand_voice_tone}\n"
+                f"Channel: {channel.channel_name} | Niche: {channel.niche} | Voice Tone: {channel.brand_voice_tone}\n"
+                f"Editorial Direction: {channel.editorial_direction}\n"
+                f"Title: {production.title}\n"
                 f"Topic: {production.working_topic}\n"
-                f"Target duration: {production.target_duration_sec} seconds\n"
-                f"Verified claims: {[c.claim_text for c in claims if c.verification_status == 'verified']}\n"
-                f"Sources: {[s.url for s in sources]}\n"
-                f"Owner revision notes: {revision_notes or 'None'}\n"
-                "Avoid generic AI intros like 'In today's fast-paced world'. Make every sentence crisp and natural when spoken aloud."
+                f"Editorial Angle: {(idea.editorial_angle if idea and idea.editorial_angle else 'Original investigative commentary')}\n"
+                f"Target Duration: {target_sec} seconds -> STRICT WORD BUDGET: {min_words}-{max_words} total spoken words (~2.5 words/sec).\n"
+                f"Verified Claims: {json.dumps(verified_claims)}\n"
+                f"Disputed / Speculative Context (MUST attribute explicitly, never state as absolute fact): {json.dumps(disputed_claims)}\n"
+                f"Sources: {[{'title': s.title, 'url': s.url} for s in sources[:5]]}\n"
+                f"Owner Revision Notes: {revision_notes or 'None'}\n"
+                f"{perf_block}\n"
+                f"CRAFT & POLICY RULES:\n"
+                f"1. HOOK (0-2.5s): Cold-open pattern interrupt in <= 14 words. Drop straight into stakes, contrast, or a documented document/fact. "
+                f"NEVER use 'In today's video', 'Did you know', 'Have you ever wondered', or 'Welcome back'.\n"
+                f"2. SPOKEN RHYTHM: Short punchy sentences (8-16 words), concrete nouns, zero filler, natural when read aloud.\n"
+                f"3. FACTUAL ATTRIBUTION & YOUTUBE SAFETY: For contested, historical, or conspiracy topics, attribute clearly "
+                f"('According to declassified 1962 Pentagon records...', 'Investigators documented...'). Never state unverified theories as 100% proven fact.\n"
+                f"4. LOOP-BACK CONCLUSION: End with a crisp 1-sentence payoff whose phrasing naturally loops viewers back to the opening hook.\n"
+                f"5. METADATA & MUSIC: Include a punchy proposed_youtube_title (<= 70 chars), 4-7 relevant proposed_tags, and a concise 2-word music_mood_query (e.g. 'dark suspense', 'electronic ambient').\n"
+                f"6. Return strict JSON matching ScriptOutput keys: hook, context, development, supporting_facts, conclusion, "
+                f"scene_allocations ([{{beat, text, est_sec}}]), on_screen_text ([str]), pronunciation_notes ([{{term, guide}}]), "
+                f"estimated_duration_sec, proposed_youtube_title, proposed_tags, music_mood_query."
             )
             result = llm.generate(
                 prompt=prompt,
-                system_instruction="You write tight, natural, human-sounding YouTube Shorts narration.",
-                response_schema={"type": "object"},
+                system_instruction=(
+                    "You write tight, documentary-grade, human-sounding YouTube Shorts narration optimized for "
+                    "3-second hook retention, factual rigor, and YouTube advertiser-friendly policy safety."
+                ),
+                response_schema=ScriptOutput,
             )
             data = result.parsed_json if isinstance(result.parsed_json, dict) else json.loads(result.text)
 
@@ -91,12 +149,14 @@ class ScriptwriterWorker:
             )
 
             scene_allocs = data.get("scene_allocations") or [
-                {"beat": "hook", "text": hook, "est_sec": 7},
+                {"beat": "hook", "text": hook, "est_sec": 6},
                 {"beat": "context", "text": context, "est_sec": 12},
                 {"beat": "development", "text": development, "est_sec": 16},
-                {"beat": "supporting_facts", "text": supporting_facts, "est_sec": 10},
+                {"beat": "supporting_facts", "text": supporting_facts, "est_sec": 11},
                 {"beat": "conclusion", "text": conclusion, "est_sec": 8},
             ]
+            pron_notes = _normalize_pronunciation_notes(data.get("pronunciation_notes"))
+            est_dur = float(data.get("estimated_duration_sec") or round(max(15.0, len(full_narration.split()) / 2.5), 1))
 
             script = ScriptVersion(
                 owner_user_id=production.owner_user_id,
@@ -110,22 +170,32 @@ class ScriptwriterWorker:
                 full_narration=full_narration,
                 scene_allocations=scene_allocs,
                 on_screen_text=data.get("on_screen_text", []),
-                pronunciation_notes=data.get("pronunciation_notes", {}),
-                estimated_duration_sec=Decimal(str(data.get("estimated_duration_sec", production.target_duration_sec))),
+                pronunciation_notes=pron_notes,
+                estimated_duration_sec=Decimal(str(round(est_dur, 2))),
                 source_references=[s.url for s in sources],
                 is_active=True,
                 created_by=self.worker_name,
             )
             self.db.add(script)
 
-            # Populate initial proposed metadata if unset
+            # Populate proposed YouTube metadata if unset
             if not production.proposed_youtube_title:
-                production.proposed_youtube_title = production.title[:95]
+                proposed_title = str(data.get("proposed_youtube_title") or production.title).strip()
+                production.proposed_youtube_title = proposed_title[:95]
+            if not production.proposed_tags and isinstance(data.get("proposed_tags"), list):
+                production.proposed_tags = [str(t).strip() for t in data["proposed_tags"] if str(t).strip()][:12]
             if not production.proposed_youtube_description:
                 source_lines = "\n".join(f"- {s.title}: {s.url}" for s in sources[:5])
                 production.proposed_youtube_description = (
                     f"{hook}\n\nSources:\n{source_lines}" if source_lines else hook
                 )
+
+            # Persist optional music mood hint on linked ContentIdea.brief so AudioWorker/MusicFetcher adapts dynamically
+            music_mood = str(data.get("music_mood_query", "")).strip()
+            if music_mood and idea is not None:
+                updated_brief = dict(idea.brief or {})
+                updated_brief["music_mood_query"] = music_mood
+                idea.brief = updated_brief
 
             cost_engine.record_usage(
                 owner_user_id=production.owner_user_id,
@@ -142,7 +212,13 @@ class ScriptwriterWorker:
 
             run.status = "completed"
             run.completed_at = datetime.now(timezone.utc)
-            run.output_summary = {"version_number": next_ver, "word_count": len(full_narration.split())}
+            run.output_summary = {
+                "version_number": next_ver,
+                "word_count": len(full_narration.split()),
+                "target_word_range": f"{min_words}-{max_words}",
+                "music_mood_query": music_mood or None,
+                "analytics_feedback_used": perf_summary["has_data"],
+            }
             self.db.commit()
             self.db.refresh(script)
             return script

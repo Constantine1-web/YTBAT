@@ -1,1 +1,1 @@
-"""Pydantic v2 request and response schemas."""
+"""Pydantic structured-output schemas for LLM workers."""

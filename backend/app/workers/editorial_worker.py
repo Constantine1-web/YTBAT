@@ -1,4 +1,4 @@
-"""Editorial Intelligence Worker: 100-point originality scorecard preventing repetitive mass content."""
+"""Editorial Intelligence Worker: 100-point substance-based originality scorecard preventing repetitive content."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,8 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.cost.engine import CostEngine
-from app.db.models import AgentRun, ChannelProfile, FactualClaim, Production, ResearchSource
+from app.db.models import (
+    AgentRun,
+    ChannelProfile,
+    ContentIdea,
+    FactualClaim,
+    Production,
+    ResearchSource,
+    ScriptVersion,
+)
 from app.providers.factory import get_llm_provider
+from app.schemas.llm_outputs import OriginalityScorecardOutput
 
 ORIGINALITY_THRESHOLD = 80.0
 
@@ -34,7 +43,7 @@ class EditorialAssessment:
 
 
 class EditorialIntelligenceWorker:
-    """Evaluates originality and research depth against prior channel productions."""
+    """Evaluates substance of research, editorial angle, and distinctiveness against prior productions."""
 
     worker_name = "editorial_intelligence"
 
@@ -73,6 +82,24 @@ class EditorialIntelligenceWorker:
             claims = list(
                 self.db.scalars(select(FactualClaim).where(FactualClaim.production_id == production.id))
             )
+            idea = self.db.get(ContentIdea, production.idea_id) if production.idea_id else None
+
+            # Gather prior hooks for semantic overlap inspection
+            prior_context = []
+            for prev in prior_productions[:10]:
+                prev_script = self.db.scalar(
+                    select(ScriptVersion).where(
+                        ScriptVersion.production_id == prev.id,
+                        ScriptVersion.is_active.is_(True),
+                    )
+                )
+                prior_context.append(
+                    {
+                        "title": prev.title,
+                        "topic": prev.working_topic,
+                        "hook": (prev_script.hook[:120] if prev_script else ""),
+                    }
+                )
 
             # Deterministic similarity check against prior titles/topics
             topic_words = {w.lower() for w in production.working_topic.split() if len(w) > 3}
@@ -90,10 +117,19 @@ class EditorialIntelligenceWorker:
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                expected_units=1.0,
+                expected_units=1.2,
                 production_id=production.id,
                 is_mock=llm.is_mock,
             )
+
+            sources_brief = [
+                {"title": s.title, "tier": s.source_tier, "summary": s.summary[:300]}
+                for s in sources[:5]
+            ]
+            claims_brief = [
+                {"claim": c.claim_text, "status": c.verification_status, "confidence": float(c.confidence)}
+                for c in claims[:8]
+            ]
 
             prompt = (
                 f"TASK: originality scorecard\n"
@@ -101,15 +137,24 @@ class EditorialIntelligenceWorker:
                 f"Editorial Direction: {channel.editorial_direction}\n"
                 f"Candidate Title: {production.title}\n"
                 f"Candidate Topic: {production.working_topic}\n"
-                f"Retrieved Sources Count: {len(sources)}\n"
-                f"Verified Claims Count: {sum(1 for c in claims if c.verification_status == 'verified')}\n"
-                f"Prior Channel Topics: {[p.working_topic for p in prior_productions[:10]]}\n"
-                f"Score strictly on weights {SCORECARD_WEIGHTS} summing to 100."
+                f"Proposed Editorial Angle: {(idea.editorial_angle if idea and idea.editorial_angle else 'Not explicitly specified — evaluate angle implied by topic and claims')}\n"
+                f"Retrieved Sources ({len(sources)}):\n{json.dumps(sources_brief)}\n"
+                f"Extracted Factual Claims ({len(claims)}):\n{json.dumps(claims_brief)}\n"
+                f"Prior Channel Productions (compare for originality & anti-repetition):\n{json.dumps(prior_context)}\n\n"
+                f"SCORING RUBRIC (exact keys & max points summing to 100):\n"
+                f"- original_editorial_angle (0..20): Fresh investigative framing vs generic summary.\n"
+                f"- research_quality (0..25): Depth, specificity, and verification of retrieved sources & claims.\n"
+                f"- original_narration_commentary (0..20): Potential for distinct, insightful spoken commentary.\n"
+                f"- storytelling (0..15): Strong hook tension, narrative arc, and payoff potential for Shorts.\n"
+                f"- visual_audio_treatment (0..10): Opportunity for varied, compelling vertical visuals.\n"
+                f"- distinction_from_previous (0..10): Clear separation from prior channel uploads.\n"
+                f"Also return 'verdict' ('approved' if total>=80, 'requires_improvement' if 60..79.9, 'rejected' if <60) "
+                f"and concise 'rationale'."
             )
             result = llm.generate(
                 prompt=prompt,
-                system_instruction="You are an uncompromising editorial standards board preventing repetitive content.",
-                response_schema={"type": "object"},
+                system_instruction="You are an uncompromising editorial standards board preventing repetitive, shallow, or unverified content.",
+                response_schema=OriginalityScorecardOutput,
             )
             parsed = result.parsed_json if isinstance(result.parsed_json, dict) else json.loads(result.text)
 
