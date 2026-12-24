@@ -77,7 +77,7 @@ function PublishingManagerContent() {
         </div>
         <button
           onClick={handleConnectYouTube}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-medium text-white"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
         >
           <UploadCloud className="h-4 w-4" />
           {conn?.connected ? "Reconnect YouTube OAuth" : "Connect YouTube Channel"}

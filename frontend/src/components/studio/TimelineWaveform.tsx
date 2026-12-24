@@ -1,20 +1,21 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { Mic, Music2 } from "lucide-react";
 
 interface TimelineWaveformProps {
   seed: string;
   active: boolean;
   tone: "emerald" | "sky";
   label: string;
-  actionLabel: string;
-  onAction: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 /**
- * Lightweight, zero-dependency NLE waveform track strip.
- * Generates deterministic speech/music amplitude envelopes from the asset ID
- * so the audio tracks feel like an authentic video-editing timeline.
+ * Smooth continuous SVG audio waveform track inspired by pro NLE timelines.
+ * Renders an organic multi-harmonic speech/music amplitude curve with translucent
+ * gradient fill and crisp top contour line (emerald green for narration, ocean blue for music).
  */
 export function TimelineWaveform({
   seed,
@@ -24,65 +25,107 @@ export function TimelineWaveform({
   actionLabel,
   onAction,
 }: TimelineWaveformProps) {
-  const bars = useMemo(() => {
+  const { fillPath, strokePath, gradId } = useMemo(() => {
     let hash = 2166136261;
     for (let i = 0; i < seed.length; i += 1) {
       hash ^= seed.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
-    const count = 96;
-    const out: number[] = [];
-    for (let i = 0; i < count; i += 1) {
+
+    const points = 160;
+    const width = 1000;
+    const midY = 50;
+    const topPts: Array<[number, number]> = [];
+    const botPts: Array<[number, number]> = [];
+
+    for (let i = 0; i <= points; i += 1) {
       hash ^= hash << 13;
       hash ^= hash >>> 17;
       hash ^= hash << 5;
-      const raw = ((hash >>> 0) % 100) / 100;
-      // Add natural speech/music phrasing envelope
-      const phrase = Math.abs(Math.sin((i / count) * Math.PI * (tone === "emerald" ? 9 : 4.5)));
-      const height = active ? Math.max(16, Math.round((0.25 + 0.75 * raw * (0.45 + 0.55 * phrase)) * 100)) : 14;
-      out.push(height);
+      const noise = ((hash >>> 0) % 1000) / 1000;
+      const x = (i / points) * width;
+      const t = i / points;
+      // Speech has tighter phrase clusters; music has broader swells
+      const envelope =
+        tone === "emerald"
+          ? 0.25 + 0.75 * Math.abs(Math.sin(t * Math.PI * 11) * Math.cos(t * Math.PI * 3.2))
+          : 0.35 + 0.65 * Math.abs(Math.sin(t * Math.PI * 4.5 + 0.6));
+      const amp = active ? Math.max(5, (8 + 38 * noise * envelope)) : 3;
+      topPts.push([x, midY - amp]);
+      botPts.push([x, midY + amp * 0.72]);
     }
-    return out;
+
+    const topStr = topPts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const botStr = botPts
+      .reverse()
+      .map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`)
+      .join(" ");
+
+    return {
+      fillPath: `${topStr} ${botStr} Z`,
+      strokePath: topStr,
+      gradId: `wf-${tone}-${Math.abs(hash) % 99999}`,
+    };
   }, [seed, active, tone]);
 
   const palette =
     tone === "emerald"
       ? {
-          wrap: "bg-emerald-500/10 border-emerald-500/35",
-          bar: active ? "bg-emerald-400/55" : "bg-emerald-500/20",
-          text: "text-emerald-100",
-          btn: "text-emerald-200 hover:text-white bg-emerald-950/70 border-emerald-500/35",
+          wrap: "bg-[#0F241D]/90 border-emerald-500/35 hover:border-emerald-400/55",
+          stroke: active ? "#34D399" : "#065F46",
+          gradTop: active ? "#34D399" : "#10B981",
+          gradBot: "#064E3B",
+          iconCls: "text-emerald-300",
+          textCls: "text-emerald-100",
+          btnCls: "bg-emerald-950/80 border-emerald-500/40 text-emerald-200 hover:text-white hover:bg-emerald-900/80",
         }
       : {
-          wrap: "bg-sky-500/10 border-sky-500/35",
-          bar: active ? "bg-sky-400/55" : "bg-sky-500/20",
-          text: "text-sky-100",
-          btn: "text-sky-200 hover:text-white bg-sky-950/70 border-sky-500/35",
+          wrap: "bg-[#111E33]/90 border-sky-500/35 hover:border-sky-400/55",
+          stroke: active ? "#38BDF8" : "#1E3A5F",
+          gradTop: active ? "#38BDF8" : "#0EA5E9",
+          gradBot: "#0C4A6E",
+          iconCls: "text-sky-300",
+          textCls: "text-sky-100",
+          btnCls: "bg-sky-950/80 border-sky-500/40 text-sky-200 hover:text-white hover:bg-sky-900/80",
         };
 
   return (
-    <div className={`relative h-9 rounded-md border overflow-hidden ${palette.wrap}`}>
-      {/* Waveform Bars */}
-      <div className="absolute inset-0 flex items-center gap-[2px] px-1.5 opacity-85 pointer-events-none">
-        {bars.map((h, idx) => (
-          <div
-            key={idx}
-            className={`flex-1 rounded-full ${palette.bar}`}
-            style={{ height: `${h}%` }}
-          />
-        ))}
-      </div>
+    <div className={`relative h-10 rounded-md border overflow-hidden transition-colors ${palette.wrap}`}>
+      <svg
+        viewBox="0 0 1000 100"
+        preserveAspectRatio="none"
+        className="absolute inset-0 w-full h-full pointer-events-none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={palette.gradTop} stopOpacity={active ? "0.65" : "0.22"} />
+            <stop offset="100%" stopColor={palette.gradBot} stopOpacity="0.12" />
+          </linearGradient>
+        </defs>
+        <path d={fillPath} fill={`url(#${gradId})`} />
+        <path d={strokePath} fill="none" stroke={palette.stroke} strokeWidth="1.8" strokeOpacity={active ? "0.9" : "0.35"} />
+      </svg>
 
-      {/* Track Overlay Label + Action */}
-      <div className="relative z-10 h-full px-2.5 flex items-center justify-between gap-2 bg-gradient-to-r from-black/65 via-black/25 to-black/65">
-        <span className={`text-[11px] font-medium truncate ${palette.text}`}>{label}</span>
-        <button
-          type="button"
-          onClick={onAction}
-          className={`shrink-0 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors ${palette.btn}`}
-        >
-          {actionLabel}
-        </button>
+      {/* Crisp Track File Overlay */}
+      <div className="relative z-10 h-full px-2.5 flex items-center justify-between gap-2">
+        <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium truncate drop-shadow ${palette.textCls}`}>
+          {tone === "emerald" ? (
+            <Mic className={`h-3 w-3 shrink-0 ${palette.iconCls}`} />
+          ) : (
+            <Music2 className={`h-3 w-3 shrink-0 ${palette.iconCls}`} />
+          )}
+          <span className="truncate">{label}</span>
+        </span>
+        {actionLabel && onAction && (
+          <button
+            type="button"
+            onClick={onAction}
+            className={`shrink-0 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors ${palette.btnCls}`}
+          >
+            {actionLabel}
+          </button>
+        )}
       </div>
     </div>
   );

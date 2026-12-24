@@ -78,7 +78,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     apiRequest<OverviewStats>("/api/v1/overview").then(setOverview).catch(() => setOverview(null));
   }, [pathname]);
 
-  if (pathname === "/login") {
+  if (pathname === "/login" || (pathname.startsWith("/studio/") && pathname !== "/studio")) {
     return <>{children}</>;
   }
 
@@ -277,7 +277,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             </Link>
             <Link
               href="/planner"
-              className="text-xs px-3 py-1.5 rounded-md bg-studio-accent hover:bg-red-500 text-white font-medium transition-colors"
+              className="text-xs px-3 py-1.5 rounded-md bg-studio-accent hover:bg-violet-500 text-white font-medium shadow-md shadow-violet-500/20 transition-colors"
             >
               + New Production
             </Link>

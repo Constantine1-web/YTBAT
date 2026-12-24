@@ -81,7 +81,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-studio-accent hover:bg-red-500 py-2.5 text-sm font-medium text-white transition-colors disabled:opacity-50"
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-studio-accent hover:bg-violet-500 py-2.5 text-sm font-medium text-white transition-colors disabled:opacity-50"
           >
             <Lock className="h-4 w-4" />
             {loading ? "Signing in..." : "Sign in with Supabase Auth"}

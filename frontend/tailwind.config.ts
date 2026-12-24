@@ -10,11 +10,12 @@ const config: Config = {
     extend: {
       colors: {
         studio: {
-          bg: "#090B10",
-          surface: "#11151E",
-          elevated: "#181E2B",
-          border: "#252D3F",
-          accent: "#EF4444",
+          bg: "#0B0A12",
+          surface: "#12111D",
+          elevated: "#1B192B",
+          border: "#28253E",
+          accent: "#7C5CFF",
+          accentHover: "#6D4AFF",
           amber: "#F59E0B",
           emerald: "#10B981",
           sky: "#38BDF8",

@@ -277,7 +277,7 @@ export default function OnboardingPage() {
 
         <button
           type="submit"
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-studio-accent hover:bg-red-500 text-sm font-medium text-white"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-sm font-medium text-white"
         >
           <Save className="h-4 w-4" />
           Save Channel Profile

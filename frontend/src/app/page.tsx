@@ -59,7 +59,7 @@ export default function OverviewPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           <Link
             href="/planner"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-semibold text-white shadow-lg shadow-red-500/20 transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/25 transition-colors"
           >
             <Sparkles className="h-3.5 w-3.5" />
             New Short Production

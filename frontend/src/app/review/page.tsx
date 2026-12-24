@@ -835,7 +835,7 @@ export default function ReviewQueuePage() {
                   <div className="w-full rounded-lg border border-studio-border bg-studio-bg p-3 flex flex-wrap items-center gap-3">
                     <button
                       onClick={() => handleStageTwoPublish(false)}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-medium text-white"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
                     >
                       <Globe className="h-4 w-4" />
                       Stage 2: Publish Immediately
