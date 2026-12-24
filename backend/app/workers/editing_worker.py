@@ -103,7 +103,7 @@ def build_ken_burns_filter(preset: str, frames: int) -> str:
         zp = f"z='min(1.0+0.12*on/{denom},1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
 
     return (
-        f"scale=1296:2304:force_original_aspect_ratio=increase,crop=1296:2304,"
+        f"scale=1152:2048:force_original_aspect_ratio=increase,crop=1152:2048,"
         f"zoompan={zp}:d={total_frames}:s=1080x1920:fps=30,format=yuv420p"
     )
 
@@ -242,9 +242,25 @@ class EditingWorker:
 
         vf_vertical = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p"
 
+        # Optional subtle upper-third documentary callout on real photo/video scenes (clear of top UI & bottom captions)
+        callout_filter = ""
+        is_fallback_card = asset is not None and asset.provider == "ffmpeg_editorial"
+        if not is_fallback_card and scene.on_screen_text and scene.on_screen_text.strip():
+            font_file = _find_bold_font()
+            if font_file:
+                clean_callout = textwrap.shorten(scene.on_screen_text.strip().upper(), width=34, placeholder="...")
+                f_esc = font_file.replace(":", "\\:")
+                t_esc = _escape_drawtext(clean_callout)
+                callout_filter = (
+                    f",drawbox=x=90:y=250:w=900:h=86:color=black@0.58:t=fill"
+                    f",drawbox=x=90:y=250:w=8:h=86:color=#ef4444@0.92:t=fill"
+                    f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=white:"
+                    f"fontsize=38:borderw=2:bordercolor=black:x=(w-text_w)/2:y=274"
+                )
+
         if is_image and src_path and src_path.exists():
             preset = resolve_motion_preset(scene.camera_direction, scene_index)
-            vf_kb = build_ken_burns_filter(preset, frames)
+            vf_kb = build_ken_burns_filter(preset, frames) + callout_filter
             cmd = [
                 ffmpeg,
                 "-y",
@@ -257,7 +273,7 @@ class EditingWorker:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-pix_fmt",
                 "yuv420p",
                 "-an",
@@ -277,7 +293,7 @@ class EditingWorker:
                 "-i",
                 str(src_path),
                 "-vf",
-                vf_vertical,
+                vf_vertical + callout_filter,
                 "-t",
                 f"{dur:.3f}",
                 "-r",
@@ -285,7 +301,7 @@ class EditingWorker:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-pix_fmt",
                 "yuv420p",
                 "-an",
@@ -345,7 +361,7 @@ class EditingWorker:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-pix_fmt",
                 "yuv420p",
                 "-an",
@@ -556,9 +572,9 @@ class EditingWorker:
                         "-c:v",
                         "libx264",
                         "-preset",
-                        "medium",
+                        "fast",
                         "-crf",
-                        "20",
+                        "21",
                         "-pix_fmt",
                         "yuv420p",
                         "-c:a",
@@ -582,8 +598,10 @@ class EditingWorker:
                 a_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "audio"), {})
                 duration_val = float(probe.get("format", {}).get("duration", 0.0))
 
+                # Extract cover thumbnails from pre-caption video_only so bold_cover_variant never collides with burned subtitles!
+                thumb_source = video_only if video_only.exists() else final_mp4
                 candidate_thumbs = self._extract_candidate_thumbnails(
-                    final_mp4, duration_val, production, work_dir
+                    thumb_source, duration_val, production, work_dir
                 )
 
                 rights = AssetRights(

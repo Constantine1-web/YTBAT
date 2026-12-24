@@ -144,7 +144,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
         free_media_enabled=True,
     )
 
-    def _mock_fetch(self, prompt: str, visual_type: str, headline: str = "", fallback_topic: str = "", scene_index: int = 0):
+    def _mock_fetch(self, prompt: str, visual_type: str, headline: str = "", fallback_topic: str = "", scene_index: int = 0, **_kwargs):
         return FreeVisualResult(
             media_bytes=build_minimal_png(1080, 1920),
             asset_type="scene_image",
@@ -173,9 +173,10 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     # Offline fallback produces a clean editorial card when no web source responds
     monkeypatch.undo()
     real_free = FreeMediaProvider(settings=Settings(ffmpeg_bin="__nonexistent_ffmpeg__"))
-    monkeypatch.setattr(real_free, "_try_pexels", lambda q, prefer_video=False: None)
-    monkeypatch.setattr(real_free, "_try_pixabay", lambda q, prefer_video=False: None)
-    monkeypatch.setattr(real_free, "_try_openverse_images", lambda q: None)
+    monkeypatch.setattr(real_free, "_try_pexels", lambda q, prefer_video=False, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_pixabay", lambda q, prefer_video=False, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_wikimedia_commons", lambda q, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_openverse_images", lambda q, **_kw: None)
     offline_card = real_free.fetch_visual_for_scene("hidden signal", "data_viz", headline="TEST CARD")
     assert offline_card.provider == "ffmpeg_editorial"
     assert offline_card.source_type == "channel_owned"

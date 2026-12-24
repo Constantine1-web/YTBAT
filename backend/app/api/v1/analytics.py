@@ -57,6 +57,15 @@ def get_analytics_overview(
     return {"videos": rows}
 
 
+@router.get("/insights")
+def get_analytics_insights(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Expose performance-informed editorial feedback insights used by Content Director & Scriptwriter."""
+    return YouTubeAnalyticsService(db).get_channel_performance_summary(owner.user_id)
+
+
 @router.post("/sync")
 def sync_youtube_analytics(
     use_mock: bool = False,

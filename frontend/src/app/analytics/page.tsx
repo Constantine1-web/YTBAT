@@ -1,19 +1,26 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw, Sparkles } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
 export default function AnalyticsPage() {
   const [videos, setVideos] = useState<Array<Record<string, any>>>([]);
   const [usage, setUsage] = useState<Record<string, any> | null>(null);
+  const [insights, setInsights] = useState<Record<string, any> | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = () => {
     apiRequest<{ videos: Array<Record<string, any>> }>("/api/v1/analytics")
       .then((d) => setVideos(d.videos))
-      .catch(() => null);
+      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load analytics."));
     apiRequest<Record<string, any>>("/api/v1/billing/usage")
       .then(setUsage)
+      .catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/analytics/insights")
+      .then(setInsights)
       .catch(() => null);
   };
 
@@ -22,26 +29,82 @@ export default function AnalyticsPage() {
   }, []);
 
   const handleSync = async () => {
-    await apiRequest("/api/v1/analytics/sync", { method: "POST" });
-    load();
+    setSyncing(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await apiRequest<{ synced_count: number }>("/api/v1/analytics/sync", { method: "POST" });
+      setStatusMsg(`Synced YouTube statistics for ${res.synced_count} published Short(s).`);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "YouTube analytics sync failed.");
+    } finally {
+      setSyncing(false);
+    }
   };
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-white">Analytics & Cost Efficiency</h1>
+          <h1 className="text-2xl font-semibold text-white">Analytics & Editorial Feedback</h1>
           <p className="text-sm text-slate-400">
-            Track Shorts engagement, retention, provider expenditure, and per-video ROI.
+            Track Shorts engagement, retention, provider expenditure, and performance-informed editorial signals.
           </p>
         </div>
         <button
+          disabled={syncing}
           onClick={handleSync}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-studio-border bg-studio-surface text-xs text-slate-200"
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-studio-border bg-studio-surface hover:border-slate-500 text-xs text-slate-200 disabled:opacity-50"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Sync YouTube Stats
+          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+          {syncing ? "Syncing..." : "Sync YouTube Stats"}
         </button>
+      </div>
+
+      {statusMsg && (
+        <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-300">
+          {statusMsg}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-300">{error}</div>
+      )}
+
+      {/* Performance-Informed Editorial Feedback Panel */}
+      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+          <Sparkles className="h-4 w-4" />
+          Editorial Feedback Loop (Active in Content Director & Scriptwriter)
+        </div>
+        {insights?.has_data ? (
+          <div className="space-y-2 text-xs text-slate-300">
+            <p className="text-white">{insights.insights}</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1">
+                <div className="font-semibold text-emerald-300 uppercase text-[11px]">Top Performers</div>
+                {(insights.top_performers || []).map((p: any, idx: number) => (
+                  <div key={idx} className="text-slate-200">
+                    {p.title} — <span className="font-mono text-emerald-300">{p.views} views</span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1">
+                <div className="font-semibold text-amber-300 uppercase text-[11px]">Underperformers</div>
+                {(insights.underperformers || []).map((p: any, idx: number) => (
+                  <div key={idx} className="text-slate-300">
+                    {p.title} — <span className="font-mono text-amber-300">{p.views} views</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400">
+            No published Shorts statistics synced yet. Once videos are published and synced, top-performing hook patterns
+            and retention signals automatically guide future topic suggestions and pacing.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -74,7 +137,7 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
-        <h2 className="text-sm font-semibold text-white uppercase tracking-wider">Production Performance</h2>
+        <h2 className="text-sm font-semibold text-white uppercase tracking-wider">Production Performance & ROI</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="text-slate-400 border-b border-studio-border">
@@ -85,6 +148,9 @@ export default function AnalyticsPage() {
                 <th className="py-2 pr-4">Cost (USD)</th>
                 <th className="py-2 pr-4">Views</th>
                 <th className="py-2 pr-4">Likes</th>
+                <th className="py-2 pr-4">Comments</th>
+                <th className="py-2 pr-4">Avg Viewed %</th>
+                <th className="py-2">YouTube</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-studio-border font-mono">
@@ -96,6 +162,24 @@ export default function AnalyticsPage() {
                   <td className="py-2.5 pr-4 text-slate-300">${Number(v.cost_usd).toFixed(4)}</td>
                   <td className="py-2.5 pr-4 text-slate-300">{v.views}</td>
                   <td className="py-2.5 pr-4 text-slate-300">{v.likes}</td>
+                  <td className="py-2.5 pr-4 text-slate-300">{v.comments ?? 0}</td>
+                  <td className="py-2.5 pr-4 text-slate-300">
+                    {v.avg_view_percentage != null ? `${Number(v.avg_view_percentage).toFixed(1)}%` : "—"}
+                  </td>
+                  <td className="py-2.5">
+                    {v.youtube_url ? (
+                      <a
+                        href={v.youtube_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-studio-sky hover:underline font-sans"
+                      >
+                        Watch <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <span className="text-slate-600">—</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

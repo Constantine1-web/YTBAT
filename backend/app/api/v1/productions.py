@@ -1,12 +1,13 @@
 """Productions, Storyboard, Script, Scene Regeneration, and Caption Editing API routes."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
@@ -117,6 +118,14 @@ class CancelProductionRequest(BaseModel):
 
 class MusicSelectRequest(BaseModel):
     music_asset_id: UUID | None = None
+
+
+class ScriptManualEditRequest(BaseModel):
+    hook: str = Field(min_length=2, max_length=500)
+    context: str = Field(default="", max_length=2000)
+    development: str = Field(default="", max_length=2500)
+    supporting_facts: str = Field(default="", max_length=2000)
+    conclusion: str = Field(default="", max_length=800)
 
 
 def classify_visual_source_tier(asset: MediaAsset | None, rights: AssetRights | None = None) -> str:
@@ -501,6 +510,77 @@ def select_production_thumbnail(
     return ProductionOut.model_validate(prod)
 
 
+@router.patch("/{production_id}/script")
+def edit_production_script(
+    production_id: UUID,
+    payload: ScriptManualEditRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a new owner-edited active ScriptVersion preserving full script version history."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    prev = db.scalar(
+        select(ScriptVersion)
+        .where(ScriptVersion.production_id == prod.id, ScriptVersion.is_active.is_(True))
+        .order_by(ScriptVersion.version_number.desc())
+    )
+    max_ver = db.scalar(
+        select(func.coalesce(func.max(ScriptVersion.version_number), 0)).where(
+            ScriptVersion.production_id == prod.id
+        )
+    )
+    next_ver = int(max_ver or 0) + 1
+    db.execute(update(ScriptVersion).where(ScriptVersion.production_id == prod.id).values(is_active=False))
+
+    parts = [
+        payload.hook.strip(),
+        payload.context.strip(),
+        payload.development.strip(),
+        payload.supporting_facts.strip(),
+        payload.conclusion.strip(),
+    ]
+    full_narration = " ".join(p for p in parts if p)
+    est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
+
+    sv = ScriptVersion(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        version_number=next_ver,
+        hook=parts[0],
+        context=parts[1],
+        development=parts[2],
+        supporting_facts=parts[3],
+        conclusion=parts[4],
+        full_narration=full_narration,
+        scene_allocations=(prev.scene_allocations if prev else []),
+        on_screen_text=(prev.on_screen_text if prev else []),
+        pronunciation_notes=(prev.pronunciation_notes if prev else {}),
+        estimated_duration_sec=Decimal(str(est_dur)),
+        source_references=(prev.source_references if prev else []),
+        is_active=True,
+        created_by="owner",
+    )
+    db.add(sv)
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="script_edited_manually",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"version_number": next_ver, "word_count": len(full_narration.split())},
+        )
+    )
+    db.commit()
+    db.refresh(sv)
+    return {
+        "id": str(sv.id),
+        "version_number": sv.version_number,
+        "word_count": len(full_narration.split()),
+        "estimated_duration_sec": float(sv.estimated_duration_sec),
+    }
+
+
 @router.patch("/{production_id}/metadata", response_model=ProductionOut)
 def update_production_metadata(
     production_id: UUID,
@@ -514,6 +594,77 @@ def update_production_metadata(
     db.commit()
     db.refresh(prod)
     return ProductionOut.model_validate(prod)
+
+
+@router.patch("/{production_id}/script")
+def edit_production_script(
+    production_id: UUID,
+    payload: ScriptManualEditRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a new owner-edited active ScriptVersion preserving full script version history."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    prev = db.scalar(
+        select(ScriptVersion)
+        .where(ScriptVersion.production_id == prod.id, ScriptVersion.is_active.is_(True))
+        .order_by(ScriptVersion.version_number.desc())
+    )
+    max_ver = db.scalar(
+        select(func.coalesce(func.max(ScriptVersion.version_number), 0)).where(
+            ScriptVersion.production_id == prod.id
+        )
+    )
+    next_ver = int(max_ver or 0) + 1
+    db.execute(update(ScriptVersion).where(ScriptVersion.production_id == prod.id).values(is_active=False))
+
+    parts = [
+        payload.hook.strip(),
+        payload.context.strip(),
+        payload.development.strip(),
+        payload.supporting_facts.strip(),
+        payload.conclusion.strip(),
+    ]
+    full_narration = " ".join(p for p in parts if p)
+    est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
+
+    sv = ScriptVersion(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        version_number=next_ver,
+        hook=parts[0],
+        context=parts[1],
+        development=parts[2],
+        supporting_facts=parts[3],
+        conclusion=parts[4],
+        full_narration=full_narration,
+        scene_allocations=(prev.scene_allocations if prev else []),
+        on_screen_text=(prev.on_screen_text if prev else []),
+        pronunciation_notes=(prev.pronunciation_notes if prev else {}),
+        estimated_duration_sec=Decimal(str(est_dur)),
+        source_references=(prev.source_references if prev else []),
+        is_active=True,
+        created_by="owner",
+    )
+    db.add(sv)
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="script_edited_manually",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"version_number": next_ver, "word_count": len(full_narration.split())},
+        )
+    )
+    db.commit()
+    db.refresh(sv)
+    return {
+        "id": str(sv.id),
+        "version_number": sv.version_number,
+        "word_count": len(full_narration.split()),
+        "estimated_duration_sec": float(sv.estimated_duration_sec),
+    }
 
 
 @router.post("/{production_id}/approve-storyboard")
@@ -816,3 +967,74 @@ def select_production_music(
     db.commit()
     db.refresh(prod)
     return ProductionOut.model_validate(prod)
+
+
+@router.patch("/{production_id}/script")
+def edit_production_script(
+    production_id: UUID,
+    payload: ScriptManualEditRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a new owner-edited active ScriptVersion preserving full script version history."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    prev = db.scalar(
+        select(ScriptVersion)
+        .where(ScriptVersion.production_id == prod.id, ScriptVersion.is_active.is_(True))
+        .order_by(ScriptVersion.version_number.desc())
+    )
+    max_ver = db.scalar(
+        select(func.coalesce(func.max(ScriptVersion.version_number), 0)).where(
+            ScriptVersion.production_id == prod.id
+        )
+    )
+    next_ver = int(max_ver or 0) + 1
+    db.execute(update(ScriptVersion).where(ScriptVersion.production_id == prod.id).values(is_active=False))
+
+    parts = [
+        payload.hook.strip(),
+        payload.context.strip(),
+        payload.development.strip(),
+        payload.supporting_facts.strip(),
+        payload.conclusion.strip(),
+    ]
+    full_narration = " ".join(p for p in parts if p)
+    est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
+
+    sv = ScriptVersion(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        version_number=next_ver,
+        hook=parts[0],
+        context=parts[1],
+        development=parts[2],
+        supporting_facts=parts[3],
+        conclusion=parts[4],
+        full_narration=full_narration,
+        scene_allocations=(prev.scene_allocations if prev else []),
+        on_screen_text=(prev.on_screen_text if prev else []),
+        pronunciation_notes=(prev.pronunciation_notes if prev else {}),
+        estimated_duration_sec=Decimal(str(est_dur)),
+        source_references=(prev.source_references if prev else []),
+        is_active=True,
+        created_by="owner",
+    )
+    db.add(sv)
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="script_edited_manually",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"version_number": next_ver, "word_count": len(full_narration.split())},
+        )
+    )
+    db.commit()
+    db.refresh(sv)
+    return {
+        "id": str(sv.id),
+        "version_number": sv.version_number,
+        "word_count": len(full_narration.split()),
+        "estimated_duration_sec": float(sv.estimated_duration_sec),
+    }

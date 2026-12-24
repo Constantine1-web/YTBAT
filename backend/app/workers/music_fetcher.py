@@ -300,8 +300,14 @@ class RoyaltyFreeMusicFetcher:
         query = (mood_query or "").strip() or derive_music_mood_query(channel, production, script, idea)
 
         tracks = self.search_tracks(query, limit=5)
-        if not tracks and query != "ambient instrumental":
-            tracks = self.search_tracks("ambient instrumental", limit=5)
+        for fallback_q in ("ambient instrumental", "cinematic", "ambient", "piano"):
+            if tracks:
+                break
+            if fallback_q != query:
+                try:
+                    tracks = self.search_tracks(fallback_q, limit=5)
+                except Exception:
+                    continue
 
         # Prefer CC0 (lowest attribution & Content-ID overhead), then CC-BY
         tracks.sort(

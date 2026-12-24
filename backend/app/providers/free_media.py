@@ -27,7 +27,36 @@ QUERY_STOPWORDS = {
     "film", "grain", "editorial", "style", "high", "contrast", "dark", "clean",
     "the", "and", "with", "for", "from", "into", "onto", "this", "that", "very",
     "zero", "avoid", "leave", "bottom", "top", "uncluttered", "visual", "view",
+    "portrait", "photo", "motion", "artwork", "graphic", "vector", "showing",
+    "scene", "atmospheric", "background", "color", "grade", "strictly", "center",
+    "region", "regions", "upper", "lower", "thirds", "percent", "empty", "clear",
+    "margins", "theme", "aesthetic", "moody", "vintage", "shadow", "shadows",
+    "slate", "navy", "crimson", "accent", "rich", "sharp", "focus", "focused",
+    "primary", "subject", "core", "positioned", "framed", "carefully", "section",
 }
+
+WIKIMEDIA_USER_AGENT = "YouTubeAutomationStudio/0.2 (https://github.com/Constantine1-web/YTBAT; python-httpx)"
+WIKIMEDIA_COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+NONCOMMERCIAL_LICENSE_RE = re.compile(
+    r"(?:^|[^a-z])(?:nc|nd|noncommercial|non-commercial|noderivs)(?:$|[^a-z])|fair use|copyrighted"
+)
+
+
+def _strip_html(raw: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw or "")).strip()
+
+
+def derive_viewer_card_headline(on_screen_text: str | None, narration_segment: str | None, fallback: str = "") -> str:
+    """Produce a clean viewer-facing card headline — NEVER leaking internal storyboard directives."""
+    if on_screen_text and on_screen_text.strip():
+        return on_screen_text.strip()[:56]
+    cleaned = re.sub(r"\s+", " ", (narration_segment or "")).strip()
+    if cleaned:
+        first_clause = re.split(r"[.!?;:]", cleaned)[0].strip()
+        words = first_clause.split()[:6]
+        if words:
+            return " ".join(words).rstrip(",:-")
+    return (fallback or "DOCUMENTED RECORD").strip()[:48]
 
 
 @dataclass(frozen=True)
@@ -109,10 +138,11 @@ def render_editorial_card_png(
                 f"fontsize=68:borderw=4:bordercolor=black:x=(w-text_w)/2:y={start_y + i * 95}"
             )
         if subtitle:
-            sub = _escape_drawtext(subtitle.strip()[:44].upper())
+            wrapped_sub = textwrap.shorten(subtitle.strip().upper(), width=42, placeholder="...")
+            sub = _escape_drawtext(wrapped_sub)
             vf_parts.append(
                 f"drawtext=fontfile='{f_esc}':text='{sub}':fontcolor=#94a3b8:"
-                f"fontsize=30:x=(w-text_w)/2:y=600"
+                f"fontsize=28:x=(w-text_w)/2:y=600"
             )
 
     with tempfile.TemporaryDirectory(prefix="ytbat_card_") as tmp:
@@ -287,11 +317,121 @@ class FreeMediaProvider:
                 )
         return None
 
-    def _try_openverse_images(self, query: str) -> FreeVisualResult | None:
-        headers = {"User-Agent": "YouTubeAutomationStudio/0.1 (https://github.com/Constantine1-web/YTBAT; python-httpx)"}
+    def _try_wikimedia_commons(
+        self,
+        queries: list[str],
+        exclude_urls: set[str] | None = None,
+    ) -> FreeVisualResult | None:
+        """Fetch real, commercially cleared archival photographs from Wikimedia Commons (zero API key)."""
+        excluded = exclude_urls or set()
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+
+        for q in [qq.strip() for qq in queries if qq and qq.strip()][:4]:
+            try:
+                resp = httpx.get(
+                    WIKIMEDIA_COMMONS_API,
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": q,
+                        "gsrnamespace": 6,
+                        "gsrlimit": 8,
+                        "prop": "imageinfo",
+                        "iiprop": "url|mime|size|extmetadata",
+                        "iiurlwidth": 1280,
+                        "format": "json",
+                    },
+                    headers=headers,
+                    timeout=12.0,
+                )
+                resp.raise_for_status()
+            except Exception:
+                continue
+
+            pages = resp.json().get("query", {}).get("pages", {})
+            sorted_pages = sorted(pages.values(), key=lambda p: p.get("index", 999))
+            for page in sorted_pages:
+                infos = page.get("imageinfo") or []
+                if not infos:
+                    continue
+                info = infos[0]
+                mime = str(info.get("mime") or "").lower()
+                if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                    continue
+                width = int(info.get("width") or 0)
+                height = int(info.get("height") or 0)
+                if width < 480 or height < 360:
+                    continue
+                # Skip ultra-wide banners or tiny icons
+                aspect = width / max(1, height)
+                if aspect > 2.4 or aspect < 0.35:
+                    continue
+
+                img_url = str(info.get("thumburl") or info.get("url") or "")
+                canonical_url = str(info.get("url") or img_url)
+                if not img_url or canonical_url in excluded or img_url in excluded:
+                    continue
+
+                meta = info.get("extmetadata") or {}
+                lic_short = _strip_html((meta.get("LicenseShortName") or {}).get("value", ""))
+                lic_low = lic_short.lower()
+                if not lic_low or NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+                    continue
+                is_pd = ("public domain" in lic_low) or ("cc0" in lic_low) or lic_low.startswith("pd")
+                is_cc_by = ("cc by" in lic_low) or ("cc-by" in lic_low)
+                if not (is_pd or is_cc_by):
+                    continue
+
+                try:
+                    dl = httpx.get(img_url, follow_redirects=True, headers=headers, timeout=15.0)
+                    dl.raise_for_status()
+                except Exception:
+                    continue
+                dl_mime = dl.headers.get("content-type", mime).split(";")[0].strip().lower()
+                if not dl_mime.startswith("image/") or len(dl.content) < 10240:
+                    continue
+
+                artist = _strip_html((meta.get("Artist") or {}).get("value", ""))[:80] or "Wikimedia Commons Contributor"
+                title_clean = str(page.get("title", "")).replace("File:", "").rsplit(".", 1)[0][:80]
+                lic_url = str((meta.get("LicenseUrl") or {}).get("value", "")) or str(info.get("descriptionurl") or "")
+                ext = "png" if "png" in dl_mime else "jpg"
+
+                if exclude_urls is not None:
+                    exclude_urls.add(canonical_url)
+                    exclude_urls.add(img_url)
+
+                return FreeVisualResult(
+                    media_bytes=dl.content,
+                    asset_type="scene_image",
+                    mime_type=dl_mime,
+                    ext=ext,
+                    width=int(info.get("thumbwidth") or width),
+                    height=int(info.get("thumbheight") or height),
+                    provider="wikimedia_commons",
+                    model="commons-archival-photo",
+                    source_type="public_domain" if is_pd else "explicitly_licensed",
+                    licensor_name=artist,
+                    license_name=lic_short or ("Public Domain" if is_pd else "CC-BY"),
+                    license_url=lic_url or None,
+                    attribution_required=not is_pd,
+                    attribution_text=(
+                        None if is_pd else f'"{title_clean}" by {artist} ({lic_short}, Wikimedia Commons)'
+                    ),
+                )
+        return None
+
+    def _try_openverse_images(self, query: str, exclude_urls: set[str] | None = None) -> FreeVisualResult | None:
+        excluded = exclude_urls or set()
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
         resp = httpx.get(
             "https://api.openverse.org/v1/images/",
-            params={"q": query, "license": "cc0,by", "license_type": "commercial", "page_size": 5},
+            params={
+                "q": query,
+                "license": "cc0,by",
+                "license_type": "commercial",
+                "source": "wikimedia,rawpixel,stocksnap,smithsonian,nypl,clevelandmuseum,met",
+                "page_size": 6,
+            },
             headers=headers,
             timeout=12.0,
         )
@@ -300,7 +440,13 @@ class FreeMediaProvider:
         if not results and len(query.split()) > 2:
             resp = httpx.get(
                 "https://api.openverse.org/v1/images/",
-                params={"q": " ".join(query.split()[:2]), "license": "cc0,by", "license_type": "commercial", "page_size": 5},
+                params={
+                    "q": " ".join(query.split()[:2]),
+                    "license": "cc0,by",
+                    "license_type": "commercial",
+                    "source": "wikimedia,rawpixel,stocksnap,smithsonian,nypl,clevelandmuseum,met",
+                    "page_size": 6,
+                },
                 headers=headers,
                 timeout=12.0,
             )
@@ -311,13 +457,13 @@ class FreeMediaProvider:
             if lic not in {"cc0", "by"}:
                 continue
             img_url = str(item.get("url") or "")
-            if not img_url or img_url.lower().endswith(".svg"):
+            if not img_url or img_url.lower().endswith(".svg") or img_url in excluded:
                 continue
             try:
                 dl = httpx.get(
                     img_url,
                     follow_redirects=True,
-                    headers={"User-Agent": "YouTubeAutomationStudio/0.1"},
+                    headers=headers,
                     timeout=15.0,
                 )
                 dl.raise_for_status()
@@ -329,6 +475,8 @@ class FreeMediaProvider:
             ext = "png" if "png" in mime else "jpg"
             creator = str(item.get("creator") or "Openverse Creator")
             is_cc0 = lic == "cc0"
+            if exclude_urls is not None:
+                exclude_urls.add(img_url)
             return FreeVisualResult(
                 media_bytes=dl.content,
                 asset_type="scene_image",
@@ -358,24 +506,36 @@ class FreeMediaProvider:
         headline: str = "",
         fallback_topic: str = "",
         scene_index: int = 0,
+        entity_queries: list[str] | None = None,
+        exclude_urls: set[str] | None = None,
     ) -> FreeVisualResult:
-        """Resolve real commercial-use media at $0 cost, falling back to an editorial motion card."""
+        """Resolve real commercial-use media at $0 cost: Pexels -> Pixabay -> Wikimedia Commons -> Curated Openverse -> Clean Card."""
         query = extract_visual_keywords(prompt, fallback_topic)
         prefer_video = visual_type in {"ai_video", "licensed_stock"}
 
+        # Build prioritized archival queries blending scene keywords with verified research entities
+        wiki_queries: list[str] = [query]
+        if entity_queries:
+            # Rotate primary entity by scene index so consecutive scenes pull distinct archival subjects
+            rotated = entity_queries[scene_index % len(entity_queries) :] + entity_queries[: scene_index % len(entity_queries)]
+            for eq in rotated:
+                if eq and eq.lower() not in {wq.lower() for wq in wiki_queries}:
+                    wiki_queries.append(eq)
+
         for fetcher in (
-            lambda q: self._try_pexels(q, prefer_video=prefer_video),
-            lambda q: self._try_pixabay(q, prefer_video=prefer_video),
-            lambda q: self._try_openverse_images(q),
+            lambda: self._try_pexels(query, prefer_video=prefer_video),
+            lambda: self._try_pixabay(query, prefer_video=prefer_video),
+            lambda: self._try_wikimedia_commons(wiki_queries, exclude_urls=exclude_urls),
+            lambda: self._try_openverse_images(query, exclude_urls=exclude_urls),
         ):
             try:
-                res = fetcher(query)
+                res = fetcher()
                 if res is not None:
                     return res
             except Exception:
                 continue
 
-        # Guaranteed watermark-free 1080x1920 documentary card fallback (Ken Burns animated by EditingWorker)
+        # Guaranteed watermark-free 1080x1920 documentary card fallback (never leaks internal LLM directives)
         card_png = render_editorial_card_png(
             ffmpeg_bin=self.settings.ffmpeg_bin,
             headline=headline or query.upper(),

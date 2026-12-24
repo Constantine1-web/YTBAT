@@ -90,7 +90,7 @@ def test_synced_scene_durations_ken_burns_xfade_and_sidechain_filter():
 
     kb_zoom = build_ken_burns_filter("zoom_in", 150)
     kb_pan = build_ken_burns_filter("pan_left", 150)
-    assert "scale=1296:2304" in kb_zoom and "s=1080x1920:fps=30" in kb_zoom
+    assert "scale=1152:2048" in kb_zoom and "s=1080x1920:fps=30" in kb_zoom
     assert "(1-on/" in kb_pan
 
     xf = build_xfade_filtergraph(synced, ["crossfade", "slide_left", "fade_black"], xfade_duration_sec=0.30)

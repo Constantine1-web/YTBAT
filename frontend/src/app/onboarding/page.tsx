@@ -15,7 +15,10 @@ export default function OnboardingPage() {
   const [editorialDirection, setEditorialDirection] = useState("");
   const [brandVoiceTone, setBrandVoiceTone] = useState("clear, authoritative, curious");
   const [visualStyleGuide, setVisualStyleGuide] = useState("Documentary 9:16 pacing with crisp text callouts and varied visual treatments");
-  const [voiceName, setVoiceName] = useState("en-US-Neural2-J");
+  const [voiceProvider, setVoiceProvider] = useState("edge_tts");
+  const [voiceName, setVoiceName] = useState("en-US-ChristopherNeural");
+  const [speakingRate, setSpeakingRate] = useState(1.0);
+  const [pitch, setPitch] = useState(0.0);
   const [durationTarget, setDurationTarget] = useState(55);
   const [requireStoryboardApproval, setRequireStoryboardApproval] = useState(true);
   const [defaultSyntheticMedia, setDefaultSyntheticMedia] = useState(true);
@@ -33,7 +36,10 @@ export default function OnboardingPage() {
         setEditorialDirection(ch.editorial_direction);
         setBrandVoiceTone(ch.brand_voice_tone);
         setVisualStyleGuide(ch.visual_style_guide);
-        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-Neural2-J"));
+        setVoiceProvider(String(ch.default_voice_profile?.provider || "edge_tts"));
+        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-ChristopherNeural"));
+        setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
+        setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
         setDurationTarget(ch.default_duration_target_sec);
         setRequireStoryboardApproval(ch.require_storyboard_approval);
         setDefaultSyntheticMedia(ch.default_contains_synthetic_media);
@@ -57,10 +63,10 @@ export default function OnboardingPage() {
           brand_voice_tone: brandVoiceTone,
           visual_style_guide: visualStyleGuide,
           default_voice_profile: {
-            provider: "google_cloud_tts",
+            provider: voiceProvider,
             voice_name: voiceName,
-            speaking_rate: 1.02,
-            pitch: 0.0,
+            speaking_rate: Number(speakingRate),
+            pitch: Number(pitch),
           },
           default_duration_target_sec: Number(durationTarget),
           require_storyboard_approval: requireStoryboardApproval,
@@ -143,20 +149,44 @@ export default function OnboardingPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Voice Tone</label>
-            <input
-              value={brandVoiceTone}
-              onChange={(e) => setBrandVoiceTone(e.target.value)}
+            <label className="block text-xs font-medium text-slate-300 mb-1">Voice Provider</label>
+            <select
+              value={voiceProvider}
+              onChange={(e) => {
+                const next = e.target.value;
+                setVoiceProvider(next);
+                if (next === "edge_tts" && !voiceName.endsWith("Neural")) {
+                  setVoiceName("en-US-ChristopherNeural");
+                }
+              }}
               className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white"
-            />
+            >
+              <option value="edge_tts">Edge Neural TTS ($0 Free)</option>
+              <option value="google_cloud_tts">Google Cloud TTS (Opt-in)</option>
+            </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Google TTS Voice</label>
-            <input
-              value={voiceName}
-              onChange={(e) => setVoiceName(e.target.value)}
-              className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-            />
+            <label className="block text-xs font-medium text-slate-300 mb-1">Voice Identity</label>
+            {voiceProvider === "edge_tts" ? (
+              <select
+                value={voiceName}
+                onChange={(e) => setVoiceName(e.target.value)}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              >
+                <option value="en-US-ChristopherNeural">en-US-ChristopherNeural (Deep Documentary)</option>
+                <option value="en-US-GuyNeural">en-US-GuyNeural (Authoritative Male)</option>
+                <option value="en-US-AriaNeural">en-US-AriaNeural (Crisp Female)</option>
+                <option value="en-US-JennyNeural">en-US-JennyNeural (Warm Narrator)</option>
+                <option value="en-GB-RyanNeural">en-GB-RyanNeural (British Male)</option>
+                <option value="en-GB-SoniaNeural">en-GB-SoniaNeural (British Female)</option>
+              </select>
+            ) : (
+              <input
+                value={voiceName}
+                onChange={(e) => setVoiceName(e.target.value)}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              />
+            )}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">Target Duration (15–180s)</label>
@@ -166,6 +196,41 @@ export default function OnboardingPage() {
               max={180}
               value={durationTarget}
               onChange={(e) => setDurationTarget(Number(e.target.value))}
+              className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">Voice Tone</label>
+            <input
+              value={brandVoiceTone}
+              onChange={(e) => setBrandVoiceTone(e.target.value)}
+              className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">Speaking Rate (0.8–1.25×)</label>
+            <input
+              type="number"
+              step="0.02"
+              min={0.8}
+              max={1.25}
+              value={speakingRate}
+              onChange={(e) => setSpeakingRate(Number(e.target.value))}
+              className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">Pitch Offset (-5..+5)</label>
+            <input
+              type="number"
+              step="0.5"
+              min={-5}
+              max={5}
+              value={pitch}
+              onChange={(e) => setPitch(Number(e.target.value))}
               className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
             />
           </div>

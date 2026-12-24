@@ -230,15 +230,13 @@ class AudioWorker:
                 is_estimated=estimate.is_estimated,
             )
 
-            # Respect an explicitly linked music track, else pick from library, else auto-fetch with dynamic mood query
+            # Respect an explicitly linked music track, else fetch a mood-matched track (rotating away from stale repeats), else library fallback
             music_track: MediaAsset | None = None
+            music_fetch_warning: str | None = None
             if production.music_asset_id:
                 existing_linked = self.db.get(MediaAsset, production.music_asset_id)
                 if existing_linked is not None and existing_linked.asset_type == "music_track":
                     music_track = existing_linked
-
-            if music_track is None:
-                music_track = self.select_licensed_music(production.owner_user_id)
 
             if music_track is None:
                 from app.workers.music_fetcher import RoyaltyFreeMusicFetcher
@@ -247,8 +245,12 @@ class AudioWorker:
                     music_track = RoyaltyFreeMusicFetcher(
                         self.db, self.settings, use_mock=self.use_mock
                     ).fetch_best_for_production(production, channel=channel, script=script)
-                except Exception:
+                except Exception as mf_exc:
+                    music_fetch_warning = f"{type(mf_exc).__name__}: {str(mf_exc)[:200]}"
                     music_track = None
+
+            if music_track is None:
+                music_track = self.select_licensed_music(production.owner_user_id)
 
             # Persist the selected music_asset_id onto the production so Policy Scanner & QA inspect it
             if music_track is not None:
@@ -269,6 +271,7 @@ class AudioWorker:
                 "narration_asset_id": str(narration_asset.id),
                 "mixed_asset_id": str(mixed_asset.id if mixed_asset else narration_asset.id),
                 "music_used": str(music_track.id) if music_track else None,
+                "music_fetch_warning": music_fetch_warning,
                 "actual_duration_sec": round(actual_narr_dur, 3),
             }
             self.db.commit()

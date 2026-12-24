@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Music, Save, ShieldCheck, Upload } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { AuthorizedAudio } from "@/components/media/AuthorizedMedia";
 
 export default function SettingsPage() {
   const [budget, setBudget] = useState<Record<string, any> | null>(null);
@@ -152,6 +153,50 @@ export default function SettingsPage() {
             </div>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Max Regens / Scene</label>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={budget.max_regens_per_scene ?? 2}
+                onChange={(e) => setBudget({ ...budget, max_regens_per_scene: Number(e.target.value) })}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Max Image Attempts / Prod</label>
+              <input
+                type="number"
+                min={1}
+                max={40}
+                value={budget.max_image_attempts_per_production ?? 10}
+                onChange={(e) => setBudget({ ...budget, max_image_attempts_per_production: Number(e.target.value) })}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Max Narration Cost (USD)</label>
+              <input
+                type="number"
+                step="0.05"
+                value={budget.max_narration_cost_usd ?? 0.5}
+                onChange={(e) => setBudget({ ...budget, max_narration_cost_usd: Number(e.target.value) })}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Flow Consumer Credits (Ref)</label>
+              <input
+                type="number"
+                value={budget.flow_consumer_credits_balance ?? 0}
+                onChange={(e) => setBudget({ ...budget, flow_consumer_credits_balance: Number(e.target.value) })}
+                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-studio-border text-sm">
             <label className="flex items-center gap-2 text-slate-200">
               <input
@@ -197,30 +242,92 @@ export default function SettingsPage() {
         </form>
       )}
 
-      {/* Configurable Provider Pricing */}
+      {/* Configurable Provider Pricing (Editable) */}
       <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
-        <h2 className="text-sm font-semibold text-white uppercase tracking-wider">Provider Pricing Registry</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white uppercase tracking-wider">Provider Pricing Registry</h2>
+          <span className="text-[11px] text-slate-400">Edit unit rates or free monthly allowances inline & click Save</span>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
             <thead className="text-slate-400 border-b border-studio-border">
               <tr>
-                <th className="py-2 pr-4">Provider</th>
-                <th className="py-2 pr-4">Model</th>
-                <th className="py-2 pr-4">Operation</th>
-                <th className="py-2 pr-4">Unit Price (USD)</th>
-                <th className="py-2 pr-4">Free / Month</th>
-                <th className="py-2 pr-4">Verified</th>
+                <th className="py-2 pr-3">Provider</th>
+                <th className="py-2 pr-3">Model</th>
+                <th className="py-2 pr-3">Operation</th>
+                <th className="py-2 pr-3">Unit Price (USD)</th>
+                <th className="py-2 pr-3">Free / Month</th>
+                <th className="py-2 pr-3">Verified</th>
+                <th className="py-2">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-studio-border">
-              {pricing.map((p) => (
+              {pricing.map((p, idx) => (
                 <tr key={p.id}>
-                  <td className="py-2 pr-4 text-white">{p.provider}</td>
-                  <td className="py-2 pr-4 text-sky-300">{p.model}</td>
-                  <td className="py-2 pr-4 text-slate-300">{p.operation_type}</td>
-                  <td className="py-2 pr-4 text-slate-200">${Number(p.unit_price_usd).toFixed(6)} / {p.unit_type}</td>
-                  <td className="py-2 pr-4 text-emerald-300">{p.free_monthly_units}</td>
-                  <td className="py-2 pr-4 text-slate-400">{new Date(p.last_verified_at).toLocaleDateString()}</td>
+                  <td className="py-2 pr-3 text-white">{p.provider}</td>
+                  <td className="py-2 pr-3 text-sky-300">{p.model}</td>
+                  <td className="py-2 pr-3 text-slate-300">{p.operation_type}</td>
+                  <td className="py-2 pr-3">
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        step="0.000001"
+                        value={p.unit_price_usd}
+                        onChange={(e) => {
+                          const next = [...pricing];
+                          next[idx] = { ...p, unit_price_usd: Number(e.target.value) };
+                          setPricing(next);
+                        }}
+                        className="w-28 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-white"
+                      />
+                      <span className="text-slate-500">/{p.unit_type}</span>
+                    </div>
+                  </td>
+                  <td className="py-2 pr-3">
+                    <input
+                      type="number"
+                      step="1"
+                      value={p.free_monthly_units}
+                      onChange={(e) => {
+                        const next = [...pricing];
+                        next[idx] = { ...p, free_monthly_units: Number(e.target.value) };
+                        setPricing(next);
+                      }}
+                      className="w-24 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-emerald-300"
+                    />
+                  </td>
+                  <td className="py-2 pr-3 text-slate-400">{new Date(p.last_verified_at).toLocaleDateString()}</td>
+                  <td className="py-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        try {
+                          await apiRequest("/api/v1/billing/pricing", {
+                            method: "PUT",
+                            body: JSON.stringify({
+                              provider: p.provider,
+                              model: p.model,
+                              operation_type: p.operation_type,
+                              unit_type: p.unit_type,
+                              unit_price_usd: Number(p.unit_price_usd),
+                              free_monthly_units: Number(p.free_monthly_units),
+                              is_estimated: Boolean(p.is_estimated),
+                              source_url: p.source_url,
+                              notes: p.notes,
+                            }),
+                          });
+                          setSavedMsg(`Updated pricing for ${p.provider}/${p.model}.`);
+                          load();
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : "Failed to save pricing.");
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-studio-elevated border border-studio-border hover:border-slate-500 text-xs text-white font-sans"
+                    >
+                      Save
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -360,9 +467,12 @@ export default function SettingsPage() {
         ) : (
           <div className="space-y-2">
             {music.map((m) => (
-              <div key={m.id} className="text-xs font-mono flex justify-between bg-studio-bg border border-studio-border rounded px-3 py-2">
-                <span>{m.storage_key}</span>
-                <span className="text-emerald-300">{m.source_type} • {m.license_name}</span>
+              <div key={m.id} className="text-xs bg-studio-bg border border-studio-border rounded p-3 space-y-2">
+                <div className="font-mono flex flex-wrap justify-between gap-2">
+                  <span className="text-slate-200">{m.storage_key}</span>
+                  <span className="text-emerald-300">{m.source_type} • {m.license_name}</span>
+                </div>
+                <AuthorizedAudio assetId={m.id} className="w-full h-8" />
               </div>
             ))}
           </div>

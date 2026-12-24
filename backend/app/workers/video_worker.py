@@ -18,6 +18,7 @@ from app.db.models import (
     MediaAsset,
     Production,
     ProductionScene,
+    ResearchSource,
 )
 from app.providers.factory import get_image_provider, get_video_provider
 from app.providers.storage_r2 import get_storage_provider
@@ -48,7 +49,14 @@ class VideoGenerationWorker:
         self.db.flush()
         return rights
 
-    def generate_scene_asset(self, production: Production, scene: ProductionScene, is_regen: bool = False) -> MediaAsset:
+    def generate_scene_asset(
+        self,
+        production: Production,
+        scene: ProductionScene,
+        is_regen: bool = False,
+        entity_queries: list[str] | None = None,
+        exclude_urls: set[str] | None = None,
+    ) -> MediaAsset:
         """Generate or regenerate a single scene without disturbing other completed scenes."""
         cost_engine = CostEngine(self.db, self.settings)
         budget = cost_engine.get_or_create_budget_settings(production.owner_user_id)
@@ -88,15 +96,32 @@ class VideoGenerationWorker:
             )
 
             if use_free_fallback:
-                from app.providers.free_media import FreeMediaProvider
+                from app.providers.free_media import FreeMediaProvider, derive_viewer_card_headline
+
+                if entity_queries is None:
+                    sources = list(
+                        self.db.scalars(select(ResearchSource).where(ResearchSource.production_id == production.id))
+                    )
+                    entity_queries = [
+                        s.title.strip()
+                        for s in sources
+                        if s.title and not s.title.lower().startswith("list of ")
+                    ]
 
                 free_provider = FreeMediaProvider(settings=self.settings)
+                clean_headline = derive_viewer_card_headline(
+                    on_screen_text=scene.on_screen_text,
+                    narration_segment=scene.narration_segment,
+                    fallback=production.title,
+                )
                 res_free = free_provider.fetch_visual_for_scene(
                     prompt=scene.generation_prompt,
                     visual_type=scene.visual_type,
-                    headline=scene.on_screen_text or scene.narrative_purpose,
-                    fallback_topic=production.working_topic,
+                    headline=clean_headline,
+                    fallback_topic=production.title or production.working_topic,
                     scene_index=scene.scene_number - 1,
+                    entity_queries=entity_queries,
+                    exclude_urls=exclude_urls,
                 )
                 estimate = cost_engine.check_preflight_budget(
                     owner_user_id=production.owner_user_id,
@@ -331,7 +356,24 @@ class VideoGenerationWorker:
                 .order_by(ProductionScene.scene_number.asc())
             )
         )
+        sources = list(
+            self.db.scalars(select(ResearchSource).where(ResearchSource.production_id == production.id))
+        )
+        entity_queries = [
+            s.title.strip()
+            for s in sources
+            if s.title and not s.title.lower().startswith("list of ")
+        ]
+        used_urls: set[str] = set()
         assets: list[MediaAsset] = []
         for scene in scenes:
-            assets.append(self.generate_scene_asset(production, scene, is_regen=False))
+            assets.append(
+                self.generate_scene_asset(
+                    production,
+                    scene,
+                    is_regen=False,
+                    entity_queries=entity_queries,
+                    exclude_urls=used_urls,
+                )
+            )
         return assets
