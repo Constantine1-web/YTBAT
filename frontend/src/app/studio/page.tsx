@@ -2,16 +2,22 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { RefreshCw, RotateCcw } from "lucide-react";
+import { RefreshCw, RotateCcw, XCircle } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import type { Production } from "@/lib/types";
 
 export default function ProductionStudioIndexPage() {
   const [productions, setProductions] = useState<Production[]>([]);
   const [jobs, setJobs] = useState<Array<Record<string, unknown>>>([]);
+  const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    apiRequest<Production[]>("/api/v1/productions").then(setProductions).catch(() => null);
+    apiRequest<Production[]>("/api/v1/productions")
+      .then((rows) => {
+        setProductions(rows);
+        setError(null);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load productions."));
     apiRequest<Array<Record<string, unknown>>>("/api/v1/jobs").then(setJobs).catch(() => null);
   };
 
@@ -23,6 +29,14 @@ export default function ProductionStudioIndexPage() {
 
   const handleRetry = async (id: string) => {
     await apiRequest(`/api/v1/productions/${id}/retry`, { method: "POST" });
+    load();
+  };
+
+  const handleCancel = async (id: string) => {
+    await apiRequest(`/api/v1/productions/${id}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "Cancelled from Production Studio list" }),
+    });
     load();
   };
 
@@ -41,6 +55,10 @@ export default function ProductionStudioIndexPage() {
           Refresh
         </button>
       </div>
+
+      {error && (
+        <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-300">{error}</div>
+      )}
 
       <div className="grid grid-cols-1 gap-4">
         {productions.map((p) => (
@@ -71,11 +89,20 @@ export default function ProductionStudioIndexPage() {
                   Retry
                 </button>
               )}
+              {p.state !== "CANCELLED" && p.state !== "PUBLISHED" && (
+                <button
+                  onClick={() => handleCancel(p.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-300 hover:bg-red-500/20"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Cancel
+                </button>
+              )}
               <Link
                 href={`/studio/${p.id}`}
                 className="px-3 py-1.5 rounded-md border border-studio-border bg-studio-elevated text-xs text-slate-200 hover:border-slate-500"
               >
-                Inspect
+                {p.state === "AWAITING_OWNER_ACTION" ? "Resolve Action" : "Open Workbench"}
               </Link>
             </div>
           </div>

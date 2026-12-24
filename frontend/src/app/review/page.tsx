@@ -1,7 +1,19 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Globe, RotateCcw, Save, ShieldAlert, UploadCloud, XCircle } from "lucide-react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  UploadCloud,
+  XCircle,
+} from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
 
@@ -24,6 +36,7 @@ export default function ReviewQueuePage() {
   const [syntheticMedia, setSyntheticMedia] = useState(true);
   const [madeForKids, setMadeForKids] = useState(false);
   const [sponsorship, setSponsorship] = useState(false);
+  const [evidenceTab, setEvidenceTab] = useState<"script" | "sources" | "scenes" | "approvals">("script");
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -232,9 +245,57 @@ export default function ReviewQueuePage() {
     }
   };
 
+  const handleApproveStoryboardFromQueue = async () => {
+    if (!selectedId) return;
+    setErrMsg(null);
+    try {
+      await apiRequest(`/api/v1/productions/${selectedId}/approve-storyboard?use_mock=false`, { method: "POST" });
+      setMsg("Storyboard approved. Media generation and assembly queued.");
+      loadQueue();
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Failed to approve storyboard.");
+    }
+  };
+
+  const handleOverrideEditorialFromQueue = async () => {
+    if (!selectedId) return;
+    setErrMsg(null);
+    try {
+      await apiRequest(`/api/v1/productions/${selectedId}/override-editorial`, {
+        method: "POST",
+        body: JSON.stringify({ notes }),
+      });
+      setMsg("Editorial hold overridden. Script & Storyboard generation queued.");
+      loadQueue();
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Failed to override editorial hold.");
+    }
+  };
+
+  const handleCancelFromQueue = async () => {
+    if (!selectedId) return;
+    setErrMsg(null);
+    try {
+      await apiRequest(`/api/v1/productions/${selectedId}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: notes || "Cancelled from Review Queue" }),
+      });
+      setMsg("Production cancelled.");
+      loadQueue();
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Failed to cancel production.");
+    }
+  };
+
   const prod = detail?.production;
   const qa = detail?.quality_reports?.[0];
   const activeScript = detail?.scripts?.[0];
+  const mediaSummary = detail?.media_summary || {};
+  const fallbackCount = Number(mediaSummary.counts?.degraded_fallback_card || 0);
+  const latestUpload = detail?.youtube_uploads?.[0] || null;
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
@@ -274,6 +335,11 @@ export default function ReviewQueuePage() {
               >
                 <div className="text-sm font-medium text-white">{item.title}</div>
                 <div className="text-[11px] font-mono text-amber-300 mt-1">{item.state}</div>
+                {item.state === "AWAITING_OWNER_ACTION" && (
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {item.has_storyboard ? "Storyboard Checkpoint" : "Editorial Originality Hold"}
+                  </div>
+                )}
               </button>
             ))
           )}
@@ -354,6 +420,64 @@ export default function ReviewQueuePage() {
                 )}
               </div>
 
+              {/* Fallback Card Transparency Alert */}
+              {fallbackCount > 0 && (
+                <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3.5 flex items-start gap-2.5 text-xs">
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-amber-200">
+                      Degraded Fallback Visuals: {fallbackCount}/{mediaSummary.total_scenes || 0} scenes used static
+                      FFmpeg editorial cards
+                    </div>
+                    <p className="text-amber-200/80 mt-0.5">
+                      These scenes are NOT AI or stock footage.{" "}
+                      <Link href={`/studio/${prod.id}`} className="underline text-amber-100">
+                        Inspect & regenerate scenes in Production Studio
+                      </Link>{" "}
+                      before approving upload.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Stage 2 Private YouTube Inspection Links */}
+              {latestUpload && (
+                <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-sky-200">
+                      Uploaded to YouTube ({latestUpload.privacy_status} • processing: {latestUpload.processing_status})
+                    </div>
+                    <div className="text-sky-200/75 text-[11px]">
+                      Inspect the actual YouTube-hosted private Short and Studio Checks before authorizing public release.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {latestUpload.youtube_url && (
+                      <a
+                        href={latestUpload.youtube_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium"
+                      >
+                        Watch Private Short
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    {latestUpload.studio_url && (
+                      <a
+                        href={latestUpload.studio_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-sky-400/40 text-sky-200 hover:bg-sky-500/20"
+                      >
+                        YouTube Studio Checks
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Automated QA & YouTube Policy/Music Risk Report */}
               {qa && (
                 <div className="rounded-lg border border-studio-border bg-studio-bg p-4 space-y-2 text-xs">
@@ -384,20 +508,140 @@ export default function ReviewQueuePage() {
                 </div>
               )}
 
-              {/* Script, Sources & Asset Licences */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                <div className="rounded-lg border border-studio-border bg-studio-bg p-3 space-y-1 max-h-48 overflow-y-auto">
-                  <div className="font-semibold text-white uppercase">Narration Script</div>
-                  <p className="text-slate-300">{activeScript?.full_narration || "No script found."}</p>
-                </div>
-                <div className="rounded-lg border border-studio-border bg-studio-bg p-3 space-y-1 max-h-48 overflow-y-auto">
-                  <div className="font-semibold text-white uppercase">Asset Rights & Licences</div>
-                  {(detail.assets || []).map((a: any) => (
-                    <div key={a.id} className="text-slate-300">
-                      <span className="font-mono text-sky-300">{a.asset_type}</span>:{" "}
-                      {a.rights ? `${a.rights.source_type} (${a.rights.license_name})` : "Rights record"}
-                    </div>
+              {/* Tabbed Production Evidence Drawer (Script, Sources & Claims, Scenes & Originality, Approvals) */}
+              <div className="rounded-lg border border-studio-border bg-studio-bg overflow-hidden text-xs">
+                <div className="border-b border-studio-border px-3 py-2 flex flex-wrap gap-1.5 bg-studio-surface/50">
+                  {(
+                    [
+                      { id: "script", label: "Script & Licences" },
+                      { id: "sources", label: `Sources (${detail.sources?.length || 0}) & Claims (${detail.claims?.length || 0})` },
+                      { id: "scenes", label: `Storyboard (${detail.storyboard?.scenes?.length || 0}) & Scorecard` },
+                      { id: "approvals", label: `Audit Trail (${detail.approvals?.length || 0})` },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setEvidenceTab(t.id)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                        evidenceTab === t.id ? "bg-studio-accent text-white" : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
                   ))}
+                  <Link
+                    href={`/studio/${prod.id}`}
+                    className="ml-auto px-2.5 py-1 rounded border border-studio-border text-[11px] text-sky-300 hover:bg-studio-elevated"
+                  >
+                    Open in NLE Studio
+                  </Link>
+                </div>
+
+                <div className="p-3.5 max-h-64 overflow-y-auto">
+                  {evidenceTab === "script" && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <div className="font-semibold text-white uppercase">Narration Script</div>
+                        <p className="text-slate-300">{activeScript?.full_narration || "No script found."}</p>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="font-semibold text-white uppercase">Asset Rights & Licences</div>
+                        {(detail.assets || []).map((a: any) => (
+                          <div key={a.id} className="text-slate-300">
+                            <span className="font-mono text-sky-300">{a.asset_type}</span> ({a.provider || "local"}):{" "}
+                            {a.rights ? `${a.rights.source_type} — ${a.rights.license_name}` : "Rights record"}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {evidenceTab === "sources" && (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <div className="font-semibold text-white uppercase">Research Sources</div>
+                        {(detail.sources || []).length === 0 ? (
+                          <p className="text-slate-500">No sources recorded.</p>
+                        ) : (
+                          (detail.sources || []).map((s: any) => (
+                            <div key={s.id} className="rounded border border-studio-border bg-studio-surface p-2 space-y-0.5">
+                              <div className="font-medium text-white">{s.title}</div>
+                              <a href={s.url} target="_blank" rel="noreferrer" className="text-studio-sky underline break-all">
+                                {s.url}
+                              </a>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="font-semibold text-white uppercase">Factual Claims</div>
+                        {(detail.claims || []).map((c: any) => (
+                          <div key={c.id} className="rounded border border-studio-border bg-studio-surface p-2">
+                            <span className="font-mono text-[10px] uppercase text-emerald-300 mr-2">
+                              [{c.verification_status} {c.confidence}%]
+                            </span>
+                            <span className="text-slate-200">{c.claim_text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {evidenceTab === "scenes" && (
+                    <div className="space-y-3">
+                      {prod.originality_breakdown && Object.keys(prod.originality_breakdown).length > 0 && (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {Object.entries(prod.originality_breakdown).map(([k, v]) => (
+                            <div key={k} className="rounded border border-studio-border bg-studio-surface p-2 flex justify-between">
+                              <span className="text-slate-400 truncate pr-2">{k.replace(/_/g, " ")}</span>
+                              <span className="font-mono text-white">{String(v)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="space-y-1.5">
+                        {(detail.storyboard?.scenes || []).map((sc: any) => (
+                          <div key={sc.id} className="rounded border border-studio-border bg-studio-surface p-2 flex items-center justify-between gap-2">
+                            <div>
+                              <span className="font-mono text-white mr-2">SC {sc.scene_number} ({sc.duration_sec}s)</span>
+                              <span className="text-slate-300">{sc.narration_segment}</span>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded font-mono text-[10px] ${
+                                sc.visual_source_tier === "degraded_fallback_card"
+                                  ? "bg-amber-500/20 text-amber-300"
+                                  : "bg-emerald-500/20 text-emerald-300"
+                              }`}
+                            >
+                              {sc.visual_source_tier || sc.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {evidenceTab === "approvals" && (
+                    <div className="space-y-1.5">
+                      {(detail.approvals || []).length === 0 ? (
+                        <p className="text-slate-500">No owner approval events recorded yet.</p>
+                      ) : (
+                        (detail.approvals || []).map((ap: any) => (
+                          <div key={ap.id} className="rounded border border-studio-border bg-studio-surface p-2 flex items-center justify-between">
+                            <div>
+                              <span className="font-mono uppercase text-sky-300 mr-2">{ap.stage}</span>
+                              <span className="text-white font-medium">{ap.decision}</span>
+                              {ap.notes && <span className="text-slate-400 ml-2">— {ap.notes}</span>}
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-500">
+                              {new Date(ap.created_at).toLocaleString()}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -503,6 +747,41 @@ export default function ReviewQueuePage() {
               />
 
               <div className="flex flex-wrap gap-3">
+                {prod.state === "AWAITING_OWNER_ACTION" && (
+                  <>
+                    {detail.storyboard ? (
+                      <button
+                        onClick={handleApproveStoryboardFromQueue}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Approve Storyboard & Generate Media
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleOverrideEditorialFromQueue}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-medium text-white"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Override Editorial Hold & Write Script
+                      </button>
+                    )}
+                    <Link
+                      href={`/studio/${prod.id}`}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-studio-border bg-studio-elevated text-xs text-sky-300"
+                    >
+                      Open in Production Studio
+                    </Link>
+                    <button
+                      onClick={handleCancelFromQueue}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600/80 hover:bg-red-500 text-xs font-medium text-white"
+                    >
+                      <XCircle className="h-4 w-4" />
+                      Cancel Production
+                    </button>
+                  </>
+                )}
+
                 {prod.state === "AWAITING_PRODUCTION_APPROVAL" && (
                   <>
                     <button

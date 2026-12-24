@@ -78,3 +78,15 @@ export function AuthorizedImage({
   }
   return <img alt={alt} className={className} src={src} />;
 }
+
+export function AuthorizedAudio({ assetId, className }: { assetId: string; className?: string }) {
+  const src = useAuthorizedBlobUrl(assetId);
+  if (!src) {
+    return (
+      <div className={`${className || ""} flex items-center text-xs text-slate-500 py-1`}>
+        Loading audio...
+      </div>
+    );
+  }
+  return <audio controls className={className || "w-full h-9"} src={src} />;
+}

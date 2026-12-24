@@ -16,6 +16,7 @@ from app.db.models import (
     ApprovalEvent,
     AssetRights,
     AuditLog,
+    ContentIdea,
     FactualClaim,
     MediaAsset,
     Production,
@@ -24,9 +25,11 @@ from app.db.models import (
     ResearchSource,
     ScriptVersion,
     Storyboard,
+    YouTubeUpload,
 )
 from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
+from app.workers.audio_worker import AudioWorker
 from app.workers.caption_worker import CaptionWorker, parse_captions_to_segments
 
 router = APIRouter(prefix="/productions", tags=["productions"])
@@ -80,7 +83,10 @@ class MetadataPatchRequest(BaseModel):
 
 class ScenePatchRequest(BaseModel):
     generation_prompt: str | None = None
+    visual_description: str | None = None
     visual_type: str | None = None
+    camera_direction: str | None = None
+    transition: str | None = None
     duration_sec: float | None = Field(default=None, gt=1.0, le=30.0)
     on_screen_text: str | None = None
 
@@ -91,6 +97,41 @@ class CaptionUpdateRequest(BaseModel):
 
 class ThumbnailSelectRequest(BaseModel):
     thumbnail_asset_id: UUID
+
+
+class EditorialReviseRequest(BaseModel):
+    editorial_angle: str | None = Field(default=None, max_length=1000)
+    working_topic: str | None = Field(default=None, max_length=500)
+    rerun_research: bool = False
+    use_mock: bool = False
+
+
+class EditorialOverrideRequest(BaseModel):
+    notes: str = Field(default="", max_length=2000)
+    use_mock: bool = False
+
+
+class CancelProductionRequest(BaseModel):
+    reason: str = Field(default="Cancelled by owner", max_length=1000)
+
+
+class MusicSelectRequest(BaseModel):
+    music_asset_id: UUID | None = None
+
+
+def classify_visual_source_tier(asset: MediaAsset | None, rights: AssetRights | None = None) -> str:
+    """Explicitly distinguish AI visuals, stock footage/photos, and degraded FFmpeg fallback cards."""
+    if asset is None:
+        return "missing"
+    if asset.provider == "ffmpeg_editorial":
+        return "degraded_fallback_card"
+    if asset.asset_type == "stock_video":
+        return "stock_video"
+    if (rights is not None and rights.source_type == "ai_generated") or (
+        asset.provider in {"google_veo", "google_omni", "google_gemini"}
+    ):
+        return "ai_generated"
+    return "stock_photo"
 
 
 @router.get("", response_model=list[ProductionOut])
@@ -183,9 +224,115 @@ def get_production_detail(
             .order_by(ApprovalEvent.created_at.desc())
         )
     )
+    uploads = list(
+        db.scalars(
+            select(YouTubeUpload)
+            .where(YouTubeUpload.production_id == prod.id)
+            .order_by(YouTubeUpload.created_at.desc())
+        )
+    )
+    asset_map = {a.id: a for a in assets}
+    narration_asset = next(
+        (a for a in sorted(assets, key=lambda x: x.created_at, reverse=True) if a.asset_type == "narration_audio"),
+        None,
+    )
+    mixed_audio_asset = next(
+        (a for a in sorted(assets, key=lambda x: x.created_at, reverse=True) if a.asset_type == "mixed_audio"),
+        None,
+    )
+    music_asset = asset_map.get(prod.music_asset_id) if prod.music_asset_id else None
+    final_video_asset = asset_map.get(prod.final_video_asset_id) if prod.final_video_asset_id else None
+
+    tier_counts = {
+        "ai_generated": 0,
+        "stock_video": 0,
+        "stock_photo": 0,
+        "degraded_fallback_card": 0,
+        "missing": 0,
+    }
+    scene_payloads: list[dict[str, Any]] = []
+    latest_input_change: datetime | None = None
+    for sc in scenes:
+        sc_asset = asset_map.get(sc.selected_asset_id) if sc.selected_asset_id else None
+        sc_rights = rights_map.get(sc_asset.rights_id) if sc_asset else None
+        tier = classify_visual_source_tier(sc_asset, sc_rights)
+        tier_counts[tier] += 1
+        if sc_asset and (latest_input_change is None or sc_asset.created_at > latest_input_change):
+            latest_input_change = sc_asset.created_at
+        scene_payloads.append(
+            {
+                "id": str(sc.id),
+                "scene_number": sc.scene_number,
+                "duration_sec": float(sc.duration_sec),
+                "narrative_purpose": sc.narrative_purpose,
+                "visual_description": sc.visual_description,
+                "generation_prompt": sc.generation_prompt,
+                "camera_direction": sc.camera_direction,
+                "lighting": sc.lighting,
+                "aspect_ratio": sc.aspect_ratio,
+                "narration_segment": sc.narration_segment,
+                "on_screen_text": sc.on_screen_text,
+                "transition": sc.transition,
+                "visual_type": sc.visual_type,
+                "status": sc.status,
+                "regen_count": sc.regen_count,
+                "selected_asset_id": str(sc.selected_asset_id) if sc.selected_asset_id else None,
+                "visual_source_tier": tier,
+                "asset_type": sc_asset.asset_type if sc_asset else None,
+                "asset_provider": sc_asset.provider if sc_asset else None,
+                "asset_model": sc_asset.model if sc_asset else None,
+                "asset_mime_type": sc_asset.mime_type if sc_asset else None,
+                "last_error": sc.last_error,
+            }
+        )
+
+    captions_asset = asset_map.get(prod.captions_asset_id) if prod.captions_asset_id else None
+    if captions_asset and (latest_input_change is None or captions_asset.created_at > latest_input_change):
+        latest_input_change = captions_asset.created_at
+    render_is_stale = bool(
+        final_video_asset is not None
+        and latest_input_change is not None
+        and latest_input_change > final_video_asset.created_at
+    )
+    total_scenes = len(scenes)
+    fallback_ratio = round(tier_counts["degraded_fallback_card"] / total_scenes, 3) if total_scenes else 0.0
 
     return {
         "production": ProductionOut.model_validate(prod),
+        "media_summary": {
+            "total_scenes": total_scenes,
+            "counts": tier_counts,
+            "fallback_ratio": fallback_ratio,
+            "narration_asset_id": str(narration_asset.id) if narration_asset else None,
+            "mixed_audio_asset_id": str(mixed_audio_asset.id) if mixed_audio_asset else None,
+            "music_asset_id": str(music_asset.id) if music_asset else None,
+            "music_track": (
+                {
+                    "id": str(music_asset.id),
+                    "provider": music_asset.provider,
+                    "model": music_asset.model,
+                    "duration_sec": float(music_asset.duration_sec) if music_asset.duration_sec else None,
+                    "license_name": rights_map[music_asset.rights_id].license_name if music_asset.rights_id in rights_map else None,
+                    "licensor_name": rights_map[music_asset.rights_id].licensor_name if music_asset.rights_id in rights_map else None,
+                }
+                if music_asset
+                else None
+            ),
+            "render_is_stale": render_is_stale,
+        },
+        "youtube_uploads": [
+            {
+                "id": str(u.id),
+                "youtube_video_id": u.youtube_video_id,
+                "privacy_status": u.privacy_status,
+                "processing_status": u.processing_status,
+                "youtube_url": u.youtube_url or (f"https://youtube.com/shorts/{u.youtube_video_id}" if u.youtube_video_id else None),
+                "studio_url": f"https://studio.youtube.com/video/{u.youtube_video_id}/edit" if u.youtube_video_id else None,
+                "scheduled_publish_at": u.scheduled_publish_at.isoformat() if u.scheduled_publish_at else None,
+                "published_at": u.published_at.isoformat() if u.published_at else None,
+            }
+            for u in uploads
+        ],
         "sources": [
             {
                 "id": str(s.id),
@@ -234,28 +381,7 @@ def get_production_detail(
                 "creative_treatment": storyboard.creative_treatment,
                 "pacing_notes": storyboard.pacing_notes,
                 "owner_approved": storyboard.owner_approved,
-                "scenes": [
-                    {
-                        "id": str(sc.id),
-                        "scene_number": sc.scene_number,
-                        "duration_sec": float(sc.duration_sec),
-                        "narrative_purpose": sc.narrative_purpose,
-                        "visual_description": sc.visual_description,
-                        "generation_prompt": sc.generation_prompt,
-                        "camera_direction": sc.camera_direction,
-                        "lighting": sc.lighting,
-                        "aspect_ratio": sc.aspect_ratio,
-                        "narration_segment": sc.narration_segment,
-                        "on_screen_text": sc.on_screen_text,
-                        "transition": sc.transition,
-                        "visual_type": sc.visual_type,
-                        "status": sc.status,
-                        "regen_count": sc.regen_count,
-                        "selected_asset_id": str(sc.selected_asset_id) if sc.selected_asset_id else None,
-                        "last_error": sc.last_error,
-                    }
-                    for sc in scenes
-                ],
+                "scenes": scene_payloads,
             }
             if storyboard
             else None
@@ -542,3 +668,151 @@ def retry_production(
         payload={"use_mock": use_mock},
     )
     return {"status": "queued", "job_id": str(job.id), "state": prod.state}
+
+
+@router.post("/{production_id}/revise-editorial")
+def revise_editorial_hold(
+    production_id: UUID,
+    payload: EditorialReviseRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Update topic/editorial angle on an editorial hold (or failed run) and re-enqueue evaluation."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    if payload.working_topic and payload.working_topic.strip():
+        prod.working_topic = payload.working_topic.strip()
+    if payload.editorial_angle is not None and prod.idea_id:
+        idea = db.get(ContentIdea, prod.idea_id)
+        if idea is not None:
+            idea.editorial_angle = payload.editorial_angle.strip()
+
+    target = ProductionState.RESEARCHING if payload.rerun_research else ProductionState.EDITORIAL_EVALUATION
+    validate_transition(prod.state, target)
+    prod.previous_state = prod.state
+    prod.state = target.value
+    prod.paused_reason = None
+    prod.last_error = None
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="editorial_hold_revised",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"target_state": target.value, "rerun_research": payload.rerun_research},
+        )
+    )
+    db.commit()
+
+    job = PostgresJobQueue(db).enqueue(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        job_type="run_pipeline",
+        payload={"use_mock": payload.use_mock},
+    )
+    return {"status": "queued", "job_id": str(job.id), "state": prod.state}
+
+
+@router.post("/{production_id}/override-editorial")
+def override_editorial_hold(
+    production_id: UUID,
+    payload: EditorialOverrideRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow owner to explicitly override a <80 originality hold and proceed to script development."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    if prod.state != ProductionState.AWAITING_OWNER_ACTION.value:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Production must be in AWAITING_OWNER_ACTION to override editorial hold (currently {prod.state}).",
+        )
+    validate_transition(prod.state, ProductionState.SCRIPT_DEVELOPMENT)
+    prod.previous_state = prod.state
+    prod.state = ProductionState.SCRIPT_DEVELOPMENT.value
+    prod.paused_reason = None
+    prod.last_error = None
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="editorial_hold_overridden",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={
+                "originality_score": float(prod.originality_score) if prod.originality_score is not None else None,
+                "notes": payload.notes,
+            },
+        )
+    )
+    db.commit()
+
+    job = PostgresJobQueue(db).enqueue(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        job_type="run_pipeline",
+        payload={"use_mock": payload.use_mock, "revision_notes": payload.notes.strip()},
+    )
+    return {"status": "queued", "job_id": str(job.id), "state": prod.state}
+
+
+@router.post("/{production_id}/cancel")
+def cancel_production(
+    production_id: UUID,
+    payload: CancelProductionRequest | None = None,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Cancel an active or held production cleanly."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    validate_transition(prod.state, ProductionState.CANCELLED)
+    prod.previous_state = prod.state
+    prod.state = ProductionState.CANCELLED.value
+    prod.paused_reason = (payload.reason if payload else "Cancelled by owner").strip()
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="production_cancelled",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"reason": prod.paused_reason},
+        )
+    )
+    db.commit()
+    return {"status": "cancelled", "state": prod.state}
+
+
+@router.patch("/{production_id}/music", response_model=ProductionOut)
+def select_production_music(
+    production_id: UUID,
+    payload: MusicSelectRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> ProductionOut:
+    """Link or clear a rights-verified background music track for this production."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    if payload.music_asset_id is None:
+        prod.music_asset_id = None
+    else:
+        asset, rights = AudioWorker(db).validate_music_rights(payload.music_asset_id)
+        if asset.owner_user_id != owner.user_id:
+            raise HTTPException(status_code=404, detail="Music track not found.")
+        prod.music_asset_id = asset.id
+        if rights.attribution_required and rights.attribution_text:
+            desc = prod.proposed_youtube_description or ""
+            if rights.attribution_text not in desc:
+                prod.proposed_youtube_description = f"{desc.rstrip()}\n\nMusic: {rights.attribution_text}".strip()
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="music_track_selected",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"music_asset_id": str(payload.music_asset_id) if payload.music_asset_id else None},
+        )
+    )
+    db.commit()
+    db.refresh(prod)
+    return ProductionOut.model_validate(prod)

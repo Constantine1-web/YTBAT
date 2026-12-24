@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db.models import (
     AgentRun,
+    ApprovalEvent,
     AssetRights,
     FactualClaim,
     MediaAsset,
@@ -151,6 +153,43 @@ class QualityAssuranceWorker:
             if not captions_ok:
                 warnings.append("Synchronized captions asset is missing.")
 
+            # Visual source transparency audit (AI vs stock vs degraded FFmpeg editorial cards)
+            asset_by_id = {a.id: a for a in assets}
+            visual_breakdown = {
+                "ai_generated": 0,
+                "stock_video": 0,
+                "stock_photo": 0,
+                "degraded_fallback_card": 0,
+                "missing": 0,
+            }
+            for sc in scenes:
+                sc_asset = asset_by_id.get(sc.selected_asset_id) if sc.selected_asset_id else None
+                if sc_asset is None:
+                    visual_breakdown["missing"] += 1
+                    continue
+                sc_rights = self.db.get(AssetRights, sc_asset.rights_id)
+                if sc_asset.provider == "ffmpeg_editorial":
+                    visual_breakdown["degraded_fallback_card"] += 1
+                elif sc_asset.asset_type == "stock_video":
+                    visual_breakdown["stock_video"] += 1
+                elif (sc_rights and sc_rights.source_type == "ai_generated") or (
+                    sc_asset.provider in {"google_veo", "google_omni", "google_gemini"}
+                ):
+                    visual_breakdown["ai_generated"] += 1
+                else:
+                    visual_breakdown["stock_photo"] += 1
+
+            fallback_count = visual_breakdown["degraded_fallback_card"]
+            fallback_ratio = round(fallback_count / len(scenes), 3) if scenes else 0.0
+            if fallback_count > 0:
+                pct = int(round(fallback_ratio * 100))
+                warnings.append(
+                    f"Degraded fallback visuals: {fallback_count}/{len(scenes)} scenes ({pct}%) used static FFmpeg "
+                    f"editorial cards instead of stock or AI visuals. Inspect and replace in Production Studio before uploading."
+                )
+            if production.music_asset_id is None:
+                warnings.append("No licensed background music track was mixed into this production (narration-only audio).")
+
             technical_checks = {
                 "dimensions_1080x1920": dims_ok,
                 "duration_valid": duration_ok,
@@ -159,12 +198,22 @@ class QualityAssuranceWorker:
                 "captions_present": captions_ok,
                 "unexpected_black_frames": black_frames,
                 "severe_audio_clipping": audio_clipping,
+                "visual_breakdown": visual_breakdown,
+                "fallback_ratio": fallback_ratio,
             }
 
-            # 2. Editorial checks
+            # 2. Editorial checks (real URL integrity + claim-to-source verification)
             has_sources = len(sources) > 0
             verified_claims = [c for c in claims if c.verification_status == "verified"]
             has_script = script is not None and len(script.full_narration.strip()) > 0
+            invalid_urls: list[str] = []
+            for src in sources:
+                parsed_url = urlparse((src.url or "").strip())
+                if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not (src.title or "").strip():
+                    invalid_urls.append(src.url or "(empty)")
+            fabricated_detected = len(invalid_urls) > 0
+            if fabricated_detected:
+                issues.append(f"Invalid or malformed research source URLs detected: {invalid_urls}")
             if not has_sources:
                 issues.append("No research sources recorded for production.")
             if not verified_claims:
@@ -176,7 +225,8 @@ class QualityAssuranceWorker:
                 "sources_recorded": len(sources),
                 "verified_claims": len(verified_claims),
                 "script_present": has_script,
-                "fabricated_sources_detected": False,
+                "fabricated_sources_detected": fabricated_detected,
+                "invalid_source_urls": invalid_urls,
             }
 
             # 3. Originality checks
@@ -193,13 +243,14 @@ class QualityAssuranceWorker:
 
             # 4. Compliance & Rights checks
             unlicensed = []
-            has_ai_media = False
+            has_ai_visuals = visual_breakdown["ai_generated"] > 0
+            has_ai_voice = False
             for a in assets:
                 rights = self.db.get(AssetRights, a.rights_id)
                 if rights is None or not rights.commercial_use_allowed:
                     unlicensed.append(str(a.id))
-                if rights and rights.source_type == "ai_generated" and a.asset_type in {"scene_video", "scene_image"}:
-                    has_ai_media = True
+                if rights and rights.source_type == "ai_generated" and a.asset_type == "narration_audio":
+                    has_ai_voice = True
 
             if unlicensed:
                 issues.append(f"Assets missing commercial-use rights: {unlicensed}")
@@ -213,10 +264,18 @@ class QualityAssuranceWorker:
                 else:
                     warnings.append(flag["message"])
 
+            stage_one_approval = self.db.scalar(
+                select(ApprovalEvent.id).where(
+                    ApprovalEvent.production_id == production.id,
+                    ApprovalEvent.stage == "production",
+                )
+            )
             compliance_checks = {
                 "all_asset_rights_verified": len(unlicensed) == 0,
                 "synthetic_media_flag": production.contains_synthetic_media,
-                "made_for_kids_reviewed": True,
+                "has_ai_visuals": has_ai_visuals,
+                "has_ai_voice": has_ai_voice,
+                "made_for_kids_reviewed": stage_one_approval is not None,
                 "sponsorship_disclosure": production.sponsorship_disclosure,
                 "policy_risk": policy_risk,
             }
@@ -230,7 +289,7 @@ class QualityAssuranceWorker:
                 editorial_checks=editorial_checks,
                 originality_checks=originality_checks,
                 compliance_checks=compliance_checks,
-                synthetic_media_recommended=has_ai_media or production.contains_synthetic_media,
+                synthetic_media_recommended=has_ai_visuals or has_ai_voice,
                 issues=issues,
                 warnings=warnings,
             )

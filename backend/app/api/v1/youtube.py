@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.db.models import OAuthCredential, YouTubeUpload
 from app.db.session import get_db
+from app.queue.postgres_queue import PostgresJobQueue
 from app.youtube.client import YouTubeService
 from app.youtube.oauth import YouTubeOAuthManager
 
@@ -118,12 +119,23 @@ def upload_production_privately(
 ) -> dict:
     service = YouTubeService(db, use_mock=use_mock)
     upload_rec = service.upload_private(production_id, owner.user_id)
+    poll_job_id: str | None = None
+    if upload_rec.processing_status != "succeeded":
+        poll_job = PostgresJobQueue(db).enqueue(
+            owner_user_id=owner.user_id,
+            production_id=production_id,
+            job_type="poll_youtube_processing",
+            payload={"use_mock": use_mock},
+        )
+        poll_job_id = str(poll_job.id)
     return {
         "upload_id": str(upload_rec.id),
         "youtube_video_id": upload_rec.youtube_video_id,
         "privacy_status": upload_rec.privacy_status,
         "processing_status": upload_rec.processing_status,
         "youtube_url": upload_rec.youtube_url,
+        "studio_url": f"https://studio.youtube.com/video/{upload_rec.youtube_video_id}/edit" if upload_rec.youtube_video_id else None,
+        "poll_job_id": poll_job_id,
     }
 
 

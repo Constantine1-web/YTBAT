@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.core.state_machine import ProductionState, validate_transition
-from app.db.models import ApprovalEvent, AuditLog, Production
+from app.db.models import ApprovalEvent, AuditLog, Production, Storyboard
 from app.db.session import get_db
+from app.queue.postgres_queue import PostgresJobQueue
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
@@ -29,6 +30,7 @@ class StageOneDecisionRequest(BaseModel):
     contains_synthetic_media: bool | None = None
     made_for_kids: bool | None = None
     sponsorship_disclosure: bool | None = None
+    use_mock: bool = False
 
 
 class StageTwoDecisionRequest(BaseModel):
@@ -57,13 +59,22 @@ def get_review_queue(
             .order_by(Production.updated_at.desc())
         )
     )
+    prod_ids = [p.id for p in items]
+    sb_prod_ids = (
+        set(db.scalars(select(Storyboard.production_id).where(Storyboard.production_id.in_(prod_ids))))
+        if prod_ids
+        else set()
+    )
     return [
         {
             "id": str(p.id),
             "title": p.title,
             "working_topic": p.working_topic,
             "state": p.state,
+            "paused_reason": p.paused_reason,
+            "has_storyboard": p.id in sb_prod_ids,
             "originality_score": float(p.originality_score) if p.originality_score is not None else None,
+            "editorial_verdict": p.editorial_verdict,
             "estimated_cost_usd": float(p.estimated_cost_usd),
             "contains_synthetic_media": p.contains_synthetic_media,
             "final_video_asset_id": str(p.final_video_asset_id) if p.final_video_asset_id else None,
@@ -137,7 +148,26 @@ def submit_stage_one_review(
         )
     )
     db.commit()
-    return {"approval_id": str(approval.id), "state": prod.state}
+
+    enqueued_job_id: str | None = None
+    if payload.decision == "revision_requested":
+        job_type = (
+            "rebuild_edit"
+            if target in {ProductionState.AUDIO_PRODUCTION, ProductionState.VIDEO_EDITING}
+            else "run_pipeline"
+        )
+        job = PostgresJobQueue(db).enqueue(
+            owner_user_id=owner.user_id,
+            production_id=prod.id,
+            job_type=job_type,
+            payload={
+                "use_mock": payload.use_mock,
+                "revision_notes": payload.notes.strip(),
+            },
+        )
+        enqueued_job_id = str(job.id)
+
+    return {"approval_id": str(approval.id), "state": prod.state, "job_id": enqueued_job_id}
 
 
 @router.post("/{production_id}/stage-two")
