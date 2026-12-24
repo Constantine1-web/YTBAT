@@ -8,6 +8,10 @@
 
 body {
   background-color: #090b10;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(239, 68, 68, 0.08), transparent),
+    radial-gradient(ellipse 60% 45% at 100% 0%, rgba(56, 189, 248, 0.06), transparent);
+  background-attachment: fixed;
   color: #f1f5f9;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }

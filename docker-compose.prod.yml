@@ -1,0 +1,111 @@
+# Single-VPS Production Deployment Stack for YouTube Automation Studio
+# Designed for a modest 4GB+ RAM Linux VPS (e.g. Oracle Cloud Always Free ARM or ~$5-7/mo Hetzner/Ubuntu)
+# using your existing Supabase PostgreSQL database + local persistent Docker volumes + automatic HTTPS via Caddy.
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml up -d --build
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: ytbat-caddy
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      STUDIO_DOMAIN: ${STUDIO_DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+      - frontend
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ytbat-backend
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DEV_AUTH_BYPASS: "false"
+      LOCAL_MEDIA_DIRECTORY: /app/storage/media
+      HF_HOME: /app/whisper_cache
+    expose:
+      - "8000"
+    volumes:
+      - ytbat_media:/app/storage
+      - ytbat_whisper_cache:/app/whisper_cache
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ytbat-worker
+    command: ["python", "-m", "app.queue.runner"]
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DEV_AUTH_BYPASS: "false"
+      LOCAL_MEDIA_DIRECTORY: /app/storage/media
+      HF_HOME: /app/whisper_cache
+    volumes:
+      - ytbat_media:/app/storage
+      - ytbat_whisper_cache:/app/whisper_cache
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Same-origin through Caddy reverse proxy (https://studio.yourdomain.com)
+        NEXT_PUBLIC_API_URL: ${APP_BASE_URL}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+    container_name: ytbat-frontend
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${APP_BASE_URL}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+    expose:
+      - "3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  ytbat_media:
+  ytbat_whisper_cache:
+  caddy_data:
+  caddy_config:

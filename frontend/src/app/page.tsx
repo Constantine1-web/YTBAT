@@ -56,14 +56,23 @@ export default function OverviewPage() {
           </p>
         </div>
 
-        {!channel && (
+        <div className="flex flex-wrap items-center gap-2.5">
           <Link
-            href="/onboarding"
-            className="px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-sm font-medium text-white"
+            href="/planner"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-semibold text-white shadow-lg shadow-red-500/20 transition-colors"
           >
-            Configure Channel Onboarding
+            <Sparkles className="h-3.5 w-3.5" />
+            New Short Production
           </Link>
-        )}
+          {!channel && (
+            <Link
+              href="/onboarding"
+              className="px-4 py-2 rounded-lg border border-studio-border bg-studio-elevated hover:border-slate-500 text-xs font-medium text-white"
+            >
+              Configure Channel Onboarding
+            </Link>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -76,14 +85,17 @@ export default function OverviewPage() {
       )}
 
       {/* KPI Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
-            <div key={kpi.label} className="rounded-xl border border-studio-border bg-studio-surface p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>{kpi.label}</span>
-                <Icon className={`h-4 w-4 ${kpi.tone}`} />
+            <div
+              key={kpi.label}
+              className="rounded-xl border border-studio-border bg-studio-surface/90 hover:border-slate-600/80 transition-colors p-4 space-y-2 shadow-sm shadow-black/20"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                <span className="truncate">{kpi.label}</span>
+                <Icon className={`h-4 w-4 shrink-0 ${kpi.tone}`} />
               </div>
               <div className="text-2xl font-semibold font-mono text-white">{kpi.value}</div>
             </div>

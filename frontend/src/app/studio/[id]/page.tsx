@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -8,14 +8,19 @@ import {
   CheckCircle2,
   Clapperboard,
   Eye,
+  FileEdit,
   FileText,
   Film,
   Layers,
   Music2,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Terminal,
   Volume2,
@@ -23,6 +28,15 @@ import {
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
+import { TimelineWaveform } from "@/components/studio/TimelineWaveform";
+
+function formatTimecode(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const frames = Math.floor((safe - Math.floor(safe)) * 30);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frames).padStart(2, "0")}`;
+}
 
 const ACTIVE_PIPELINE_STATES = new Set([
   "IDEA_CREATED",
@@ -77,10 +91,24 @@ export default function ProductionDetailPage() {
   const params = useParams<{ id: string }>();
   const [detail, setDetail] = useState<Record<string, any> | null>(null);
   const [musicLibrary, setMusicLibrary] = useState<Array<Record<string, any>>>([]);
-  const [leftTab, setLeftTab] = useState<"scenes" | "audio" | "evidence" | "logs">("scenes");
+  const [leftTab, setLeftTab] = useState<"scenes" | "script" | "audio" | "evidence" | "logs">("scenes");
   const [monitorMode, setMonitorMode] = useState<"scene" | "final">("scene");
   const [showSafeZone, setShowSafeZone] = useState(true);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+
+  // Synced NLE monitor + timeline playhead state
+  const monitorVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playheadSec, setPlayheadSec] = useState(0);
+  const [mediaDurationSec, setMediaDurationSec] = useState(0);
+
+  // Inline script editor state
+  const [scriptHook, setScriptHook] = useState("");
+  const [scriptContext, setScriptContext] = useState("");
+  const [scriptDevelopment, setScriptDevelopment] = useState("");
+  const [scriptFacts, setScriptFacts] = useState("");
+  const [scriptConclusion, setScriptConclusion] = useState("");
+  const [loadedScriptId, setLoadedScriptId] = useState<string | null>(null);
 
   // Scene editor form state
   const [editPrompt, setEditPrompt] = useState("");
@@ -144,6 +172,100 @@ export default function ProductionDetailPage() {
     setEditVisualType(selectedScene.visual_type || "ai_image");
     setEditDuration(String(selectedScene.duration_sec ?? 5.0));
   }, [selectedScene?.id]);
+
+  // Populate inline Script Editor whenever active ScriptVersion changes
+  const activeScriptForSync = detail?.scripts?.[0];
+  useEffect(() => {
+    if (!activeScriptForSync || activeScriptForSync.id === loadedScriptId) return;
+    setScriptHook(activeScriptForSync.hook || "");
+    setScriptContext(activeScriptForSync.context || "");
+    setScriptDevelopment(activeScriptForSync.development || "");
+    setScriptFacts(activeScriptForSync.supporting_facts || "");
+    setScriptConclusion(activeScriptForSync.conclusion || "");
+    setLoadedScriptId(activeScriptForSync.id);
+  }, [activeScriptForSync?.id, loadedScriptId]);
+
+  // Compute cumulative scene time offsets for timeline scrubbing & playhead sync
+  const sceneOffsets = useMemo(() => {
+    let cursor = 0;
+    return scenes.map((sc) => {
+      const dur = Number(sc.duration_sec || 5);
+      const start = cursor;
+      cursor += dur;
+      return { id: sc.id as string, start, end: cursor, duration: dur };
+    });
+  }, [scenes]);
+
+  const plannedTotalSec = sceneOffsets[sceneOffsets.length - 1]?.end || 1;
+  const effectiveDurationSec =
+    monitorMode === "final" && mediaDurationSec > 0
+      ? mediaDurationSec
+      : Number(detail?.production?.actual_duration_sec || plannedTotalSec) || 1;
+
+  const seekTimeline = useCallback(
+    (targetSec: number) => {
+      const clamped = Math.max(0, Math.min(targetSec, effectiveDurationSec));
+      setPlayheadSec(clamped);
+      if (monitorVideoRef.current && Number.isFinite(monitorVideoRef.current.duration)) {
+        monitorVideoRef.current.currentTime = Math.min(clamped, monitorVideoRef.current.duration);
+      }
+      const scale = plannedTotalSec / effectiveDurationSec;
+      const mappedSec = clamped * scale;
+      const hit = sceneOffsets.find((o) => mappedSec >= o.start && mappedSec < o.end) || sceneOffsets[sceneOffsets.length - 1];
+      if (hit) setSelectedSceneId(hit.id);
+    },
+    [effectiveDurationSec, plannedTotalSec, sceneOffsets]
+  );
+
+  const togglePlayPause = useCallback(() => {
+    const vid = monitorVideoRef.current;
+    if (!vid) {
+      if (detail?.production?.final_video_asset_id && monitorMode !== "final") {
+        setMonitorMode("final");
+      }
+      return;
+    }
+    if (vid.paused) {
+      vid.play().catch(() => null);
+    } else {
+      vid.pause();
+    }
+  }, [detail?.production?.final_video_asset_id, monitorMode]);
+
+  const stepScene = useCallback(
+    (delta: -1 | 1) => {
+      if (scenes.length === 0) return;
+      const idx = Math.max(0, scenes.findIndex((s) => s.id === selectedScene?.id));
+      const nextIdx = Math.max(0, Math.min(scenes.length - 1, idx + delta));
+      const target = scenes[nextIdx];
+      if (!target) return;
+      setSelectedSceneId(target.id);
+      const offset = sceneOffsets[nextIdx];
+      if (offset) {
+        const mapped = (offset.start / plannedTotalSec) * effectiveDurationSec;
+        setPlayheadSec(mapped);
+        if (monitorMode === "final" && monitorVideoRef.current) {
+          monitorVideoRef.current.currentTime = mapped;
+        }
+      }
+    },
+    [effectiveDurationSec, monitorMode, plannedTotalSec, sceneOffsets, scenes, selectedScene?.id]
+  );
+
+  // Space bar play/pause shortcut (ignored inside inputs/textareas)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      togglePlayPause();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [togglePlayPause]);
 
   const runAction = async (fn: () => Promise<void>, successText: string) => {
     setBusy(true);
@@ -493,10 +615,11 @@ export default function ProductionDetailPage() {
         {/* LEFT BIN (7 cols) */}
         <div className="xl:col-span-7 rounded-xl border border-studio-border bg-studio-surface flex flex-col overflow-hidden">
           <div className="border-b border-studio-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-studio-bg/50">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   { id: "scenes", label: `Scenes (${scenes.length})`, icon: Film },
+                  { id: "script", label: `Script${activeScript ? ` v${activeScript.version_number}` : ""}`, icon: FileEdit },
                   { id: "audio", label: "Audio & Music", icon: Volume2 },
                   { id: "evidence", label: `Evidence (${detail.sources?.length || 0})`, icon: FileText },
                   { id: "logs", label: `Logs (${detail.agent_runs?.length || 0})`, icon: Terminal },
@@ -587,6 +710,85 @@ export default function ProductionDetailPage() {
                   </div>
                 )}
               </>
+            )}
+
+            {leftTab === "script" && (
+              <div className="space-y-3 text-xs">
+                {(() => {
+                  const combined = [scriptHook, scriptContext, scriptDevelopment, scriptFacts, scriptConclusion]
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .join(" ");
+                  const words = combined ? combined.split(/\s+/).length : 0;
+                  const estSec = Math.round(Math.max(10, words / 2.4));
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-border bg-studio-bg px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-white">
+                          {activeScript ? `Active Script v${activeScript.version_number}` : "New Manual Script"}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-studio-elevated font-mono text-[10px] text-slate-300">
+                          {words} words • ~{estSec}s spoken
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        Saving creates v{(activeScript?.version_number || 0) + 1} (history preserved)
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {(
+                  [
+                    { label: "1. Opening Hook (0–3s)", value: scriptHook, setter: setScriptHook, rows: 2 },
+                    { label: "2. Context", value: scriptContext, setter: setScriptContext, rows: 2 },
+                    { label: "3. Core Development", value: scriptDevelopment, setter: setScriptDevelopment, rows: 3 },
+                    { label: "4. Supporting Facts & Evidence", value: scriptFacts, setter: setScriptFacts, rows: 3 },
+                    { label: "5. Memorable Conclusion", value: scriptConclusion, setter: setScriptConclusion, rows: 2 },
+                  ] as const
+                ).map((field) => (
+                  <div key={field.label}>
+                    <label className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block mb-1">
+                      {field.label}
+                    </label>
+                    <textarea
+                      rows={field.rows}
+                      value={field.value}
+                      onChange={(e) => field.setter(e.target.value)}
+                      placeholder={`Write ${field.label.toLowerCase()}...`}
+                      className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-xs text-white focus:border-sky-500/60 focus:outline-none"
+                    />
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    disabled={busy || !scriptHook.trim()}
+                    onClick={() =>
+                      runAction(async () => {
+                        await apiRequest(`/api/v1/productions/${params.id}/script`, {
+                          method: "PATCH",
+                          body: JSON.stringify({
+                            hook: scriptHook,
+                            context: scriptContext,
+                            development: scriptDevelopment,
+                            supporting_facts: scriptFacts,
+                            conclusion: scriptConclusion,
+                          }),
+                        });
+                        setLoadedScriptId(null);
+                      }, "Saved new active ScriptVersion. Click Rebuild Final Cut to re-synthesize narration & captions with the updated script.")
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-studio-accent hover:bg-red-500 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save New Script Version
+                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    {detail.scripts?.length || 0} saved version{(detail.scripts?.length || 0) === 1 ? "" : "s"}
+                  </span>
+                </div>
+              </div>
             )}
 
             {leftTab === "audio" && (
@@ -811,13 +1013,31 @@ export default function ProductionDetailPage() {
             </button>
           </div>
 
-          <div className="p-4 space-y-4">
+          <div className="p-4 space-y-3.5">
             {/* 9:16 Vertical Monitor */}
-            <div className="flex justify-center">
-              <div className="relative w-56 aspect-[9/16] rounded-xl overflow-hidden border border-studio-border bg-black">
+            <div className="flex flex-col items-center gap-2.5">
+              <div className="relative w-56 aspect-[9/16] rounded-xl overflow-hidden border border-studio-border bg-black shadow-2xl shadow-black/60">
                 {monitorMode === "final" ? (
                   prod.final_video_asset_id ? (
-                    <AuthorizedVideo assetId={prod.final_video_asset_id} className="w-full h-full object-contain bg-black" />
+                    <AuthorizedVideo
+                      assetId={prod.final_video_asset_id}
+                      videoRef={monitorVideoRef}
+                      controls={false}
+                      onLoadedMetadata={(e) => setMediaDurationSec(e.currentTarget.duration || 0)}
+                      onTimeUpdate={(e) => {
+                        const t = e.currentTarget.currentTime;
+                        setPlayheadSec(t);
+                        if (e.currentTarget.duration > 0) {
+                          const mapped = (t / e.currentTarget.duration) * plannedTotalSec;
+                          const hit = sceneOffsets.find((o) => mapped >= o.start && mapped < o.end);
+                          if (hit && hit.id !== selectedSceneId) setSelectedSceneId(hit.id);
+                        }
+                      }}
+                      onPlay={() => setIsPlaying(true)}
+                      onPause={() => setIsPlaying(false)}
+                      onEnded={() => setIsPlaying(false)}
+                      className="w-full h-full object-contain bg-black cursor-pointer"
+                    />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center p-4 text-center text-xs text-slate-500">
                       Final 9:16 Short has not been rendered yet.
@@ -825,7 +1045,15 @@ export default function ProductionDetailPage() {
                   )
                 ) : selectedScene?.selected_asset_id ? (
                   selectedScene.asset_type === "scene_video" || selectedScene.asset_type === "stock_video" ? (
-                    <AuthorizedVideo assetId={selectedScene.selected_asset_id} className="w-full h-full object-cover" />
+                    <AuthorizedVideo
+                      assetId={selectedScene.selected_asset_id}
+                      videoRef={monitorVideoRef}
+                      controls={false}
+                      onPlay={() => setIsPlaying(true)}
+                      onPause={() => setIsPlaying(false)}
+                      onEnded={() => setIsPlaying(false)}
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     <AuthorizedImage
                       assetId={selectedScene.selected_asset_id}
@@ -841,6 +1069,11 @@ export default function ProductionDetailPage() {
                   </div>
                 )}
 
+                {/* Subtle Format Pill */}
+                <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-[9px] font-mono text-slate-200">
+                  9:16 • 1080×1920
+                </span>
+
                 {/* Toggleable YouTube Shorts Safe-Zone Guide */}
                 {showSafeZone && (
                   <div className="pointer-events-none absolute inset-0">
@@ -853,6 +1086,41 @@ export default function ProductionDetailPage() {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* NLE Transport Bar */}
+              <div className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono text-slate-300 tabular-nums">
+                  {formatTimecode(playheadSec)} <span className="text-slate-600">/</span>{" "}
+                  <span className="text-slate-400">{formatTimecode(effectiveDurationSec)}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => stepScene(-1)}
+                    title="Previous Scene"
+                    className="p-1.5 rounded-md border border-studio-border bg-studio-surface text-slate-300 hover:text-white"
+                  >
+                    <SkipBack className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    title="Play / Pause (Space)"
+                    className="p-1.5 rounded-md bg-studio-accent hover:bg-red-500 text-white"
+                  >
+                    {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepScene(1)}
+                    title="Next Scene"
+                    className="p-1.5 rounded-md border border-studio-border bg-studio-surface text-slate-300 hover:text-white"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <span className="text-[10px] font-mono text-slate-500 hidden sm:inline">Space: Play</span>
               </div>
             </div>
 
@@ -991,36 +1259,75 @@ export default function ProductionDetailPage() {
 
       {/* BOTTOM MULTI-TRACK INTERACTIVE TIMELINE */}
       {scenes.length > 0 && (
-        <div className="rounded-xl border border-studio-border bg-studio-surface p-4 space-y-3">
+        <div className="rounded-xl border border-studio-border bg-studio-surface p-4 space-y-3 shadow-lg shadow-black/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-white uppercase tracking-wider">
-              Multi-Track Production Timeline ({totalTimelineSec.toFixed(1)}s planned)
+            <div className="flex items-center gap-2.5">
+              <span className="text-xs font-semibold text-white uppercase tracking-wider">
+                Multi-Track Production Timeline
+              </span>
+              <span className="px-2 py-0.5 rounded bg-studio-bg border border-studio-border text-[10px] font-mono text-slate-300">
+                {effectiveDurationSec.toFixed(1)}s • {scenes.length} clips
+              </span>
             </div>
             <div className="text-[11px] font-mono text-slate-400">
-              Click any scene clip to inspect • Amber border = Fallback Card
+              Click ruler to scrub playhead • Click clip to inspect scene • Amber = Fallback Card
             </div>
           </div>
 
-          <div className="space-y-2">
+          {/* Interactive Timecode Ruler */}
+          <div className="grid grid-cols-12 items-center gap-2">
+            <div className="col-span-2 text-[10px] font-mono text-slate-500 uppercase">TIMECODE</div>
+            <div
+              role="slider"
+              aria-label="Timeline scrub bar"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(effectiveDurationSec)}
+              aria-valuenow={Math.round(playheadSec)}
+              tabIndex={0}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                seekTimeline(ratio * effectiveDurationSec);
+              }}
+              className="col-span-10 relative h-6 rounded bg-studio-bg border border-studio-border cursor-ew-resize select-none overflow-hidden"
+            >
+              <div className="absolute inset-0 flex items-center justify-between px-2 text-[9px] font-mono text-slate-500 pointer-events-none">
+                {[0, 0.25, 0.5, 0.75, 1].map((frac) => (
+                  <span key={frac}>{formatTimecode(frac * effectiveDurationSec).slice(0, 5)}</span>
+                ))}
+              </div>
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-studio-accent shadow-[0_0_8px_rgba(239,68,68,0.9)] pointer-events-none"
+                style={{ left: `${Math.min(100, (playheadSec / effectiveDurationSec) * 100)}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Multi-track lanes with synced vertical playhead overlay */}
+          <div className="relative space-y-2">
             {/* Track 1: Captions */}
             <div className="grid grid-cols-12 items-center gap-2">
-              <div className="col-span-2 text-[11px] font-mono text-slate-400">CAPTIONS (.ASS)</div>
-              <div className="col-span-10 h-7 rounded bg-indigo-500/15 border border-indigo-500/30 px-3 flex items-center justify-between text-[11px] text-indigo-200">
-                <span>
-                  {prod.captions_asset_id ? "Synchronized Shorts Karaoke Captions Ready" : "Pending caption alignment"}
+              <div className="col-span-2 text-[11px] font-mono text-slate-400">T1 CAPTIONS</div>
+              <div className="col-span-10 relative h-8 rounded-md bg-indigo-500/15 border border-indigo-500/35 px-3 flex items-center justify-between text-[11px] text-indigo-200 overflow-hidden">
+                <span className="truncate">
+                  {prod.captions_asset_id ? "Synchronized Shorts Karaoke Captions (.ASS)" : "Pending caption alignment"}
                 </span>
-                <Link href="/review" className="underline text-indigo-300 hover:text-white">
+                <Link href="/review" className="shrink-0 px-2 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/35 text-[10px] text-indigo-200 hover:text-white">
                   Edit Beats
                 </Link>
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-studio-accent/80"
+                  style={{ left: `${Math.min(100, (playheadSec / effectiveDurationSec) * 100)}%` }}
+                />
               </div>
             </div>
 
-            {/* Track 2: Video / Scene Clips */}
+            {/* Track 2: Video / Scene Clips with transition markers */}
             <div className="grid grid-cols-12 items-center gap-2">
-              <div className="col-span-2 text-[11px] font-mono text-slate-400">VIDEO / SCENES</div>
-              <div className="col-span-10 flex items-center gap-1 overflow-x-auto pb-1">
-                {scenes.map((sc) => {
-                  const widthPct = Math.max(9, Math.round((Number(sc.duration_sec || 5) / totalTimelineSec) * 100));
+              <div className="col-span-2 text-[11px] font-mono text-slate-400">V1 VIDEO CLIPS</div>
+              <div className="col-span-10 relative flex items-center gap-1 overflow-x-auto pb-1">
+                {scenes.map((sc, idx) => {
+                  const widthPct = Math.max(10, Math.round((Number(sc.duration_sec || 5) / totalTimelineSec) * 100));
                   const isSel = selectedScene?.id === sc.id;
                   const tierBorder =
                     sc.visual_source_tier === "degraded_fallback_card"
@@ -1031,53 +1338,91 @@ export default function ProductionDetailPage() {
                           ? "border-purple-500/50 bg-purple-500/15"
                           : "border-studio-border bg-studio-bg";
                   return (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSceneId(sc.id);
-                        setMonitorMode("scene");
-                      }}
-                      style={{ width: `${widthPct}%`, minWidth: "76px" }}
-                      className={`h-11 rounded border px-2 text-left transition-all shrink-0 ${tierBorder} ${
-                        isSel ? "ring-2 ring-studio-accent" : "opacity-85 hover:opacity-100"
-                      }`}
-                    >
-                      <div className="text-[10px] font-mono text-white font-semibold">
-                        SC {String(sc.scene_number).padStart(2, "0")} ({sc.duration_sec}s)
-                      </div>
-                      <div className="text-[9px] font-mono text-slate-300 truncate">{sc.transition}</div>
-                    </button>
+                    <React.Fragment key={sc.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSceneId(sc.id);
+                          setMonitorMode("scene");
+                          const off = sceneOffsets[idx];
+                          if (off) setPlayheadSec((off.start / plannedTotalSec) * effectiveDurationSec);
+                        }}
+                        style={{ width: `${widthPct}%`, minWidth: "88px" }}
+                        className={`h-14 rounded-md border px-2 py-1 text-left transition-all shrink-0 flex flex-col justify-between ${tierBorder} ${
+                          isSel ? "ring-2 ring-studio-accent shadow-md shadow-red-500/15" : "opacity-85 hover:opacity-100"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-mono text-white font-semibold">
+                            SC {String(sc.scene_number).padStart(2, "0")}
+                          </span>
+                          <span className="text-[9px] font-mono text-slate-300">{sc.duration_sec}s</span>
+                        </div>
+                        <div className="text-[9px] text-slate-300 truncate">
+                          {sc.on_screen_text || sc.narration_segment}
+                        </div>
+                      </button>
+                      {idx < scenes.length - 1 && (
+                        <span
+                          title={`Transition: ${sc.transition}`}
+                          className="shrink-0 px-1 py-0.5 rounded bg-studio-elevated border border-studio-border text-[8px] font-mono text-slate-400"
+                        >
+                          {sc.transition === "cut" ? "|" : "⋈"}
+                        </span>
+                      )}
+                    </React.Fragment>
                   );
                 })}
+                <div
+                  className="pointer-events-none absolute top-0 bottom-1 w-0.5 bg-studio-accent/90 shadow-[0_0_6px_rgba(239,68,68,0.85)]"
+                  style={{ left: `${Math.min(100, (playheadSec / effectiveDurationSec) * 100)}%` }}
+                />
               </div>
             </div>
 
-            {/* Track 3: Narration Audio */}
+            {/* Track 3: Narration Audio Waveform */}
             <div className="grid grid-cols-12 items-center gap-2">
-              <div className="col-span-2 text-[11px] font-mono text-slate-400">AUDIO 1 (VOICE)</div>
-              <div className="col-span-10 h-7 rounded bg-sky-500/15 border border-sky-500/30 px-3 flex items-center justify-between text-[11px] text-sky-200">
-                <span>
-                  {mediaSummary.narration_asset_id ? "Narration Track Ready" : "Pending TTS voice synthesis"}
-                </span>
-                <button onClick={() => setLeftTab("audio")} className="underline text-sky-300">
-                  Listen
-                </button>
+              <div className="col-span-2 text-[11px] font-mono text-slate-400">A1 NARRATION</div>
+              <div className="col-span-10 relative">
+                <TimelineWaveform
+                  seed={String(mediaSummary.narration_asset_id || prod.id || "voice")}
+                  active={Boolean(mediaSummary.narration_asset_id)}
+                  tone="emerald"
+                  label={
+                    mediaSummary.narration_asset_id
+                      ? "Narration Voice Track Ready (Edge / Google TTS)"
+                      : "Pending TTS voice synthesis"
+                  }
+                  actionLabel="Listen"
+                  onAction={() => setLeftTab("audio")}
+                />
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-studio-accent/80 z-20"
+                  style={{ left: `${Math.min(100, (playheadSec / effectiveDurationSec) * 100)}%` }}
+                />
               </div>
             </div>
 
-            {/* Track 4: Background Music */}
+            {/* Track 4: Background Music Waveform */}
             <div className="grid grid-cols-12 items-center gap-2">
-              <div className="col-span-2 text-[11px] font-mono text-slate-400">AUDIO 2 (MUSIC)</div>
-              <div className="col-span-10 h-7 rounded bg-emerald-500/15 border border-emerald-500/30 px-3 flex items-center justify-between text-[11px] text-emerald-200">
-                <span>
-                  {mediaSummary.music_track
-                    ? `${mediaSummary.music_track.license_name} • ${mediaSummary.music_track.licensor_name}`
-                    : "No background music track linked"}
-                </span>
-                <button onClick={() => setLeftTab("audio")} className="underline text-emerald-300">
-                  Change Track
-                </button>
+              <div className="col-span-2 text-[11px] font-mono text-slate-400">A2 MUSIC BED</div>
+              <div className="col-span-10 relative">
+                <TimelineWaveform
+                  seed={String(mediaSummary.music_asset_id || "music-bed")}
+                  active={Boolean(mediaSummary.music_asset_id)}
+                  tone="sky"
+                  label={
+                    mediaSummary.music_track
+                      ? `${mediaSummary.music_track.license_name} • ${mediaSummary.music_track.licensor_name}`
+                      : "No licensed background music track linked"
+                  }
+                  actionLabel="Change Track"
+                  onAction={() => setLeftTab("audio")}
+                />
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-studio-accent/80 z-20"
+                  style={{ left: `${Math.min(100, (playheadSec / effectiveDurationSec) * 100)}%` }}
+                />
               </div>
             </div>
           </div>

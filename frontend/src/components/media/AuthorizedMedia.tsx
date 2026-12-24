@@ -47,7 +47,27 @@ function useAuthorizedBlobUrl(assetId: string | null | undefined): string | null
   return blobUrl;
 }
 
-export function AuthorizedVideo({ assetId, className }: { assetId: string; className?: string }) {
+export function AuthorizedVideo({
+  assetId,
+  className,
+  videoRef,
+  controls = true,
+  onTimeUpdate,
+  onLoadedMetadata,
+  onPlay,
+  onPause,
+  onEnded,
+}: {
+  assetId: string;
+  className?: string;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
+  controls?: boolean;
+  onTimeUpdate?: React.ReactEventHandler<HTMLVideoElement>;
+  onLoadedMetadata?: React.ReactEventHandler<HTMLVideoElement>;
+  onPlay?: React.ReactEventHandler<HTMLVideoElement>;
+  onPause?: React.ReactEventHandler<HTMLVideoElement>;
+  onEnded?: React.ReactEventHandler<HTMLVideoElement>;
+}) {
   const src = useAuthorizedBlobUrl(assetId);
   if (!src) {
     return (
@@ -56,7 +76,19 @@ export function AuthorizedVideo({ assetId, className }: { assetId: string; class
       </div>
     );
   }
-  return <video controls className={className} src={src} />;
+  return (
+    <video
+      ref={videoRef}
+      controls={controls}
+      className={className}
+      src={src}
+      onTimeUpdate={onTimeUpdate}
+      onLoadedMetadata={onLoadedMetadata}
+      onPlay={onPlay}
+      onPause={onPause}
+      onEnded={onEnded}
+    />
+  );
 }
 
 export function AuthorizedImage({

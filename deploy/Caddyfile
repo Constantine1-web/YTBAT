@@ -1,0 +1,28 @@
+# Automatic HTTPS reverse proxy for YouTube Automation Studio
+# Set STUDIO_DOMAIN=studio.yourdomain.com in .env (or :80 for IP-only testing).
+{$STUDIO_DOMAIN::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# FastAPI backend routes (same-origin HTTPS — no cross-origin CORS issues)
+	handle /api/v1/* {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle /openapi.json {
+		reverse_proxy backend:8000
+	}
+
+	# Next.js frontend (including /api/youtube/callback Next.js route handler)
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
