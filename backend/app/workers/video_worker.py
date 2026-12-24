@@ -79,7 +79,78 @@ class VideoGenerationWorker:
         self.db.commit()
 
         try:
-            if use_video:
+            use_free_fallback = not self.use_mock and (
+                (use_video and not self.settings.video_generation_enabled and self.settings.free_media_enabled)
+                or (not use_video and not self.settings.image_generation_enabled and self.settings.free_media_enabled)
+            )
+
+            if use_free_fallback:
+                from app.providers.free_media import FreeMediaProvider
+
+                free_provider = FreeMediaProvider(settings=self.settings)
+                res_free = free_provider.fetch_visual_for_scene(
+                    prompt=scene.generation_prompt,
+                    visual_type=scene.visual_type,
+                    headline=scene.on_screen_text or scene.narrative_purpose,
+                    fallback_topic=production.working_topic,
+                    scene_index=scene.scene_number - 1,
+                )
+                estimate = cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=res_free.provider,
+                    model=res_free.model,
+                    operation_type="image_generation",
+                    expected_units=1,
+                    production_id=production.id,
+                    is_mock=False,
+                )
+                gen_job = GenerationJob(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    scene_id=scene.id,
+                    job_kind="video" if res_free.asset_type == "stock_video" else "image",
+                    provider=res_free.provider,
+                    model=res_free.model,
+                    request_payload={"prompt": scene.generation_prompt, "visual_type": scene.visual_type, "mode": "zero_cost"},
+                    status="completed",
+                    attempt_count=1,
+                    estimated_cost_usd=Decimal("0.0000"),
+                    submitted_at=datetime.now(timezone.utc),
+                    completed_at=datetime.now(timezone.utc),
+                )
+                self.db.add(gen_job)
+                self.db.flush()
+
+                ext = res_free.ext
+                asset_type = res_free.asset_type
+                mime = res_free.mime_type
+                raw_bytes = res_free.media_bytes
+                width, height = res_free.width, res_free.height
+                dur = scene.duration_sec
+                usage_units = 1
+                unit_type = "free_unit"
+                op_type = "stock_media"
+                provider_label = res_free.provider
+                model_label = res_free.model
+                rights = AssetRights(
+                    owner_user_id=production.owner_user_id,
+                    source_type=res_free.source_type,
+                    licensor_name=res_free.licensor_name,
+                    license_name=res_free.license_name,
+                    license_url=res_free.license_url,
+                    attribution_required=res_free.attribution_required,
+                    attribution_text=res_free.attribution_text,
+                    commercial_use_allowed=True,
+                    verified_by_owner=res_free.source_type == "channel_owned",
+                    notes="Auto-fetched via $0 zero-card visual media resolver.",
+                )
+                self.db.add(rights)
+                self.db.flush()
+                if res_free.attribution_required and res_free.attribution_text:
+                    desc = production.proposed_youtube_description or ""
+                    if res_free.attribution_text not in desc:
+                        production.proposed_youtube_description = f"{desc.rstrip()}\nVisuals: {res_free.attribution_text}".strip()
+            elif use_video:
                 provider = get_video_provider(settings=self.settings, use_mock=self.use_mock)
                 duration_int = max(3, min(15, int(round(float(scene.duration_sec)))))
                 estimate = cost_engine.check_preflight_budget(
@@ -134,6 +205,9 @@ class VideoGenerationWorker:
                 usage_units = duration_int
                 unit_type = "video_second"
                 op_type = "video_generation"
+                provider_label = provider.provider_name
+                model_label = provider.model_name
+                rights = self._create_ai_rights_record(production.owner_user_id, provider_label, model_label)
             else:
                 # Image / diagram / map / illustration asset rendered via image adapter (or motion still)
                 provider = get_image_provider(settings=self.settings, use_mock=self.use_mock)
@@ -172,8 +246,10 @@ class VideoGenerationWorker:
                 usage_units = 1
                 unit_type = "image"
                 op_type = "image_generation"
+                provider_label = provider.provider_name
+                model_label = provider.model_name
+                rights = self._create_ai_rights_record(production.owner_user_id, provider_label, model_label)
 
-            rights = self._create_ai_rights_record(production.owner_user_id, provider.provider_name, provider.model_name)
             storage_key = f"productions/{production.id}/scenes/scene_{scene.scene_number}_v{scene.regen_count + 1}.{ext}"
             self.storage.save_bytes(storage_key, raw_bytes, content_type=mime)
 
@@ -193,8 +269,8 @@ class VideoGenerationWorker:
                 height=height,
                 sha256=hashlib.sha256(raw_bytes).hexdigest(),
                 prompt=scene.generation_prompt,
-                provider=provider.provider_name,
-                model=provider.model_name,
+                provider=provider_label,
+                model=model_label,
                 is_intermediate=True,
                 expires_at=expires_at,
             )
@@ -215,8 +291,8 @@ class VideoGenerationWorker:
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,
                 generation_job_id=gen_job.id,
-                provider=provider.provider_name,
-                model=provider.model_name,
+                provider=provider_label,
+                model=model_label,
                 operation_type=op_type,
                 usage_units=usage_units,
                 unit_type=unit_type,

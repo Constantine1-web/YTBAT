@@ -203,7 +203,7 @@ class AudioWorker:
                 duration_sec=Decimal(str(round(actual_narr_dur, 3))),
                 sha256=hashlib.sha256(voice_res.audio_bytes).hexdigest(),
                 provider=provider.provider_name,
-                model=voice_name,
+                model=voice_res.model or voice_name,
                 is_intermediate=True,
                 expires_at=datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days),
             )
@@ -219,7 +219,7 @@ class AudioWorker:
                 production_id=production.id,
                 generation_job_id=gen_job.id,
                 provider=provider.provider_name,
-                model=voice_name,
+                model=voice_res.model or voice_name,
                 operation_type="voice_narration",
                 usage_units=char_count,
                 unit_type="character",

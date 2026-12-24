@@ -1,4 +1,4 @@
-"""Provider factory resolving explicitly configured providers or explicit test mocks."""
+"""Provider factory resolving explicitly configured paid or $0 zero-card providers."""
 
 from app.config import Settings, get_settings
 from app.core.exceptions import PaidIntegrationDisabledError
@@ -20,6 +20,10 @@ def get_llm_provider(model_name: str | None = None, settings: Settings | None = 
     if use_mock:
         return MockLLMProvider()
     cfg = settings or get_settings()
+    if cfg.llm_provider == "openai_compat":
+        from app.providers.openai_compat_llm import OpenAICompatLLMProvider
+
+        return OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
     if not cfg.google_api_key:
         raise PaidIntegrationDisabledError("google_gemini (GOOGLE_API_KEY is not configured)")
     from app.providers.gemini_llm import GeminiLLMProvider
@@ -63,6 +67,10 @@ def get_voice_provider(settings: Settings | None = None, use_mock: bool = False)
     if use_mock:
         return MockVoiceProvider()
     cfg = settings or get_settings()
+    if cfg.voice_provider == "edge_tts" and cfg.edge_tts_enabled:
+        from app.providers.voice_edge import EdgeTTSProvider
+
+        return EdgeTTSProvider(settings=cfg)
     if not cfg.google_cloud_tts_enabled:
         raise PaidIntegrationDisabledError("google_cloud_tts (GOOGLE_CLOUD_TTS_ENABLED=false)")
     from app.providers.image_gemini import GoogleCloudTTSProvider

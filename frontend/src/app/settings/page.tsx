@@ -90,6 +90,17 @@ export default function SettingsPage() {
         </div>
       )}
 
+      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-200 space-y-1">
+        <div className="font-semibold uppercase tracking-wider text-emerald-300">
+          $0 Zero-Billing Mode Supported
+        </div>
+        <p className="text-slate-300">
+          Keep paid toggles unchecked below to run completely free with <strong>Edge Neural TTS</strong> (no card),
+          <strong> Openverse/Pexels/Pixabay + FFmpeg Motion Cards</strong> (no card), and{" "}
+          <strong>Google AI Studio Free Tier / Groq</strong> (configured in <code className="font-mono">.env</code>).
+        </p>
+      </div>
+
       {budget && (
         <form onSubmit={handleSaveBudget} className="rounded-xl border border-studio-border bg-studio-surface p-6 space-y-5">
           <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">

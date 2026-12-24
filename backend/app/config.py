@@ -37,28 +37,37 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str = ""
     database_url: str = "sqlite+pysqlite:///./storage/ytbat_dev.db"
 
-    # Gemini API
+    # LLM provider ('google_gemini' for AI Studio/Vertex, or 'openai_compat' for Groq/OpenRouter/Ollama)
+    llm_provider: Literal["google_gemini", "openai_compat"] = "google_gemini"
     google_api_key: str = ""
     google_genai_use_vertexai: Literal["auto", "true", "false"] = "auto"
     google_cloud_project: str = ""
     google_cloud_location: str = "us-central1"
     gemini_text_model: str = "gemini-3.5-flash"
     gemini_reasoning_model: str = "gemini-3.5-flash"
+    openai_compat_base_url: str = "https://api.groq.com/openai/v1"
+    openai_compat_api_key: str = ""
+    openai_compat_model: str = "openai/gpt-oss-120b"
 
     # Video generation
     video_provider: str = "google_omni"
     video_model: str = "gemini-omni-1.2-flash"
     video_generation_enabled: bool = False
 
-    # Voice generation
-    voice_provider: str = "google_cloud_tts"
+    # Voice generation ($0 edge_tts needs no API key/card; google_cloud_tts requires GCP billing)
+    voice_provider: str = "edge_tts"
+    edge_tts_enabled: bool = True
+    edge_tts_voice: str = "en-US-ChristopherNeural"
     google_cloud_tts_enabled: bool = False
     google_application_credentials: str = ""
 
-    # Image generation
+    # Image generation & $0 zero-card visual media fallback (Wikimedia / Openverse / Pexels / Pixabay / FFmpeg cards)
     image_provider: str = "google_gemini"
     image_model: str = "gemini-3.1-flash-lite-image"
     image_generation_enabled: bool = False
+    free_media_enabled: bool = True
+    pexels_api_key: str = ""
+    pixabay_api_key: str = ""
 
     # Storage
     storage_backend: Literal["local", "r2"] = "local"

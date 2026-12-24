@@ -27,6 +27,18 @@ CREDIT_BUCKETS = {
     "cloud_infra",
 }
 
+ZERO_BILLING_PROVIDERS = {
+    "edge_tts",
+    "free_media",
+    "wikimedia_commons",
+    "openverse",
+    "pexels",
+    "pixabay",
+    "ffmpeg_editorial",
+    "local_faster_whisper",
+    "openai_compat_free",
+}
+
 
 @dataclass(frozen=True)
 class PreflightEstimate:
@@ -213,6 +225,19 @@ class CostEngine:
         is_mock: bool = False,
     ) -> PreflightEstimate:
         """Validate feature flags and all spending/generation caps before any billable call."""
+        if provider in ZERO_BILLING_PROVIDERS:
+            return PreflightEstimate(
+                provider=provider,
+                model=model,
+                operation_type=operation_type,
+                expected_units=Decimal(str(expected_units)),
+                unit_type="free_unit",
+                estimated_cost_usd=Decimal("0"),
+                credit_bucket="free_tier",
+                is_estimated=False,
+                within_free_allowance=True,
+            )
+
         estimate = self.estimate_operation(owner_user_id, provider, model, operation_type, expected_units)
         if is_mock:
             return PreflightEstimate(
