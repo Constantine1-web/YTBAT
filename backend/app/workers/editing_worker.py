@@ -178,6 +178,59 @@ def _find_bold_font() -> str | None:
     return None
 
 
+def compute_transition_cut_offsets(clip_durations: list[float], xfade_duration_sec: float) -> list[float]:
+    """Return exact cumulative timeline timestamps (in seconds) where xfade transitions occur."""
+    if len(clip_durations) < 2:
+        return []
+    offsets: list[float] = []
+    cum = max(xfade_duration_sec + 0.1, float(clip_durations[0]))
+    for dur in clip_durations[1:]:
+        offset = max(0.05, cum - xfade_duration_sec)
+        offsets.append(round(offset, 3))
+        cum = offset + max(xfade_duration_sec + 0.1, float(dur))
+    return offsets
+
+
+def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
+    """Synthesize a crisp, 100% copyright-free 0.38s whoosh/sub-pulse transition SFX via FFmpeg."""
+    if shutil.which(ffmpeg_bin) is None:
+        return False
+    try:
+        # Filtered pink-noise air whoosh + soft 58Hz sub pulse at 48kHz stereo
+        filter_graph = (
+            "[0:a]highpass=f=240,lowpass=f=1800,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.20,volume=0.35[n];"
+            "[1:a]afade=t=in:st=0:d=0.05,afade=t=out:st=0.10:d=0.28,volume=0.28[sub];"
+            "[n][sub]amix=inputs=2:duration=shortest:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[sfx]"
+        )
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=color=pink:sample_rate=48000:duration=0.38",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=58:sample_rate=48000:duration=0.38",
+                "-filter_complex",
+                filter_graph,
+                "-map",
+                "[sfx]",
+                "-c:a",
+                "pcm_s16le",
+                str(out_wav),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return out_wav.exists() and out_wav.stat().st_size > 1024
+    except Exception:
+        return False
+
+
 class EditingWorker:
     """Assembles scenes, narration, captions, transitions, and 4 cover thumbnails into 1080x1920 30FPS MP4."""
 
@@ -284,12 +337,15 @@ class EditingWorker:
             return clip_out, actual_dur
 
         if is_valid_video:
-            # Loop short video clips smoothly if target scene duration exceeds clip length
+            # Skip opening 0.8s on longer archival footage to avoid black head frames; loop if shorter than target scene
+            src_vid_dur = self._safe_probe_duration(src_path, dur)
+            ss_offset = 0.8 if src_vid_dur > dur + 2.0 else 0.0
             cmd = [
                 ffmpeg,
                 "-y",
                 "-stream_loop",
                 "-1",
+                *(["-ss", f"{ss_offset:.2f}"] if ss_offset > 0 else []),
                 "-i",
                 str(src_path),
                 "-vf",
@@ -534,9 +590,15 @@ class EditingWorker:
                     transitions.append(sc.transition)
 
                 video_only = self._stitch_clips(clips, actual_clip_durations, transitions, work_dir)
+                stitched_dur = self._safe_probe_duration(video_only, fallback=actual_audio_dur or 30.0)
                 final_mp4 = work_dir / "final_short.mp4"
 
-                vf_filters = ["eq=contrast=1.04:saturation=1.05"]
+                # Subtle documentary color grade, vignette polish, and kinetic top progress bar BEFORE caption burn
+                vf_filters = [
+                    "eq=contrast=1.06:saturation=1.07:brightness=-0.015",
+                    "vignette=PI/6",
+                    f"drawbox=x=0:y=0:w='iw*min(1,t/{max(1.0, stitched_dur):.3f})':h=6:color=#7C5CFF@0.92:t=fill",
+                ]
                 if captions_asset is not None:
                     cap_src = Path(self.storage.get_local_path(captions_asset.storage_key))
                     if cap_src.exists():
@@ -554,19 +616,38 @@ class EditingWorker:
                                 f"subtitles='{escaped}':force_style='FontName=Liberation Sans,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=120'"
                             )
 
-                # Pad audio tail slightly so video finishes cleanly after full narration without truncating voice
-                subprocess.run(
+                # Mix subtle copyright-free FFmpeg transition SFX at each scene cut timestamp when available
+                xfade_dur = min(XFADE_DURATION_SEC, min(actual_clip_durations) * 0.35) if actual_clip_durations else XFADE_DURATION_SEC
+                cut_offsets = compute_transition_cut_offsets(actual_clip_durations, xfade_dur)
+                sfx_wav = work_dir / "transition_sfx.wav"
+                use_sfx = bool(cut_offsets) and synthesize_transition_sfx(self.settings.ffmpeg_bin, sfx_wav)
+
+                cmd_render = [
+                    self.settings.ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(video_only),
+                    "-i",
+                    str(audio_path),
+                ]
+                if use_sfx:
+                    cmd_render.extend(["-i", str(sfx_wav)])
+                    delay_branches: list[str] = []
+                    for c_idx, offset_sec in enumerate(cut_offsets):
+                        ms = max(10, int(round(offset_sec * 1000)))
+                        delay_branches.append(f"[2:a]adelay={ms}|{ms},volume=0.38[sfx{c_idx}]")
+                    inputs_list = "[1:a]" + "".join(f"[sfx{c_idx}]" for c_idx in range(len(cut_offsets)))
+                    audio_fc = (
+                        f"[0:v]{','.join(vf_filters)}[vout];"
+                        + ";".join(delay_branches)
+                        + f";{inputs_list}amix=inputs={1 + len(cut_offsets)}:duration=first:normalize=0,apad=pad_dur=0.6[aout]"
+                    )
+                    cmd_render.extend(["-filter_complex", audio_fc, "-map", "[vout]", "-map", "[aout]"])
+                else:
+                    cmd_render.extend(["-vf", ",".join(vf_filters), "-af", "apad=pad_dur=0.6"])
+
+                cmd_render.extend(
                     [
-                        self.settings.ffmpeg_bin,
-                        "-y",
-                        "-i",
-                        str(video_only),
-                        "-i",
-                        str(audio_path),
-                        "-vf",
-                        ",".join(vf_filters),
-                        "-af",
-                        "apad=pad_dur=0.6",
                         "-r",
                         "30",
                         "-c:v",
@@ -587,11 +668,9 @@ class EditingWorker:
                         "+faststart",
                         "-shortest",
                         str(final_mp4),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
+                    ]
                 )
+                subprocess.run(cmd_render, check=True, capture_output=True, text=True)
 
                 probe = self.probe_media(final_mp4)
                 v_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), {})

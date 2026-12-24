@@ -43,6 +43,23 @@ def _is_transient_llm_error(exc: Exception) -> bool:
     return any(marker in msg for marker in TRANSIENT_ERROR_MARKERS)
 
 
+def _should_cascade_fallback_model(exc: Exception) -> bool:
+    """Detect daily quota exhaustion or missing/retired model errors where trying an alternate model helps."""
+    msg = f"{type(exc).__name__} {exc}".lower()
+    return any(
+        marker in msg
+        for marker in (
+            "per day",
+            "free_tier_requests",
+            "404",
+            "not_found",
+            "no longer available",
+            "resource_exhausted",
+            "429",
+        )
+    )
+
+
 def _strip_json_fences(raw_text: str) -> str:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -52,7 +69,7 @@ def _strip_json_fences(raw_text: str) -> str:
 
 
 class GeminiLLMProvider:
-    """Configurable Gemini reasoning/text adapter (no hardcoded model IDs) with strict JSON schema enforcement."""
+    """Configurable Gemini reasoning/text adapter with free-tier fallback cascade & strict JSON enforcement."""
 
     provider_name = "google_gemini"
     is_mock = False
@@ -71,6 +88,15 @@ class GeminiLLMProvider:
         if not self.settings.google_api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for live GeminiLLMProvider.")
         self.client = build_genai_client(self.settings)
+
+    def _candidate_models(self) -> list[str]:
+        candidates = [self.model_name]
+        raw_fallbacks = getattr(self.settings, "gemini_fallback_models", "") or ""
+        for item in raw_fallbacks.split(","):
+            mid = item.strip()
+            if mid and mid not in candidates:
+                candidates.append(mid)
+        return candidates
 
     def generate(
         self,
@@ -93,30 +119,52 @@ class GeminiLLMProvider:
         gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
         response = None
         last_exc: Exception | None = None
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model_name,
-                    contents=prompt,
-                    config=gen_config,
-                )
+        used_model = self.model_name
+
+        for candidate_model in self._candidate_models():
+            used_model = candidate_model
+            for attempt in range(1, self.max_retries + 1):
+                try:
+                    response = self.client.models.generate_content(
+                        model=candidate_model,
+                        contents=prompt,
+                        config=gen_config,
+                    )
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    msg_low = str(exc).lower()
+                    is_daily_or_missing = any(
+                        m in msg_low for m in ("per day", "free_tier_requests", "404", "not_found", "no longer available")
+                    )
+                    # Do not waste sleep retries on a hard daily limit or retired model; cascade immediately.
+                    if is_daily_or_missing:
+                        logger.warning(
+                            "Gemini model '%s' unavailable/quota-capped (%s); cascading to next fallback.",
+                            candidate_model,
+                            type(exc).__name__,
+                        )
+                        break
+                    if attempt >= self.max_retries or not _is_transient_llm_error(exc):
+                        if _should_cascade_fallback_model(exc):
+                            break
+                        raise
+                    delay = self.base_backoff_sec * (2 ** (attempt - 1)) + random.uniform(0.0, 0.5)
+                    logger.warning(
+                        "Transient Gemini error on '%s' attempt %d/%d (%s); retrying in %.2fs",
+                        candidate_model,
+                        attempt,
+                        self.max_retries,
+                        type(exc).__name__,
+                        delay,
+                    )
+                    time.sleep(delay)
+            if response is not None:
                 break
-            except Exception as exc:
-                last_exc = exc
-                if attempt >= self.max_retries or not _is_transient_llm_error(exc):
-                    raise
-                delay = self.base_backoff_sec * (2 ** (attempt - 1)) + random.uniform(0.0, 0.5)
-                logger.warning(
-                    "Transient Gemini error on attempt %d/%d (%s); retrying in %.2fs",
-                    attempt,
-                    self.max_retries,
-                    type(exc).__name__,
-                    delay,
-                )
-                time.sleep(delay)
 
         if response is None and last_exc is not None:
             raise last_exc
+        self.model_name = used_model
         text = response.text or ""
         parsed: dict[str, Any] | list[Any] | None = None
         if response_schema is not None and text.strip():
@@ -142,6 +190,6 @@ class GeminiLLMProvider:
             input_tokens=in_tokens,
             output_tokens=out_tokens,
             provider=self.provider_name,
-            model=self.model_name,
+            model=used_model,
             is_mock=False,
         )

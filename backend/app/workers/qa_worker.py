@@ -21,6 +21,7 @@ from app.db.models import (
     QualityReport,
     ResearchSource,
     ScriptVersion,
+    Storyboard,
 )
 from app.providers.storage_r2 import get_storage_provider
 
@@ -94,8 +95,27 @@ class QualityAssuranceWorker:
                 if production.final_video_asset_id
                 else None
             )
-            scenes = list(
-                self.db.scalars(select(ProductionScene).where(ProductionScene.production_id == production.id))
+            latest_sb = self.db.scalar(
+                select(Storyboard)
+                .where(Storyboard.production_id == production.id)
+                .order_by(Storyboard.version_number.desc())
+            )
+            scenes = (
+                list(
+                    self.db.scalars(
+                        select(ProductionScene)
+                        .where(ProductionScene.storyboard_id == latest_sb.id)
+                        .order_by(ProductionScene.scene_number.asc())
+                    )
+                )
+                if latest_sb is not None
+                else list(
+                    self.db.scalars(
+                        select(ProductionScene)
+                        .where(ProductionScene.production_id == production.id)
+                        .order_by(ProductionScene.scene_number.asc())
+                    )
+                )
             )
             sources = list(
                 self.db.scalars(select(ResearchSource).where(ResearchSource.production_id == production.id))

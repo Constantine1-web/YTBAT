@@ -17,8 +17,17 @@ from app.providers.mocks import build_silent_wav
 from app.providers.storage_r2 import get_storage_provider
 
 OPENVERSE_AUDIO_API = "https://api.openverse.org/v1/audio/"
+WIKIMEDIA_COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+WIKIMEDIA_USER_AGENT = "YouTubeAutomationStudio/0.2 (https://github.com/Constantine1-web/YTBAT; python-httpx)"
 ALLOWED_COMMERCIAL_LICENSES = {"cc0", "by"}
 DISALLOWED_LICENSE_MARKERS = ("nc", "nd", "noncommercial", "noderivs", "sampling")
+NONCOMMERCIAL_LICENSE_RE = re.compile(
+    r"(?:^|[^a-z])(?:nc|nd|noncommercial|non-commercial|noderivs)(?:$|[^a-z])|fair use|copyrighted"
+)
+
+
+def _strip_html(raw: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw or "")).strip()
 
 # Curated Openverse-friendly 2-word mood queries mapped from channel tone, niche & script context
 MOOD_KEYWORD_MAP: list[tuple[tuple[str, ...], str]] = [
@@ -261,8 +270,13 @@ class RoyaltyFreeMusicFetcher:
         self.db.add(rights)
         self.db.flush()
 
+        provider_tag = (
+            "wikimedia_commons"
+            if source == "wikimedia" and str(track.get("id", "")).startswith("wikimedia-")
+            else "openverse"
+        )
         slug = _slugify(str(track.get("title") or "track"))
-        storage_key = f"music_library/openverse/{sha[:10]}_{slug}.{ext}"
+        storage_key = f"music_library/{provider_tag}/{sha[:10]}_{slug}.{ext}"
         self.storage.save_bytes(storage_key, raw_bytes, content_type=mime)
 
         duration_sec = round(int(track.get("duration") or 0) / 1000.0, 2) if track.get("duration") else None
@@ -277,7 +291,7 @@ class RoyaltyFreeMusicFetcher:
             file_size_bytes=len(raw_bytes),
             duration_sec=duration_sec,
             sha256=sha,
-            provider="openverse",
+            provider=provider_tag,
             model=source,
             is_intermediate=False,
         )
@@ -286,6 +300,81 @@ class RoyaltyFreeMusicFetcher:
         self.db.refresh(asset)
         return asset
 
+    def search_wikimedia_tracks(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Query Wikimedia Commons Audio (filetype:audio) for cleared CC0 / Public Domain / CC-BY music tracks."""
+        if self.use_mock:
+            return []
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+        resp = httpx.get(
+            WIKIMEDIA_COMMONS_API,
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"filetype:audio {query}",
+                "gsrnamespace": 6,
+                "gsrlimit": max(8, limit * 2),
+                "prop": "imageinfo",
+                "iiprop": "url|mime|size|extmetadata",
+                "format": "json",
+            },
+            headers=headers,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        pages = resp.json().get("query", {}).get("pages", {}) or {}
+        sorted_pages = sorted(pages.values(), key=lambda p: p.get("index", 999))
+        safe_tracks: list[dict[str, Any]] = []
+        for page in sorted_pages:
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = str(info.get("mime") or "").lower()
+            if mime not in {"audio/mpeg", "audio/mp3", "audio/ogg", "application/ogg", "audio/wav", "audio/x-wav", "audio/flac"}:
+                continue
+            size = int(info.get("size") or 0)
+            if size < 150_000 or size > 25_000_000:
+                continue
+            audio_url = str(info.get("url") or "")
+            if not audio_url:
+                continue
+
+            meta = info.get("extmetadata") or {}
+            lic_short = _strip_html((meta.get("LicenseShortName") or {}).get("value", ""))
+            lic_low = lic_short.lower()
+            if not lic_low or NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+                continue
+            is_pd = ("public domain" in lic_low) or ("cc0" in lic_low) or lic_low.startswith("pd")
+            is_cc_by = ("cc by" in lic_low) or ("cc-by" in lic_low)
+            if not (is_pd or is_cc_by):
+                continue
+
+            lic_code = "cc0" if is_pd else "by"
+            safety = assess_music_license_safety(lic_code, "commercial", "wikimedia")
+            artist = _strip_html((meta.get("Artist") or {}).get("value", ""))[:80] or "Wikimedia Commons Composer"
+            title_clean = str(page.get("title", "")).replace("File:", "").rsplit(".", 1)[0][:80]
+            lic_url = str((meta.get("LicenseUrl") or {}).get("value", "")) or str(info.get("descriptionurl") or "")
+
+            safe_tracks.append(
+                {
+                    "id": f"wikimedia-{page.get('pageid', _slugify(title_clean))}",
+                    "title": title_clean or "Archival Soundtrack",
+                    "creator": artist,
+                    "license": lic_code,
+                    "license_version": lic_short or ("1.0" if is_pd else "4.0"),
+                    "license_url": lic_url or audio_url,
+                    "url": audio_url,
+                    "foreign_landing_url": str(info.get("descriptionurl") or audio_url),
+                    "source": "wikimedia",
+                    "duration": 0,
+                    "attribution": None if is_pd else f'"{title_clean}" by {artist} ({lic_short}, Wikimedia Commons)',
+                    "safety": safety,
+                }
+            )
+            if len(safe_tracks) >= limit:
+                break
+        return safe_tracks
+
     def fetch_best_for_production(
         self,
         production: Production,
@@ -293,23 +382,40 @@ class RoyaltyFreeMusicFetcher:
         channel: ChannelProfile | None = None,
         script: ScriptVersion | None = None,
     ) -> MediaAsset | None:
-        """Fetch a cleared royalty-free track tailored to channel tone & script and link it onto production."""
+        """Fetch a cleared royalty-free track tailored to channel tone & script across Openverse + Wikimedia Audio."""
         if channel is None:
             channel = self.db.get(ChannelProfile, production.channel_id)
         idea = self.db.get(ContentIdea, production.idea_id) if production.idea_id else None
         query = (mood_query or "").strip() or derive_music_mood_query(channel, production, script, idea)
 
-        tracks = self.search_tracks(query, limit=5)
-        for fallback_q in ("ambient instrumental", "cinematic", "ambient", "piano"):
-            if tracks:
-                break
-            if fallback_q != query:
-                try:
-                    tracks = self.search_tracks(fallback_q, limit=5)
-                except Exception:
-                    continue
+        tracks: list[dict[str, Any]] = []
+        ordered_queries: list[str] = []
+        for q in (query, "ambient instrumental", "cinematic", "ambient", "dark suspense", "piano"):
+            if q and q not in ordered_queries:
+                ordered_queries.append(q)
 
-        # Prefer CC0 (lowest attribution & Content-ID overhead), then CC-BY
+        for q in ordered_queries:
+            try:
+                tracks.extend(self.search_tracks(q, limit=4))
+            except Exception:
+                pass
+            if len(tracks) >= 4:
+                break
+            try:
+                tracks.extend(self.search_wikimedia_tracks(q, limit=4))
+            except Exception:
+                pass
+            if len(tracks) >= 4:
+                break
+
+        # Also keep Wikimedia archival music candidates available if Openverse CDN fails download
+        if len(tracks) < 3:
+            try:
+                tracks.extend(self.search_wikimedia_tracks(query, limit=4))
+            except Exception:
+                pass
+
+        # Prefer CC0 (lowest attribution & Content-ID overhead), then Wikimedia CC-BY, then other CC-BY
         tracks.sort(
             key=lambda t: (
                 0 if t.get("license") == "cc0" else 1,

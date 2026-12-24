@@ -44,9 +44,7 @@ export default function ReviewQueuePage() {
     apiRequest<Array<Record<string, any>>>("/api/v1/reviews/queue")
       .then((rows) => {
         setQueue(rows);
-        if (rows[0] && !selectedId) {
-          setSelectedId(rows[0].id);
-        }
+        setSelectedId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
       })
       .catch(() => null);
   };
@@ -245,6 +243,22 @@ export default function ReviewQueuePage() {
     }
   };
 
+  const handleApproveScriptFromQueue = async () => {
+    if (!selectedId) return;
+    setErrMsg(null);
+    try {
+      await apiRequest(`/api/v1/productions/${selectedId}/approve-script`, {
+        method: "POST",
+        body: JSON.stringify({ use_mock: false }),
+      });
+      setMsg("Script approved. Autonomous video assembly, music, SFX, and QA queued.");
+      loadQueue();
+      loadDetail(selectedId);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "Failed to approve script.");
+    }
+  };
+
   const handleApproveStoryboardFromQueue = async () => {
     if (!selectedId) return;
     setErrMsg(null);
@@ -298,46 +312,48 @@ export default function ReviewQueuePage() {
   const latestUpload = detail?.youtube_uploads?.[0] || null;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-white">Supervised Review Queue</h1>
-        <p className="text-sm text-slate-400">
-          Mandatory Stage 1 (Production Approval) and Stage 2 (Public Publication Approval) gates.
-        </p>
+    <div className="max-w-[1600px] mx-auto space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-semibold text-white">Supervised Pre-Upload &amp; Publishing Gate</h1>
+          <p className="text-xs text-slate-400">
+            Inspect the finished video, royalty-free music rights, captions, metadata &amp; YouTube policy checks before upload.
+          </p>
+        </div>
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
           {msg}
         </div>
       )}
       {errMsg && (
-        <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
           {errMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="rounded-xl border border-studio-border bg-studio-surface p-4 space-y-2">
-          <h2 className="text-xs font-semibold uppercase text-slate-400">Awaiting Owner Action</h2>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className="xl:col-span-3 rounded-2xl border border-studio-border bg-studio-surface p-4 space-y-2.5">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Awaiting Owner Approval ({queue.length})</h2>
           {queue.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">No productions awaiting review.</p>
+            <p className="text-xs text-slate-500 py-6">No productions awaiting review.</p>
           ) : (
             queue.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setSelectedId(item.id)}
-                className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                className={`w-full text-left p-3 rounded-xl border transition-all ${
                   selectedId === item.id
-                    ? "border-studio-accent bg-studio-elevated"
-                    : "border-studio-border bg-studio-bg"
+                    ? "border-studio-accent ring-2 ring-studio-accent/35 bg-studio-elevated"
+                    : "border-studio-border bg-studio-bg hover:border-violet-400/50"
                 }`}
               >
-                <div className="text-sm font-medium text-white">{item.title}</div>
-                <div className="text-[11px] font-mono text-amber-300 mt-1">{item.state}</div>
+                <div className="text-sm font-medium text-white line-clamp-2">{item.title}</div>
+                <div className="text-[10px] font-mono text-violet-300 mt-1">{item.state}</div>
                 {item.state === "AWAITING_OWNER_ACTION" && (
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    {item.has_storyboard ? "Storyboard Checkpoint" : "Editorial Originality Hold"}
+                  <div className="text-[10px] text-amber-300 mt-0.5">
+                    {item.has_storyboard ? "Storyboard Checkpoint" : item.paused_reason?.startsWith("SCRIPT_APPROVAL") ? "Script Ready for Approval" : "Editorial Action Required"}
                   </div>
                 )}
               </button>
@@ -345,7 +361,7 @@ export default function ReviewQueuePage() {
           )}
         </div>
 
-        <div className="lg:col-span-2 rounded-xl border border-studio-border bg-studio-surface p-6 space-y-6">
+        <div className="xl:col-span-9 rounded-2xl border border-studio-border bg-studio-surface p-5 space-y-5">
           {!prod ? (
             <p className="text-sm text-slate-500">Select an item from the review queue to inspect.</p>
           ) : (
@@ -752,10 +768,18 @@ export default function ReviewQueuePage() {
                     {detail.storyboard ? (
                       <button
                         onClick={handleApproveStoryboardFromQueue}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        Approve Storyboard & Generate Media
+                        Approve Storyboard &amp; Generate Media
+                      </button>
+                    ) : activeScript ? (
+                      <button
+                        onClick={handleApproveScriptFromQueue}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/20"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Approve Script &amp; Auto-Produce Short
                       </button>
                     ) : (
                       <button
@@ -763,7 +787,7 @@ export default function ReviewQueuePage() {
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-medium text-white"
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        Override Editorial Hold & Write Script
+                        Override Editorial Hold &amp; Write Script
                       </button>
                     )}
                     <Link

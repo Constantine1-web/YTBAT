@@ -175,6 +175,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     real_free = FreeMediaProvider(settings=Settings(ffmpeg_bin="__nonexistent_ffmpeg__"))
     monkeypatch.setattr(real_free, "_try_pexels", lambda q, prefer_video=False, **_kw: None)
     monkeypatch.setattr(real_free, "_try_pixabay", lambda q, prefer_video=False, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_wikimedia_video", lambda q, **_kw: None)
     monkeypatch.setattr(real_free, "_try_wikimedia_commons", lambda q, **_kw: None)
     monkeypatch.setattr(real_free, "_try_openverse_images", lambda q, **_kw: None)
     offline_card = real_free.fetch_visual_for_scene("hidden signal", "data_viz", headline="TEST CARD")

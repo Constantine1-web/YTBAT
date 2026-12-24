@@ -128,6 +128,17 @@ class ScriptManualEditRequest(BaseModel):
     conclusion: str = Field(default="", max_length=800)
 
 
+class ApproveScriptRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    proposed_youtube_title: str | None = Field(default=None, max_length=100)
+    hook: str | None = Field(default=None, max_length=500)
+    context: str | None = Field(default=None, max_length=2000)
+    development: str | None = Field(default=None, max_length=2500)
+    supporting_facts: str | None = Field(default=None, max_length=2000)
+    conclusion: str | None = Field(default=None, max_length=800)
+    use_mock: bool = False
+
+
 def classify_visual_source_tier(asset: MediaAsset | None, rights: AssetRights | None = None) -> str:
     """Explicitly distinguish AI visuals, stock footage/photos, and degraded FFmpeg fallback cards."""
     if asset is None:
@@ -594,6 +605,118 @@ def update_production_metadata(
     db.commit()
     db.refresh(prod)
     return ProductionOut.model_validate(prod)
+
+
+@router.post("/{production_id}/approve-script")
+def approve_script_and_produce(
+    production_id: UUID,
+    payload: ApproveScriptRequest | None = None,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Approve the active script (applying any owner edits) and autonomously build the Short through QA."""
+    req = payload or ApproveScriptRequest()
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    if prod.state not in {
+        ProductionState.AWAITING_OWNER_ACTION.value,
+        ProductionState.SCRIPT_DEVELOPMENT.value,
+        ProductionState.STORYBOARD_GENERATION.value,
+        ProductionState.PAUSED.value,
+    }:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Production must be awaiting script approval or paused (currently {prod.state}).",
+        )
+
+    active_script = db.scalar(
+        select(ScriptVersion)
+        .where(ScriptVersion.production_id == prod.id, ScriptVersion.is_active.is_(True))
+        .order_by(ScriptVersion.version_number.desc())
+    )
+    if active_script is None:
+        raise HTTPException(status_code=404, detail="Active script not found for this production.")
+
+    if req.title and req.title.strip():
+        prod.title = req.title.strip()
+    if req.proposed_youtube_title and req.proposed_youtube_title.strip():
+        prod.proposed_youtube_title = req.proposed_youtube_title.strip()[:100]
+
+    edited_beats = [req.hook, req.context, req.development, req.supporting_facts, req.conclusion]
+    if any(b is not None for b in edited_beats):
+        parts = [
+            (req.hook if req.hook is not None else active_script.hook).strip(),
+            (req.context if req.context is not None else active_script.context).strip(),
+            (req.development if req.development is not None else active_script.development).strip(),
+            (req.supporting_facts if req.supporting_facts is not None else active_script.supporting_facts).strip(),
+            (req.conclusion if req.conclusion is not None else active_script.conclusion).strip(),
+        ]
+        changed = (
+            parts[0] != active_script.hook
+            or parts[1] != active_script.context
+            or parts[2] != active_script.development
+            or parts[3] != active_script.supporting_facts
+            or parts[4] != active_script.conclusion
+        )
+        if changed:
+            max_ver = db.scalar(
+                select(func.coalesce(func.max(ScriptVersion.version_number), 0)).where(
+                    ScriptVersion.production_id == prod.id
+                )
+            )
+            next_ver = int(max_ver or 0) + 1
+            db.execute(update(ScriptVersion).where(ScriptVersion.production_id == prod.id).values(is_active=False))
+            full_narration = " ".join(p for p in parts if p)
+            est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
+            active_script = ScriptVersion(
+                owner_user_id=owner.user_id,
+                production_id=prod.id,
+                version_number=next_ver,
+                hook=parts[0],
+                context=parts[1],
+                development=parts[2],
+                supporting_facts=parts[3],
+                conclusion=parts[4],
+                full_narration=full_narration,
+                scene_allocations=active_script.scene_allocations,
+                on_screen_text=active_script.on_screen_text,
+                pronunciation_notes=active_script.pronunciation_notes,
+                estimated_duration_sec=Decimal(str(est_dur)),
+                source_references=active_script.source_references,
+                is_active=True,
+                created_by="owner",
+            )
+            db.add(active_script)
+            db.flush()
+
+    validate_transition(prod.state, ProductionState.STORYBOARD_GENERATION)
+    prod.previous_state = prod.state
+    prod.state = ProductionState.STORYBOARD_GENERATION.value
+    prod.paused_reason = None
+    prod.last_error = None
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="script_approved_for_autopilot",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={"script_version": active_script.version_number, "skip_storyboard_pause": True},
+        )
+    )
+    db.commit()
+
+    job = PostgresJobQueue(db).enqueue(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        job_type="run_pipeline",
+        payload={"use_mock": req.use_mock, "skip_storyboard_pause": True},
+    )
+    return {
+        "status": "queued",
+        "state": prod.state,
+        "script_version": active_script.version_number,
+        "job_id": str(job.id),
+    }
 
 
 @router.post("/{production_id}/approve-storyboard")

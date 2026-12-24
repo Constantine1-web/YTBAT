@@ -45,6 +45,7 @@ services:
       DEV_AUTH_BYPASS: "false"
       LOCAL_MEDIA_DIRECTORY: /app/storage/media
       HF_HOME: /app/whisper_cache
+      HF_HUB_DISABLE_XET: "1"
     expose:
       - "8000"
     volumes:
@@ -72,6 +73,7 @@ services:
       DEV_AUTH_BYPASS: "false"
       LOCAL_MEDIA_DIRECTORY: /app/storage/media
       HF_HOME: /app/whisper_cache
+      HF_HUB_DISABLE_XET: "1"
     volumes:
       - ytbat_media:/app/storage
       - ytbat_whisper_cache:/app/whisper_cache

@@ -37,8 +37,7 @@ class ProductionOrchestrator:
         validate_transition(production.state, target)
         production.previous_state = production.state
         production.state = target.value
-        if reason:
-            production.paused_reason = reason
+        production.paused_reason = reason
         self.db.add(
             AuditLog(
                 owner_user_id=production.owner_user_id,
@@ -107,6 +106,11 @@ class ProductionOrchestrator:
         use_mock: bool = False,
         job_payload: dict | None = None,
     ) -> None:
+        payload = job_payload or {}
+        autopilot = bool(payload.get("autopilot", False))
+        skip_storyboard_pause = bool(payload.get("skip_storyboard_pause", False))
+        editorial_guidance = ""
+
         if production.state == ProductionState.IDEA_CREATED.value:
             self.transition_state(production, ProductionState.RESEARCHING)
 
@@ -117,19 +121,33 @@ class ProductionOrchestrator:
         if production.state == ProductionState.EDITORIAL_EVALUATION.value:
             assessment = EditorialIntelligenceWorker(self.db, use_mock=use_mock).evaluate(production, channel)
             if assessment.verdict != "approved":
-                self.transition_state(
-                    production,
-                    ProductionState.AWAITING_OWNER_ACTION,
-                    reason=f"Editorial originality score {assessment.total_score}/100 ({assessment.verdict}). Review required.",
+                can_auto_sharpen = (
+                    autopilot
+                    and assessment.verdict == "requires_improvement"
+                    and "overlap" not in assessment.rationale.lower()
                 )
-                return
+                if not can_auto_sharpen:
+                    self.transition_state(
+                        production,
+                        ProductionState.AWAITING_OWNER_ACTION,
+                        reason=f"Editorial originality score {assessment.total_score}/100 ({assessment.verdict}). Review required.",
+                    )
+                    return
+                editorial_guidance = f"Sharpen investigative commentary to address editorial note: {assessment.rationale}"
             self.transition_state(production, ProductionState.SCRIPT_DEVELOPMENT)
 
         if production.state == ProductionState.SCRIPT_DEVELOPMENT.value:
-            revision_notes = str((job_payload or {}).get("revision_notes") or "").strip()
+            revision_notes = str(payload.get("revision_notes") or editorial_guidance or "").strip()
             ScriptwriterWorker(self.db, use_mock=use_mock).generate_script(
                 production, channel, revision_notes=revision_notes
             )
+            if autopilot:
+                self.transition_state(
+                    production,
+                    ProductionState.AWAITING_OWNER_ACTION,
+                    reason="SCRIPT_APPROVAL: AI topic & script ready — review script and approve to auto-produce Short.",
+                )
+                return
             self.transition_state(production, ProductionState.STORYBOARD_GENERATION)
 
         if production.state == ProductionState.STORYBOARD_GENERATION.value:
@@ -143,7 +161,7 @@ class ProductionOrchestrator:
                 raise RuntimeError("Active script missing after script development.")
             VisualDirectorWorker(self.db, use_mock=use_mock).create_storyboard(production, channel, script)
 
-            if channel.require_storyboard_approval:
+            if channel.require_storyboard_approval and not skip_storyboard_pause:
                 self.transition_state(
                     production,
                     ProductionState.AWAITING_OWNER_ACTION,

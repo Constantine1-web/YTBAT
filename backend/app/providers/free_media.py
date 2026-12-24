@@ -317,6 +317,109 @@ class FreeMediaProvider:
                 )
         return None
 
+    def _try_wikimedia_video(
+        self,
+        queries: list[str],
+        exclude_urls: set[str] | None = None,
+    ) -> FreeVisualResult | None:
+        """Fetch cleared public-domain / CC0 / CC-BY archival video clips from Wikimedia Commons."""
+        excluded = exclude_urls or set()
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+
+        for q in [qq.strip() for qq in queries if qq and qq.strip()][:3]:
+            try:
+                resp = httpx.get(
+                    WIKIMEDIA_COMMONS_API,
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": f"filetype:video {q}",
+                        "gsrnamespace": 6,
+                        "gsrlimit": 6,
+                        "prop": "imageinfo",
+                        "iiprop": "url|mime|size|extmetadata",
+                        "format": "json",
+                    },
+                    headers=headers,
+                    timeout=12.0,
+                )
+                resp.raise_for_status()
+            except Exception:
+                continue
+
+            pages = resp.json().get("query", {}).get("pages", {}) or {}
+            sorted_pages = sorted(pages.values(), key=lambda p: p.get("index", 999))
+            for page in sorted_pages:
+                infos = page.get("imageinfo") or []
+                if not infos:
+                    continue
+                info = infos[0]
+                mime = str(info.get("mime") or "").lower()
+                if mime not in {"video/mp4", "video/webm", "video/ogg", "application/ogg"}:
+                    continue
+                title_clean = str(page.get("title", "")).replace("File:", "").rsplit(".", 1)[0][:80]
+                if any(bad in title_clean.lower() for bad in ("screenshot", "screencast", "cursor", "tutorial", "wikipedia", "animation_of")):
+                    continue
+                width = int(info.get("width") or 0)
+                height = int(info.get("height") or 0)
+                size = int(info.get("size") or 0)
+                if width < 640 or height < 360 or size < 80_000 or size > 18_000_000:
+                    continue
+                vid_url = str(info.get("url") or "")
+                if not vid_url or vid_url in excluded:
+                    continue
+
+                meta = info.get("extmetadata") or {}
+                lic_short = _strip_html((meta.get("LicenseShortName") or {}).get("value", ""))
+                lic_low = lic_short.lower()
+                if not lic_low or NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+                    continue
+                is_pd = ("public domain" in lic_low) or ("cc0" in lic_low) or lic_low.startswith("pd")
+                is_cc_by = ("cc by" in lic_low) or ("cc-by" in lic_low)
+                if not (is_pd or is_cc_by):
+                    continue
+
+                try:
+                    dl = httpx.get(vid_url, follow_redirects=True, headers=headers, timeout=20.0)
+                    dl.raise_for_status()
+                except Exception:
+                    continue
+                if len(dl.content) < 40_000 or len(dl.content) > 20_000_000:
+                    continue
+                dl_mime = dl.headers.get("content-type", mime).split(";")[0].strip().lower()
+                if "webm" in dl_mime or vid_url.lower().endswith(".webm"):
+                    ext = "webm"
+                elif "mp4" in dl_mime or vid_url.lower().endswith(".mp4"):
+                    ext = "mp4"
+                else:
+                    ext = "ogv"
+
+                artist = _strip_html((meta.get("Artist") or {}).get("value", ""))[:80] or "Wikimedia Commons Archive"
+                lic_url = str((meta.get("LicenseUrl") or {}).get("value", "")) or str(info.get("descriptionurl") or "")
+
+                if exclude_urls is not None:
+                    exclude_urls.add(vid_url)
+
+                return FreeVisualResult(
+                    media_bytes=dl.content,
+                    asset_type="stock_video",
+                    mime_type=dl_mime if dl_mime != "application/octet-stream" else mime,
+                    ext=ext,
+                    width=width,
+                    height=height,
+                    provider="wikimedia_commons",
+                    model="commons-archival-video",
+                    source_type="public_domain" if is_pd else "explicitly_licensed",
+                    licensor_name=artist,
+                    license_name=lic_short or ("Public Domain" if is_pd else "CC-BY"),
+                    license_url=lic_url or None,
+                    attribution_required=not is_pd,
+                    attribution_text=(
+                        None if is_pd else f'"{title_clean}" by {artist} ({lic_short}, Wikimedia Commons)'
+                    ),
+                )
+        return None
+
     def _try_wikimedia_commons(
         self,
         queries: list[str],
@@ -511,7 +614,7 @@ class FreeMediaProvider:
     ) -> FreeVisualResult:
         """Resolve real commercial-use media at $0 cost: Pexels -> Pixabay -> Wikimedia Commons -> Curated Openverse -> Clean Card."""
         query = extract_visual_keywords(prompt, fallback_topic)
-        prefer_video = visual_type in {"ai_video", "licensed_stock"}
+        prefer_video = visual_type in {"ai_video", "licensed_stock"} or (scene_index % 2 == 0)
 
         # Build prioritized archival queries blending scene keywords with verified research entities
         wiki_queries: list[str] = [query]
@@ -522,12 +625,20 @@ class FreeMediaProvider:
                 if eq and eq.lower() not in {wq.lower() for wq in wiki_queries}:
                     wiki_queries.append(eq)
 
-        for fetcher in (
+        fetchers = [
             lambda: self._try_pexels(query, prefer_video=prefer_video),
             lambda: self._try_pixabay(query, prefer_video=prefer_video),
-            lambda: self._try_wikimedia_commons(wiki_queries, exclude_urls=exclude_urls),
-            lambda: self._try_openverse_images(query, exclude_urls=exclude_urls),
-        ):
+        ]
+        if prefer_video:
+            fetchers.append(lambda: self._try_wikimedia_video(wiki_queries, exclude_urls=exclude_urls))
+        fetchers.extend(
+            [
+                lambda: self._try_wikimedia_commons(wiki_queries, exclude_urls=exclude_urls),
+                lambda: self._try_openverse_images(query, exclude_urls=exclude_urls),
+            ]
+        )
+
+        for fetcher in fetchers:
             try:
                 res = fetcher()
                 if res is not None:

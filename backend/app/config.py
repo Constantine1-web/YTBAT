@@ -43,8 +43,11 @@ class Settings(BaseSettings):
     google_genai_use_vertexai: Literal["auto", "true", "false"] = "false"
     google_cloud_project: str = ""
     google_cloud_location: str = "us-central1"
-    gemini_text_model: str = "gemini-3.5-flash"
-    gemini_reasoning_model: str = "gemini-3.5-flash"
+    gemini_text_model: str = "gemini-3.5-flash-lite"
+    gemini_reasoning_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_models: str = (
+        "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.5-flash"
+    )
     openai_compat_base_url: str = "https://api.groq.com/openai/v1"
     openai_compat_api_key: str = ""
     openai_compat_model: str = "openai/gpt-oss-120b"

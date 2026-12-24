@@ -23,15 +23,21 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: ytbat-backend
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     env_file:
       - .env
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ytbat}
       LOCAL_MEDIA_DIRECTORY: /app/storage/media
+      HF_HOME: /app/whisper_cache
+      HF_HUB_DISABLE_XET: "1"
     ports:
       - "8000:8000"
     volumes:
       - ./storage:/app/storage
+      - ytbat_whisper_cache:/app/whisper_cache
     restart: unless-stopped
 
   worker:
@@ -40,13 +46,19 @@ services:
       dockerfile: Dockerfile
     container_name: ytbat-worker
     command: ["python", "-m", "app.queue.runner"]
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     env_file:
       - .env
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ytbat}
       LOCAL_MEDIA_DIRECTORY: /app/storage/media
+      HF_HOME: /app/whisper_cache
+      HF_HUB_DISABLE_XET: "1"
     volumes:
       - ./storage:/app/storage
+      - ytbat_whisper_cache:/app/whisper_cache
     restart: unless-stopped
 
   frontend:
@@ -72,3 +84,4 @@ services:
 
 volumes:
   pg_data:
+  ytbat_whisper_cache:

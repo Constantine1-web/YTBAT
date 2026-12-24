@@ -141,6 +141,7 @@ def reject_idea(
 def start_production_from_idea(
     idea_id: UUID,
     use_mock: bool = False,
+    autopilot: bool = False,
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> StartProductionResponse:
@@ -173,7 +174,7 @@ def start_production_from_idea(
             action="production_started",
             resource_type="production",
             resource_id=str(production.id),
-            details={"idea_id": str(idea.id), "title": production.title},
+            details={"idea_id": str(idea.id), "title": production.title, "autopilot": autopilot},
         )
     )
     db.commit()
@@ -183,7 +184,7 @@ def start_production_from_idea(
         owner_user_id=owner.user_id,
         production_id=production.id,
         job_type="run_pipeline",
-        payload={"use_mock": use_mock},
+        payload={"use_mock": use_mock, "autopilot": autopilot},
         idempotency_key=f"start:{production.id}",
     )
     return StartProductionResponse(production_id=production.id, job_id=job.id, state=production.state)

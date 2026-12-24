@@ -71,6 +71,7 @@ class EditorialIntelligenceWorker:
                     .where(
                         Production.owner_user_id == production.owner_user_id,
                         Production.id != production.id,
+                        Production.state.not_in(["FAILED", "CANCELLED"]),
                     )
                     .order_by(Production.created_at.desc())
                     .limit(20)
