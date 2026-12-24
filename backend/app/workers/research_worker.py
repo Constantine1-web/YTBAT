@@ -101,7 +101,9 @@ class ResearchWorker:
                         "exchars": 1200,
                         "format": "json",
                     },
-                    headers={"User-Agent": "YouTubeAutomationStudio/0.1 (research-worker)"},
+                    headers={
+                        "User-Agent": "YouTubeAutomationStudio/0.1 (https://github.com/Constantine1-web/YTBAT; python-httpx)"
+                    },
                     timeout=10.0,
                 )
                 resp.raise_for_status()

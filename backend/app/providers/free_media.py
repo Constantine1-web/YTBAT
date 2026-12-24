@@ -288,14 +288,25 @@ class FreeMediaProvider:
         return None
 
     def _try_openverse_images(self, query: str) -> FreeVisualResult | None:
+        headers = {"User-Agent": "YouTubeAutomationStudio/0.1 (https://github.com/Constantine1-web/YTBAT; python-httpx)"}
         resp = httpx.get(
             "https://api.openverse.org/v1/images/",
             params={"q": query, "license": "cc0,by", "license_type": "commercial", "page_size": 5},
-            headers={"User-Agent": "YouTubeAutomationStudio/0.1 (free-media-fetcher)"},
+            headers=headers,
             timeout=12.0,
         )
         resp.raise_for_status()
-        for item in resp.json().get("results", []):
+        results = resp.json().get("results", [])
+        if not results and len(query.split()) > 2:
+            resp = httpx.get(
+                "https://api.openverse.org/v1/images/",
+                params={"q": " ".join(query.split()[:2]), "license": "cc0,by", "license_type": "commercial", "page_size": 5},
+                headers=headers,
+                timeout=12.0,
+            )
+            resp.raise_for_status()
+            results = resp.json().get("results", [])
+        for item in results:
             lic = str(item.get("license", "")).lower()
             if lic not in {"cc0", "by"}:
                 continue

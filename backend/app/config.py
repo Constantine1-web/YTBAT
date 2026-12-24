@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     # LLM provider ('google_gemini' for AI Studio/Vertex, or 'openai_compat' for Groq/OpenRouter/Ollama)
     llm_provider: Literal["google_gemini", "openai_compat"] = "google_gemini"
     google_api_key: str = ""
-    google_genai_use_vertexai: Literal["auto", "true", "false"] = "auto"
+    google_genai_use_vertexai: Literal["auto", "true", "false"] = "false"
     google_cloud_project: str = ""
     google_cloud_location: str = "us-central1"
     gemini_text_model: str = "gemini-3.5-flash"
