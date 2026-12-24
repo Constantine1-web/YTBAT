@@ -2,7 +2,10 @@
 
 from datetime import datetime, timezone
 import hashlib
+import logging
 import re
+import shutil
+import subprocess
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -11,6 +14,8 @@ from app.config import Settings, get_settings
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, AssetRights, MediaAsset, Production, ScriptVersion
 from app.providers.storage_r2 import get_storage_provider
+
+logger = logging.getLogger("ytbat.caption_worker")
 
 # YouTube Shorts safe-zone ASS defaults (1080x1920 canvas; MarginV=340 clears bottom Shorts UI)
 DEFAULT_ASS_FONT = "Liberation Sans"
@@ -307,6 +312,36 @@ class CaptionWorker:
             return []
         return build_word_beats(words, max_words=3, max_chars=24)
 
+    def _decode_audio_pcm_16k(self, audio_path: str):
+        """Decode audio to 16kHz mono float32 PCM via FFmpeg, bypassing PyAV version drift in faster-whisper."""
+        if shutil.which(self.settings.ffmpeg_bin) is None:
+            return None
+        try:
+            import numpy as np
+        except ImportError:
+            return None
+        proc = subprocess.run(
+            [
+                self.settings.ffmpeg_bin,
+                "-v",
+                "error",
+                "-i",
+                audio_path,
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        if not proc.stdout:
+            return None
+        return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
     def generate_captions(
         self,
         production: Production,
@@ -329,6 +364,7 @@ class CaptionWorker:
 
         segments: list[dict[str, Any]] = []
         engine_used = "script_forced_alignment"
+        fallback_reason: str | None = None
         try:
             audio_path = self.storage.get_local_path(audio_asset.storage_key)
             if use_faster_whisper:
@@ -340,7 +376,9 @@ class CaptionWorker:
                         device=self.settings.faster_whisper_device,
                         compute_type="int8",
                     )
-                    fw_segments, _info = model.transcribe(audio_path, word_timestamps=True)
+                    audio_input = self._decode_audio_pcm_16k(audio_path)
+                    transcribe_target = audio_input if audio_input is not None else audio_path
+                    fw_segments, _info = model.transcribe(transcribe_target, word_timestamps=True)
                     collected_words: list[dict[str, Any]] = []
                     for seg in fw_segments:
                         seg_words = getattr(seg, "words", None) or []
@@ -362,7 +400,13 @@ class CaptionWorker:
                     if collected_words:
                         segments = build_word_beats(collected_words, max_words=3, max_chars=24)
                         engine_used = "faster_whisper_word_beats"
-                except ImportError:
+                except Exception as fw_exc:
+                    fallback_reason = f"{type(fw_exc).__name__}: {str(fw_exc)[:240]}"
+                    logger.warning(
+                        "Faster-Whisper failed for production %s (%s); falling back to script_forced_alignment.",
+                        production.id,
+                        fallback_reason,
+                    )
                     segments = []
 
             if not segments:
@@ -432,6 +476,7 @@ class CaptionWorker:
                 "format": "ass",
                 "segment_count": len(segments),
                 "asset_id": str(cap_asset.id),
+                "fallback_reason": fallback_reason,
             }
             self.db.commit()
             self.db.refresh(cap_asset)

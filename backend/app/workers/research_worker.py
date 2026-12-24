@@ -188,6 +188,8 @@ class ResearchWorker:
 
             # Cross-reference claims using LLM over strictly retrieved source extracts
             llm = get_llm_provider(use_mock=self.use_mock)
+            run.provider = llm.provider_name
+            run.model = llm.model_name
             cost_engine = CostEngine(self.db)
             estimate = cost_engine.check_preflight_budget(
                 owner_user_id=production.owner_user_id,
@@ -203,6 +205,7 @@ class ResearchWorker:
                 {"id": str(s.id), "title": s.title, "url": s.url, "extract": s.summary}
                 for s in saved_sources
             ]
+            usage_k_tokens = 1.0
             if self.use_mock:
                 claims_payload = [
                     {
@@ -240,6 +243,7 @@ class ResearchWorker:
                 )
                 parsed = res.parsed_json if isinstance(res.parsed_json, dict) else json.loads(res.text)
                 claims_payload = parsed.get("claims", [])
+                usage_k_tokens = max(0.1, (res.input_tokens + res.output_tokens) / 1000.0)
 
             valid_ids = {str(s.id) for s in saved_sources}
             saved_claims: list[FactualClaim] = []
@@ -267,11 +271,11 @@ class ResearchWorker:
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                usage_units=1.0,
+                usage_units=usage_k_tokens,
                 unit_type="1k_tokens",
                 estimated_cost_usd=estimate.estimated_cost_usd,
                 credit_bucket=estimate.credit_bucket,
-                is_estimated=True,
+                is_estimated=estimate.is_estimated,
             )
 
             run.status = "completed"
@@ -280,8 +284,13 @@ class ResearchWorker:
             self.db.commit()
             return saved_sources, saved_claims
         except Exception as exc:
-            run.status = "failed"
-            run.completed_at = datetime.now(timezone.utc)
-            run.error_message = str(exc)
-            self.db.commit()
+            # Roll back uncommitted ResearchSource rows so a failed run never strands 0-claim sources
+            run_id = run.id
+            self.db.rollback()
+            failed_run = self.db.get(AgentRun, run_id)
+            if failed_run is not None:
+                failed_run.status = "failed"
+                failed_run.completed_at = datetime.now(timezone.utc)
+                failed_run.error_message = str(exc)
+                self.db.commit()
             raise

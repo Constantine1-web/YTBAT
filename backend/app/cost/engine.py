@@ -140,6 +140,17 @@ class CostEngine:
             total += Decimal(str(cost))
         return total
 
+    def _is_ai_studio_free_tier(self, provider: str, operation_type: str) -> bool:
+        """Recognize Google AI Studio Developer API free-tier Gemini text calls ($0 direct charge)."""
+        if provider != "google_gemini" or operation_type != "text_generation":
+            return False
+        raw_flag = str(self.settings.google_genai_use_vertexai or "false").strip().lower()
+        if raw_flag == "true":
+            return False
+        if raw_flag == "false":
+            return True
+        return not (self.settings.google_api_key or "").strip().startswith("AQ.")
+
     def estimate_operation(
         self,
         owner_user_id: UUID,
@@ -150,6 +161,18 @@ class CostEngine:
     ) -> PreflightEstimate:
         """Estimate cost using configurable pricing records and free monthly allowances."""
         units = Decimal(str(expected_units))
+        if self._is_ai_studio_free_tier(provider, operation_type):
+            return PreflightEstimate(
+                provider=provider,
+                model=model,
+                operation_type=operation_type,
+                expected_units=units,
+                unit_type="1k_tokens",
+                estimated_cost_usd=Decimal("0"),
+                credit_bucket="free_tier",
+                is_estimated=False,
+                within_free_allowance=True,
+            )
         pricing = get_pricing_record(self.db, provider, model, operation_type)
         if pricing is None:
             return PreflightEstimate(

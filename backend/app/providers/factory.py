@@ -36,11 +36,13 @@ def get_video_provider(
     model_name: str | None = None,
     settings: Settings | None = None,
     use_mock: bool = False,
+    enabled_override: bool | None = None,
 ) -> VideoGenerationProvider:
     if use_mock:
         return MockVideoProvider()
     cfg = settings or get_settings()
-    if not cfg.video_generation_enabled:
+    video_enabled = cfg.video_generation_enabled if enabled_override is None else enabled_override
+    if not video_enabled:
         raise PaidIntegrationDisabledError("video_generation (VIDEO_GENERATION_ENABLED=false)")
     target = provider_name or cfg.video_provider
     if target == "google_veo":
@@ -52,18 +54,28 @@ def get_video_provider(
     return GeminiOmniVideoProvider(model_name=model_name, settings=cfg)
 
 
-def get_image_provider(model_name: str | None = None, settings: Settings | None = None, use_mock: bool = False) -> ImageGenerationProvider:
+def get_image_provider(
+    model_name: str | None = None,
+    settings: Settings | None = None,
+    use_mock: bool = False,
+    enabled_override: bool | None = None,
+) -> ImageGenerationProvider:
     if use_mock:
         return MockImageProvider()
     cfg = settings or get_settings()
-    if not cfg.image_generation_enabled:
+    image_enabled = cfg.image_generation_enabled if enabled_override is None else enabled_override
+    if not image_enabled:
         raise PaidIntegrationDisabledError("image_generation (IMAGE_GENERATION_ENABLED=false)")
     from app.providers.image_gemini import GeminiImageProvider
 
     return GeminiImageProvider(model_name=model_name, settings=cfg)
 
 
-def get_voice_provider(settings: Settings | None = None, use_mock: bool = False) -> VoiceProvider:
+def get_voice_provider(
+    settings: Settings | None = None,
+    use_mock: bool = False,
+    tts_enabled_override: bool | None = None,
+) -> VoiceProvider:
     if use_mock:
         return MockVoiceProvider()
     cfg = settings or get_settings()
@@ -71,7 +83,8 @@ def get_voice_provider(settings: Settings | None = None, use_mock: bool = False)
         from app.providers.voice_edge import EdgeTTSProvider
 
         return EdgeTTSProvider(settings=cfg)
-    if not cfg.google_cloud_tts_enabled:
+    tts_enabled = cfg.google_cloud_tts_enabled if tts_enabled_override is None else tts_enabled_override
+    if not tts_enabled:
         raise PaidIntegrationDisabledError("google_cloud_tts (GOOGLE_CLOUD_TTS_ENABLED=false)")
     from app.providers.image_gemini import GoogleCloudTTSProvider
 

@@ -1,7 +1,10 @@
 """Google Gemini API adapter using the official google-genai SDK with strict Structured Outputs."""
 
 import json
+import logging
+import random
 import re
+import time
 from typing import Any
 
 from google.genai import types
@@ -10,6 +13,34 @@ from pydantic import BaseModel
 from app.config import Settings, get_settings
 from app.providers.genai_client import build_genai_client
 from app.providers.interfaces import LLMResult
+
+logger = logging.getLogger("ytbat.gemini_llm")
+
+TRANSIENT_ERROR_MARKERS = (
+    "503",
+    "unavailable",
+    "high demand",
+    "429",
+    "resource_exhausted",
+    "rate limit",
+    "deadline_exceeded",
+    "500",
+    "internal",
+    "overloaded",
+    "temporarily",
+    "server disconnected",
+    "remoteprotocolerror",
+    "connection reset",
+    "readtimeout",
+    "connecterror",
+)
+
+
+def _is_transient_llm_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    msg = f"{type(exc).__name__} {exc}".lower()
+    return any(marker in msg for marker in TRANSIENT_ERROR_MARKERS)
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -26,9 +57,17 @@ class GeminiLLMProvider:
     provider_name = "google_gemini"
     is_mock = False
 
-    def __init__(self, model_name: str | None = None, settings: Settings | None = None):
+    def __init__(
+        self,
+        model_name: str | None = None,
+        settings: Settings | None = None,
+        max_retries: int = 3,
+        base_backoff_sec: float = 2.0,
+    ):
         self.settings = settings or get_settings()
         self.model_name = model_name or self.settings.gemini_text_model
+        self.max_retries = max(1, int(max_retries))
+        self.base_backoff_sec = max(0.1, float(base_backoff_sec))
         if not self.settings.google_api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for live GeminiLLMProvider.")
         self.client = build_genai_client(self.settings)
@@ -51,11 +90,33 @@ class GeminiLLMProvider:
             if is_pydantic_schema or has_structured_dict_schema:
                 config_kwargs["response_schema"] = response_schema
 
-        response = self.client.models.generate_content(
-            model=self.model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(**config_kwargs) if config_kwargs else None,
-        )
+        gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+        response = None
+        last_exc: Exception | None = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model_name,
+                    contents=prompt,
+                    config=gen_config,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= self.max_retries or not _is_transient_llm_error(exc):
+                    raise
+                delay = self.base_backoff_sec * (2 ** (attempt - 1)) + random.uniform(0.0, 0.5)
+                logger.warning(
+                    "Transient Gemini error on attempt %d/%d (%s); retrying in %.2fs",
+                    attempt,
+                    self.max_retries,
+                    type(exc).__name__,
+                    delay,
+                )
+                time.sleep(delay)
+
+        if response is None and last_exc is not None:
+            raise last_exc
         text = response.text or ""
         parsed: dict[str, Any] | list[Any] | None = None
         if response_schema is not None and text.strip():

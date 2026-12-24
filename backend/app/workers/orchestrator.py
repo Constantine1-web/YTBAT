@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.state_machine import ProductionState, validate_transition
+from app.core.state_machine import PIPELINE_STATES, ProductionState, validate_transition
 from app.db.models import (
     AuditLog,
     ChannelProfile,
@@ -64,9 +64,22 @@ class ProductionOrchestrator:
         if channel is None:
             raise RuntimeError("Channel profile not found for production.")
 
+        # Recover cleanly when PostgreSQL queue auto-retries a job after a transient failure
+        if (
+            production.state == ProductionState.FAILED.value
+            and production.previous_state
+            and production.previous_state in {s.value for s in PIPELINE_STATES}
+            and job.job_type in {"run_pipeline", "resume_after_storyboard", "rebuild_edit"}
+        ):
+            self.transition_state(production, ProductionState(production.previous_state))
+            production.last_error = None
+            self.db.commit()
+
         try:
             if job.job_type == "run_pipeline":
-                self._run_to_storyboard_or_final(production, channel, use_mock=use_mock)
+                self._run_to_storyboard_or_final(
+                    production, channel, use_mock=use_mock, job_payload=job.payload
+                )
             elif job.job_type == "resume_after_storyboard":
                 self._run_media_to_qa(production, channel, use_mock=use_mock)
             elif job.job_type == "regenerate_scene":
@@ -80,19 +93,28 @@ class ProductionOrchestrator:
                 YouTubeService(self.db, use_mock=use_mock).poll_processing_status(production.id)
         except Exception as exc:
             if production.state not in {ProductionState.BUDGET_EXCEEDED.value, ProductionState.CANCELLED.value}:
-                production.previous_state = production.state
+                if production.state != ProductionState.FAILED.value:
+                    production.previous_state = production.state
                 production.state = ProductionState.FAILED.value
                 production.last_error = str(exc)[:2000]
                 self.db.commit()
             raise
 
-    def _run_to_storyboard_or_final(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
+    def _run_to_storyboard_or_final(
+        self,
+        production: Production,
+        channel: ChannelProfile,
+        use_mock: bool = False,
+        job_payload: dict | None = None,
+    ) -> None:
         if production.state == ProductionState.IDEA_CREATED.value:
             self.transition_state(production, ProductionState.RESEARCHING)
-            ResearchWorker(self.db, use_mock=use_mock).run(production)
 
         if production.state == ProductionState.RESEARCHING.value:
+            ResearchWorker(self.db, use_mock=use_mock).run(production)
             self.transition_state(production, ProductionState.EDITORIAL_EVALUATION)
+
+        if production.state == ProductionState.EDITORIAL_EVALUATION.value:
             assessment = EditorialIntelligenceWorker(self.db, use_mock=use_mock).evaluate(production, channel)
             if assessment.verdict != "approved":
                 self.transition_state(
@@ -101,13 +123,16 @@ class ProductionOrchestrator:
                     reason=f"Editorial originality score {assessment.total_score}/100 ({assessment.verdict}). Review required.",
                 )
                 return
-
-        if production.state == ProductionState.EDITORIAL_EVALUATION.value:
             self.transition_state(production, ProductionState.SCRIPT_DEVELOPMENT)
-            ScriptwriterWorker(self.db, use_mock=use_mock).generate_script(production, channel)
 
         if production.state == ProductionState.SCRIPT_DEVELOPMENT.value:
+            revision_notes = str((job_payload or {}).get("revision_notes") or "").strip()
+            ScriptwriterWorker(self.db, use_mock=use_mock).generate_script(
+                production, channel, revision_notes=revision_notes
+            )
             self.transition_state(production, ProductionState.STORYBOARD_GENERATION)
+
+        if production.state == ProductionState.STORYBOARD_GENERATION.value:
             script = self.db.scalar(
                 select(ScriptVersion).where(
                     ScriptVersion.production_id == production.id,
@@ -125,8 +150,15 @@ class ProductionOrchestrator:
                     reason="Storyboard ready for owner inspection prior to media generation.",
                 )
                 return
+            self.transition_state(production, ProductionState.MEDIA_GENERATION)
 
-        self._run_media_to_qa(production, channel, use_mock=use_mock)
+        if production.state in {
+            ProductionState.MEDIA_GENERATION.value,
+            ProductionState.AUDIO_PRODUCTION.value,
+            ProductionState.VIDEO_EDITING.value,
+            ProductionState.QUALITY_ASSURANCE.value,
+        }:
+            self._run_media_to_qa(production, channel, use_mock=use_mock)
 
     def _run_media_to_qa(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
         from app.workers.video_worker import VideoGenerationWorker
@@ -164,8 +196,17 @@ class ProductionOrchestrator:
 
         if production.state == ProductionState.AUDIO_PRODUCTION.value:
             audio_asset = AudioWorker(self.db, use_mock=use_mock).generate_narration(production, channel, script)
+            # Transcribe clean voice-only narration (without background music interference) when available
+            clean_narration = self.db.scalar(
+                select(MediaAsset)
+                .where(
+                    MediaAsset.production_id == production.id,
+                    MediaAsset.asset_type == "narration_audio",
+                )
+                .order_by(MediaAsset.created_at.desc())
+            )
             cap_asset, _segs = CaptionWorker(self.db).generate_captions(
-                production, script, audio_asset, use_faster_whisper=not use_mock
+                production, script, clean_narration or audio_asset, use_faster_whisper=not use_mock
             )
             self.transition_state(production, ProductionState.VIDEO_EDITING)
         else:

@@ -1,6 +1,12 @@
 """Google OAuth 2.0 flow and encrypted token persistence for YouTube Data API v3."""
 
+import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import os
+import secrets
+import time
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -29,6 +35,76 @@ class YouTubeOAuthManager:
     def __init__(self, db: Session, settings: Settings | None = None):
         self.db = db
         self.settings = settings or get_settings()
+
+    def _state_signing_key(self) -> bytes:
+        seed = (
+            self.settings.token_encryption_key.strip()
+            or self.settings.supabase_jwt_secret.strip()
+            or f"{self.settings.dev_owner_user_id}:{os.getenv('COMPUTERNAME', 'local-dev')}"
+        )
+        return hashlib.sha256(f"ytbat-oauth-state:{seed}".encode("utf-8")).digest()
+
+    def issue_oauth_state(self, owner_user_id: UUID) -> str:
+        """Issue a signed, single-use CSRF state token bound to owner_user_id and timestamp."""
+        issued_at = int(time.time())
+        nonce = secrets.token_urlsafe(16)
+        payload = f"{owner_user_id}:{issued_at}:{nonce}"
+        sig = hmac.new(self._state_signing_key(), payload.encode("utf-8"), hashlib.sha256).digest()
+        sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+        return f"{payload}.{sig_b64}"
+
+    def verify_and_consume_oauth_state(
+        self,
+        owner_user_id: UUID,
+        state: str,
+        max_age_sec: int = 900,
+    ) -> None:
+        """Validate HMAC signature, owner binding, expiration, and single-use replay protection."""
+        raw = (state or "").strip()
+        if "." not in raw:
+            raise ValueError("Missing or malformed OAuth CSRF state token.")
+        payload, sig_b64 = raw.rsplit(".", 1)
+        expected_sig = hmac.new(self._state_signing_key(), payload.encode("utf-8"), hashlib.sha256).digest()
+        expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+        if not hmac.compare_digest(sig_b64, expected_b64):
+            raise ValueError("Invalid OAuth CSRF state signature.")
+
+        parts = payload.split(":")
+        if len(parts) != 3:
+            raise ValueError("Malformed OAuth CSRF state payload.")
+        state_owner_str, issued_str, nonce = parts
+        if state_owner_str != str(owner_user_id):
+            raise ValueError("OAuth CSRF state does not match authenticated owner.")
+        try:
+            issued_at = int(issued_str)
+        except ValueError as exc:
+            raise ValueError("Invalid OAuth CSRF state timestamp.") from exc
+
+        now_ts = int(time.time())
+        if issued_at > now_ts + 30 or (now_ts - issued_at) > max_age_sec:
+            raise ValueError("OAuth CSRF state token has expired; please restart YouTube connection.")
+
+        already_used = self.db.scalar(
+            select(AuditLog.id).where(
+                AuditLog.owner_user_id == owner_user_id,
+                AuditLog.action == "youtube_oauth_state_consumed",
+                AuditLog.resource_id == nonce,
+            )
+        )
+        if already_used is not None:
+            raise ValueError("OAuth CSRF state token has already been used.")
+
+        self.db.add(
+            AuditLog(
+                owner_user_id=owner_user_id,
+                actor="owner",
+                action="youtube_oauth_state_consumed",
+                resource_type="oauth_state",
+                resource_id=nonce,
+                details={"issued_at": issued_at},
+            )
+        )
+        self.db.commit()
 
     def build_authorization_url(self, state: str) -> str:
         if not self.settings.youtube_client_id or not self.settings.youtube_redirect_uri:

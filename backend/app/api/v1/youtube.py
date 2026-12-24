@@ -1,7 +1,6 @@
 """YouTube OAuth connection, private upload, processing status polling, and gated public publishing."""
 
 from datetime import datetime
-import secrets
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -20,6 +19,7 @@ router = APIRouter(prefix="/youtube", tags=["youtube"])
 
 class OAuthCallbackRequest(BaseModel):
     code: str
+    state: str
 
 
 class PublishRequest(BaseModel):
@@ -53,8 +53,9 @@ def start_youtube_oauth(
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict:
-    state = f"{owner.user_id}:{secrets.token_urlsafe(16)}"
-    url = YouTubeOAuthManager(db).build_authorization_url(state=state)
+    mgr = YouTubeOAuthManager(db)
+    state = mgr.issue_oauth_state(owner.user_id)
+    url = mgr.build_authorization_url(state=state)
     return {"authorization_url": url, "state": state}
 
 
@@ -64,7 +65,12 @@ def complete_youtube_oauth(
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict:
-    cred = YouTubeOAuthManager(db).exchange_code_and_store(owner.user_id, payload.code)
+    mgr = YouTubeOAuthManager(db)
+    try:
+        mgr.verify_and_consume_oauth_state(owner.user_id, payload.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cred = mgr.exchange_code_and_store(owner.user_id, payload.code)
     return {
         "connected": True,
         "channel_id": cred.channel_id,

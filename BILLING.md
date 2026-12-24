@@ -1,7 +1,8 @@
 # Billing & Cost Management (`BILLING.md`)
 
 ## Safeguards
-- **Opt-In Paid Integrations**: `ALLOW_PAID_API_CALLS`, `VIDEO_GENERATION_ENABLED`, `IMAGE_GENERATION_ENABLED`, and `GOOGLE_CLOUD_TTS_ENABLED` all default to `false`.
+- **Opt-In Paid Integrations (Unified DB Runtime Truth)**: `ALLOW_PAID_API_CALLS`, `VIDEO_GENERATION_ENABLED`, `IMAGE_GENERATION_ENABLED`, and `GOOGLE_CLOUD_TTS_ENABLED` all default to `false` and seed `budget_settings` in PostgreSQL. Workers evaluate `budget_settings` consistently at runtime so Settings UI toggles match actual provider execution.
+- **Zero-Direct-Charge (`$0`) Free-Tier Stack**: When `GOOGLE_GENAI_USE_VERTEXAI=false`, Google AI Studio Free Tier Gemini text calls (`google_gemini / text_generation`), Edge TTS (`edge_tts`), Openverse/Pexels/Pixabay/editorial visuals (`free_media`), and local Faster-Whisper (`local_faster_whisper`) are routed into the `free_tier` bucket at `$0.00` even while `allow_paid_api_calls=false`. Paid Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=true`), Veo video generation, Imagen image generation, and Google Cloud TTS remain strictly gated behind explicit opt-in flags and budget caps.
 - **Pre-Flight Budget Guard (`backend/app/cost/engine.py`)**: Every billable call checks:
   1. Integration enabled & `allow_paid_api_calls=true`.
   2. Monthly budget cap (`monthly_budget_usd`).

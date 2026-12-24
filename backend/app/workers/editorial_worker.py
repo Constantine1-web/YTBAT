@@ -111,6 +111,8 @@ class EditorialIntelligenceWorker:
                     max_overlap = max(max_overlap, overlap)
 
             llm = get_llm_provider(use_mock=self.use_mock)
+            run.provider = llm.provider_name
+            run.model = llm.model_name
             cost_engine = CostEngine(self.db)
             estimate = cost_engine.check_preflight_budget(
                 owner_user_id=production.owner_user_id,
@@ -185,17 +187,18 @@ class EditorialIntelligenceWorker:
             production.originality_breakdown = breakdown
             production.editorial_verdict = verdict
 
+            usage_k_tokens = max(0.1, (result.input_tokens + result.output_tokens) / 1000.0)
             cost_engine.record_usage(
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,
                 provider=llm.provider_name,
                 model=llm.model_name,
                 operation_type="text_generation",
-                usage_units=1.0,
+                usage_units=usage_k_tokens,
                 unit_type="1k_tokens",
                 estimated_cost_usd=estimate.estimated_cost_usd,
                 credit_bucket=estimate.credit_bucket,
-                is_estimated=True,
+                is_estimated=estimate.is_estimated,
             )
 
             run.status = "completed"

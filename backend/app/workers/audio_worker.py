@@ -119,7 +119,9 @@ class AudioWorker:
         script: ScriptVersion,
     ) -> MediaAsset:
         cost_engine = CostEngine(self.db, self.settings)
-        provider = get_voice_provider(settings=self.settings, use_mock=self.use_mock)
+        budget = cost_engine.get_or_create_budget_settings(production.owner_user_id)
+        effective_settings = self.settings.model_copy(update={"google_cloud_tts_enabled": bool(budget.tts_enabled)})
+        provider = get_voice_provider(settings=effective_settings, use_mock=self.use_mock)
         voice_profile = channel.default_voice_profile or {}
         voice_name = str(voice_profile.get("voice_name", "en-US-Neural2-J"))
         speaking_rate = float(voice_profile.get("speaking_rate", 1.0))

@@ -20,6 +20,7 @@ function PublishingManagerContent() {
 
   useEffect(() => {
     const code = searchParams.get("oauth_code");
+    const state = searchParams.get("oauth_state");
     const oauthErr = searchParams.get("oauth_error");
     if (oauthErr) {
       setError(`YouTube OAuth declined or failed: ${oauthErr}`);
@@ -27,9 +28,14 @@ function PublishingManagerContent() {
       return;
     }
     if (code) {
+      if (!state) {
+        setError("YouTube OAuth callback missing CSRF state parameter. Please click Connect YouTube Channel again.");
+        router.replace("/publishing");
+        return;
+      }
       apiRequest<{ channel_title?: string; channel_id?: string }>("/api/v1/youtube/oauth/callback", {
         method: "POST",
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, state }),
       })
         .then((res) => {
           setStatusMsg(`Connected YouTube channel: ${res.channel_title || res.channel_id || "Authorized"}`);

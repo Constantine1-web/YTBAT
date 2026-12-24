@@ -79,9 +79,12 @@ class VideoGenerationWorker:
         self.db.commit()
 
         try:
+            # DB BudgetSettings is the single runtime source of truth for paid media toggles
+            video_enabled = bool(budget.video_generation_enabled and budget.allow_paid_api_calls)
+            image_enabled = bool(budget.image_generation_enabled and budget.allow_paid_api_calls)
             use_free_fallback = not self.use_mock and (
-                (use_video and not self.settings.video_generation_enabled and self.settings.free_media_enabled)
-                or (not use_video and not self.settings.image_generation_enabled and self.settings.free_media_enabled)
+                (use_video and not video_enabled and self.settings.free_media_enabled)
+                or (not use_video and not image_enabled and self.settings.free_media_enabled)
             )
 
             if use_free_fallback:
@@ -151,7 +154,9 @@ class VideoGenerationWorker:
                     if res_free.attribution_text not in desc:
                         production.proposed_youtube_description = f"{desc.rstrip()}\nVisuals: {res_free.attribution_text}".strip()
             elif use_video:
-                provider = get_video_provider(settings=self.settings, use_mock=self.use_mock)
+                provider = get_video_provider(
+                    settings=self.settings, use_mock=self.use_mock, enabled_override=budget.video_generation_enabled
+                )
                 duration_int = max(3, min(15, int(round(float(scene.duration_sec)))))
                 estimate = cost_engine.check_preflight_budget(
                     owner_user_id=production.owner_user_id,
@@ -210,7 +215,9 @@ class VideoGenerationWorker:
                 rights = self._create_ai_rights_record(production.owner_user_id, provider_label, model_label)
             else:
                 # Image / diagram / map / illustration asset rendered via image adapter (or motion still)
-                provider = get_image_provider(settings=self.settings, use_mock=self.use_mock)
+                provider = get_image_provider(
+                    settings=self.settings, use_mock=self.use_mock, enabled_override=budget.image_generation_enabled
+                )
                 estimate = cost_engine.check_preflight_budget(
                     owner_user_id=production.owner_user_id,
                     provider=provider.provider_name,

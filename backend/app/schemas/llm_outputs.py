@@ -42,7 +42,7 @@ class OriginalityScorecardOutput(BaseModel):
 class SceneAllocationItem(BaseModel):
     beat: str
     text: str
-    est_sec: float = Field(gt=0.5, le=45.0)
+    est_sec: float = Field(ge=0.5, le=45.0)
 
 
 class PronunciationNoteItem(BaseModel):
