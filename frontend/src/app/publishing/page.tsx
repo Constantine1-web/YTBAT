@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, CheckCircle2, ExternalLink, Globe, RefreshCw, UploadCloud } from "lucide-react";
+import { CalendarClock, CheckCircle2, ExternalLink, Globe, RefreshCw, Sparkles, UploadCloud } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
 function PublishingManagerContent() {
@@ -10,11 +10,21 @@ function PublishingManagerContent() {
   const searchParams = useSearchParams();
   const [conn, setConn] = useState<Record<string, any> | null>(null);
   const [uploads, setUploads] = useState<Array<Record<string, any>>>([]);
+  const [analysis, setAnalysis] = useState<Record<string, any> | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [applyingNiche, setApplyingNiche] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    apiRequest<Record<string, any>>("/api/v1/youtube/connection").then(setConn).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/youtube/connection")
+      .then((data) => {
+        setConn(data);
+        if (data?.latest_analysis) {
+          setAnalysis(data.latest_analysis);
+        }
+      })
+      .catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/youtube/uploads").then(setUploads).catch(() => null);
   };
 
@@ -33,11 +43,12 @@ function PublishingManagerContent() {
         router.replace("/publishing");
         return;
       }
-      apiRequest<{ channel_title?: string; channel_id?: string }>("/api/v1/youtube/oauth/callback", {
+      apiRequest<{ channel_title?: string; channel_id?: string; analysis?: Record<string, any> | null }>("/api/v1/youtube/oauth/callback", {
         method: "POST",
         body: JSON.stringify({ code, state }),
       })
         .then((res) => {
+          if (res.analysis) setAnalysis(res.analysis);
           setStatusMsg(`Connected YouTube channel: ${res.channel_title || res.channel_id || "Authorized"}`);
           router.replace("/publishing");
           load();
@@ -66,6 +77,51 @@ function PublishingManagerContent() {
     load();
   };
 
+  const handleAnalyzeChannel = async () => {
+    setError(null);
+    setStatusMsg(null);
+    setAnalyzing(true);
+    try {
+      const res = await apiRequest<Record<string, any>>("/api/v1/youtube/analyze-channel", { method: "POST" });
+      setAnalysis(res);
+      setStatusMsg(`Analyzed "${res.youtube_channel_title || "YouTube Channel"}": detected niche "${res.detected_niche}".`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Channel analysis failed.");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleApplyDetectedNiche = async (preset: {
+    niche: string;
+    target_audience?: string;
+    editorial_direction?: string;
+    brand_voice_tone?: string;
+  }) => {
+    setError(null);
+    setApplyingNiche(true);
+    try {
+      await apiRequest("/api/v1/channel/switch-niche", {
+        method: "POST",
+        body: JSON.stringify({
+          niche: preset.niche,
+          target_audience: preset.target_audience,
+          editorial_direction: preset.editorial_direction,
+          brand_voice_tone: preset.brand_voice_tone,
+          channel_name: analysis?.youtube_channel_title || conn?.channel_title || undefined,
+          youtube_channel_id: analysis?.youtube_channel_id || conn?.channel_id || undefined,
+          youtube_channel_title: analysis?.youtube_channel_title || conn?.channel_title || undefined,
+        }),
+      });
+      setStatusMsg(`Studio switched to "${preset.niche}" cleanly.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply niche.");
+    } finally {
+      setApplyingNiche(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -92,16 +148,100 @@ function PublishingManagerContent() {
       )}
       {error && <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/40 text-xs text-red-300">{error}</div>}
 
-      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 flex items-center justify-between">
-        <div>
-          <div className="text-xs uppercase text-slate-400">Connected Channel</div>
-          <div className="text-lg font-medium text-white mt-1">
-            {conn?.connected ? conn.channel_title || conn.channel_id : "Not Connected"}
+      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs uppercase text-slate-400">Connected Channel</div>
+            <div className="text-lg font-medium text-white mt-1">
+              {conn?.connected ? conn.channel_title || conn.channel_id : "Not Connected"}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {conn?.connected && (
+              <button
+                type="button"
+                disabled={analyzing}
+                onClick={handleAnalyzeChannel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-elevated hover:bg-violet-500/20 border border-studio-accent/40 text-xs font-medium text-violet-200 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                {analyzing ? "Analyzing Uploads..." : "Analyze Channel & Detect Niche"}
+              </button>
+            )}
+            <span className={`px-3 py-1 rounded-full text-xs font-mono ${conn?.connected ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
+              {conn?.connected ? "OAUTH CONNECTED" : "DISCONNECTED"}
+            </span>
           </div>
         </div>
-        <span className={`px-3 py-1 rounded-full text-xs font-mono ${conn?.connected ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
-          {conn?.connected ? "OAUTH CONNECTED" : "DISCONNECTED"}
-        </span>
+
+        {analysis && (
+          <div className="rounded-xl border border-violet-500/30 bg-studio-bg/90 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-[11px] font-mono uppercase text-violet-300">
+                  Detected Channel Niche ({analysis.analyzed_video_count ?? 0} recent uploads scanned)
+                </div>
+                <div className="text-sm font-semibold text-white">{analysis.detected_niche}</div>
+              </div>
+              <button
+                type="button"
+                disabled={applyingNiche}
+                onClick={() =>
+                  handleApplyDetectedNiche({
+                    niche: analysis.detected_niche,
+                    target_audience: analysis.target_audience,
+                    editorial_direction: analysis.editorial_direction,
+                    brand_voice_tone: analysis.brand_voice_tone,
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {applyingNiche ? "Applying..." : "Apply Primary Niche"}
+              </button>
+            </div>
+            {analysis.channel_summary && <p className="text-xs text-slate-300 leading-relaxed">{analysis.channel_summary}</p>}
+            {Array.isArray(analysis.recent_video_themes) && analysis.recent_video_themes.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {analysis.recent_video_themes.map((theme: string, i: number) => (
+                  <span
+                    key={`${theme}-${i}`}
+                    className="px-2 py-0.5 rounded-md bg-studio-surface border border-studio-border text-[11px] text-slate-300"
+                  >
+                    {theme}
+                  </span>
+                ))}
+              </div>
+            )}
+            {Array.isArray(analysis.suggested_niches) && analysis.suggested_niches.length > 0 && (
+              <div className="pt-2 border-t border-studio-border/60 space-y-2">
+                <div className="text-[10px] font-mono uppercase text-slate-400">
+                  Sub-Niche & Growth Pivots (Click to Switch)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {analysis.suggested_niches.map((opt: any, idx: number) => (
+                    <div
+                      key={`${opt.niche}-${idx}`}
+                      className="rounded-lg border border-studio-border bg-studio-surface p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">{opt.label || opt.niche}</div>
+                        <div className="text-[11px] text-slate-400 truncate">{opt.niche}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={applyingNiche}
+                        onClick={() => handleApplyDetectedNiche(opt)}
+                        className="shrink-0 px-2.5 py-1 rounded bg-studio-elevated hover:bg-studio-accent text-[11px] text-slate-200 hover:text-white border border-studio-border"
+                      >
+                        Apply to Channel
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">

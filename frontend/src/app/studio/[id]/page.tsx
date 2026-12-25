@@ -823,25 +823,100 @@ export default function ProductionDetailPage() {
           {/* TOOL 2: AI TOOLS (Editorial Hold, 6-Dimension Scorecard, Storyboard Dry-Run, Worker Logs) */}
           {activeTool === "ai_tools" && (
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4 text-violet-400" /> AI Editorial & Worker Tools
+                  <Sparkles className="h-4 w-4 text-violet-400" /> AI Editorial & Edit Director
                 </h2>
-                {isStoryboardCheckpoint && (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      runAction(
-                        () => apiRequest(`/api/v1/productions/${params.id}/approve-storyboard?use_mock=true`, { method: "POST" }),
-                        "Storyboard approved in mock dry-run mode."
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-md border border-studio-border bg-studio-elevated text-[11px] text-slate-200"
-                  >
-                    Dry-Run (Mock)
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {storyboard && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(
+                          () =>
+                            apiRequest(`/api/v1/productions/${params.id}/ai-optimize-edit`, {
+                              method: "POST",
+                              body: JSON.stringify({ re_render: true, use_mock: false }),
+                            }),
+                          "Smart AI Edit Director optimized clips, safe-zone captions, audio & YouTube policy; re-render queued if audio exists."
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-studio-accent hover:bg-violet-500 text-[11px] font-semibold text-white disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      AI Optimize & Re-Edit
+                    </button>
+                  )}
+                  {isStoryboardCheckpoint && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(
+                          () => apiRequest(`/api/v1/productions/${params.id}/approve-storyboard?use_mock=true`, { method: "POST" }),
+                          "Storyboard approved in mock dry-run mode."
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-md border border-studio-border bg-studio-elevated text-[11px] text-slate-200"
+                    >
+                      Dry-Run (Mock)
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {/* Smart AI Editing Director Telemetry */}
+              {detail.latest_ai_edit_report && (
+                <div className="rounded-xl border border-violet-500/35 bg-studio-surface p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      Smart AI Edit Critic ({detail.latest_ai_edit_report.overall_score ?? "—"}/100)
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                        detail.latest_ai_edit_report.youtube_policy_clear
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-red-500/20 text-red-300"
+                      }`}
+                    >
+                      {detail.latest_ai_edit_report.youtube_policy_clear ? "YOUTUBE POLICY CLEAR" : "POLICY REVIEW NEEDED"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {(
+                      [
+                        { key: "hook", label: "Hook" },
+                        { key: "pacing", label: "Pacing" },
+                        { key: "captions", label: "Captions" },
+                        { key: "audio", label: "Audio" },
+                        { key: "policy_safety", label: "Policy" },
+                      ] as const
+                    ).map((m) => (
+                      <div key={m.key} className="rounded border border-studio-border bg-studio-bg p-1.5 text-center">
+                        <div className="text-[10px] text-slate-400">{m.label}</div>
+                        <div className="text-xs font-mono font-semibold text-white">
+                          {detail.latest_ai_edit_report.scores?.[m.key] ?? "—"}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {detail.latest_ai_edit_report.caption_style?.placement_note && (
+                    <div className="text-[11px] font-mono text-violet-200 bg-studio-bg border border-studio-border rounded px-2.5 py-1.5">
+                      {detail.latest_ai_edit_report.caption_style.placement_note}
+                    </div>
+                  )}
+                  {detail.latest_ai_edit_report.director_notes && (
+                    <p className="text-[11px] text-slate-300">{detail.latest_ai_edit_report.director_notes}</p>
+                  )}
+                  {Array.isArray(detail.latest_ai_edit_report.changes_applied) &&
+                    detail.latest_ai_edit_report.changes_applied.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-emerald-300 font-mono">
+                        {detail.latest_ai_edit_report.changes_applied.map((chg: string, idx: number) => (
+                          <li key={idx}>• {chg}</li>
+                        ))}
+                      </ul>
+                    )}
+                </div>
+              )}
 
               {/* Editorial Originality Scorecard */}
               {Object.keys(breakdown).length > 0 && (

@@ -12,6 +12,7 @@ from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.db.models import OAuthCredential, YouTubeUpload
 from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
+from app.youtube.analyzer import YouTubeChannelAnalyzer, get_latest_channel_analysis
 from app.youtube.client import YouTubeService
 from app.youtube.oauth import YouTubeOAuthManager
 
@@ -39,13 +40,20 @@ def get_youtube_connection(
         )
     )
     if cred is None:
-        return {"connected": False, "channel_id": None, "channel_title": None, "scopes": []}
+        return {
+            "connected": False,
+            "channel_id": None,
+            "channel_title": None,
+            "scopes": [],
+            "latest_analysis": None,
+        }
     return {
         "connected": True,
         "channel_id": cred.channel_id,
         "channel_title": cred.channel_title,
         "scopes": cred.scopes,
         "updated_at": cred.updated_at.isoformat(),
+        "latest_analysis": get_latest_channel_analysis(db, owner.user_id),
     }
 
 
@@ -72,11 +80,31 @@ def complete_youtube_oauth(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cred = mgr.exchange_code_and_store(owner.user_id, payload.code)
+    analysis: dict | None = None
+    try:
+        analysis = YouTubeChannelAnalyzer(db).analyze(owner.user_id)
+    except Exception:
+        analysis = None
     return {
         "connected": True,
         "channel_id": cred.channel_id,
         "channel_title": cred.channel_title,
+        "analysis": analysis,
     }
+
+
+@router.post("/analyze-channel")
+def analyze_connected_youtube_channel(
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Analyze the synced YouTube channel and recent uploads to detect niche and suggest content directions."""
+    try:
+        analysis = YouTubeChannelAnalyzer(db, use_mock=use_mock).analyze(owner.user_id)
+        return analysis
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/uploads")

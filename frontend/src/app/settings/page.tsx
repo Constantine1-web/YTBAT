@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Music, Save, ShieldCheck, Upload } from "lucide-react";
+import { Cpu, Music, RefreshCw, Save, ShieldCheck, Upload } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedAudio } from "@/components/media/AuthorizedMedia";
 
@@ -17,6 +17,7 @@ export default function SettingsPage() {
   const [onlineQuery, setOnlineQuery] = useState("dark ambient");
   const [onlineResults, setOnlineResults] = useState<Array<Record<string, any>>>([]);
   const [searchingMusic, setSearchingMusic] = useState(false);
+  const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -24,6 +25,7 @@ export default function SettingsPage() {
     apiRequest<Record<string, any>>("/api/v1/billing/budget").then(setBudget).catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/billing/pricing").then(setPricing).catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/billing/llm-pool").then(setLlmPool).catch(() => null);
   };
 
   useEffect(() => {
@@ -98,9 +100,83 @@ export default function SettingsPage() {
         <p className="text-slate-300">
           Keep paid toggles unchecked below to run completely free with <strong>Edge Neural TTS</strong> (no card),
           <strong> Openverse/Pexels/Pixabay + FFmpeg Motion Cards</strong> (no card), and{" "}
-          <strong>Google AI Studio Free Tier / Groq</strong> (configured in <code className="font-mono">.env</code>).
+          <strong>Google AI Studio Free Tier / Gemma / Groq</strong> (configured in <code className="font-mono">.env</code>).
         </p>
       </div>
+
+      {/* Zero-Cost LLM Model Pool & Multi-Provider Failover Status */}
+      {llmPool && (
+        <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+                <Cpu className="h-4 w-4 text-violet-400" />
+                Free AI Model Pool & Failover Headroom ($0)
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Automatically rotates across Gemini & Gemma free-tier models with cooldown caching and optional Groq/Ollama failover.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                setErrorMsg(null);
+                try {
+                  const res = await apiRequest<{ pool: Record<string, any> }>("/api/v1/billing/llm-pool/reset-cooldowns", {
+                    method: "POST",
+                  });
+                  setLlmPool(res.pool);
+                  setSavedMsg("Reset all LLM model cooldown timers.");
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : "Failed to reset cooldowns.");
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-studio-border bg-studio-elevated hover:border-violet-400 text-xs text-slate-200"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reset Cooldowns
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+            <span className="px-2.5 py-1 rounded bg-studio-bg border border-studio-border text-slate-300">
+              Primary: <strong className="text-white">{llmPool.primary_provider}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded bg-studio-bg border border-studio-border text-emerald-300">
+              Ready Models: {llmPool.available_gemini_count}/{llmPool.gemini_models?.length || 0}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded border ${
+                llmPool.secondary_openai_compat_configured
+                  ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                  : "bg-studio-bg border-studio-border text-slate-400"
+              }`}
+            >
+              Secondary Failover (Groq/Ollama): {llmPool.secondary_openai_compat_configured ? "ACTIVE" : "Optional (set OPENAI_COMPAT_API_KEY)"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(llmPool.gemini_models || []).map((m: any) => (
+              <div
+                key={m.model}
+                className="rounded-lg border border-studio-border bg-studio-bg px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] font-mono"
+              >
+                <span className="text-slate-200 truncate" title={m.model}>
+                  {m.model}
+                </span>
+                <span
+                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
+                    m.status === "available"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-amber-500/20 text-amber-300"
+                  }`}
+                >
+                  {m.status === "available" ? "READY" : `${m.cooldown_sec_remaining}s`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {budget && (
         <form onSubmit={handleSaveBudget} className="rounded-xl border border-studio-border bg-studio-surface p-6 space-y-5">

@@ -1,10 +1,13 @@
 """Central Production Orchestrator executing deterministic state transitions and bounded workers."""
 
 from datetime import datetime, timezone
+import logging
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger("ytbat.orchestrator")
 
 from app.core.state_machine import PIPELINE_STATES, ProductionState, validate_transition
 from app.db.models import (
@@ -245,6 +248,21 @@ class ProductionOrchestrator:
         if production.state == ProductionState.VIDEO_EDITING.value:
             if audio_asset is None:
                 raise RuntimeError("Audio asset missing for video editing.")
+            from app.workers.ai_edit_director import AIEditDirectorWorker
+
+            try:
+                edit_report = AIEditDirectorWorker(self.db, use_mock=use_mock).optimize_and_audit(
+                    production, storyboard.id, apply_changes=True
+                )
+                if cap_asset is not None and isinstance(edit_report.get("caption_style"), dict):
+                    cap_asset = (
+                        CaptionWorker(self.db).restyle_existing_captions(
+                            production, edit_report["caption_style"]
+                        )
+                        or cap_asset
+                    )
+            except Exception as exc:
+                logger.warning("AI Edit Director non-fatal pre-render skip on %s: %s", production.id, exc)
             EditingWorker(self.db).assemble_production(production, storyboard.id, audio_asset, cap_asset)
             self.transition_state(production, ProductionState.QUALITY_ASSURANCE)
 

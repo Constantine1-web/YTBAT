@@ -1,10 +1,14 @@
-"""Provider factory resolving explicitly configured paid or $0 zero-card providers."""
+"""Provider factory resolving explicitly configured paid or $0 zero-card providers & free multi-provider failover."""
+
+import logging
+from typing import Any
 
 from app.config import Settings, get_settings
 from app.core.exceptions import PaidIntegrationDisabledError
 from app.providers.interfaces import (
     ImageGenerationProvider,
     LLMProvider,
+    LLMResult,
     VideoGenerationProvider,
     VoiceProvider,
 )
@@ -15,20 +19,123 @@ from app.providers.mocks import (
     MockVoiceProvider,
 )
 
+logger = logging.getLogger("ytbat.provider_factory")
+
+
+def _has_openai_compat_configured(cfg: Settings) -> bool:
+    base = (cfg.openai_compat_base_url or "").strip().lower()
+    if not base:
+        return False
+    if (cfg.openai_compat_api_key or "").strip():
+        return True
+    return any(local in base for local in ("localhost", "127.0.0.1", "host.docker.internal"))
+
+
+class ResilientLLMProvider:
+    """Wraps primary and optional secondary zero-cost LLM providers for automatic failover."""
+
+    is_mock = False
+
+    def __init__(self, providers: list[LLMProvider]):
+        if not providers:
+            raise ValueError("ResilientLLMProvider requires at least one underlying LLM provider.")
+        self.providers = providers
+        self.provider_name = providers[0].provider_name
+        self.model_name = providers[0].model_name
+
+    def generate(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        response_schema: Any = None,
+    ) -> LLMResult:
+        last_exc: Exception | None = None
+        for idx, prov in enumerate(self.providers):
+            try:
+                res = prov.generate(
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    response_schema=response_schema,
+                )
+                self.provider_name = res.provider or prov.provider_name
+                self.model_name = res.model or prov.model_name
+                return res
+            except Exception as exc:
+                last_exc = exc
+                if idx < len(self.providers) - 1:
+                    logger.warning(
+                        "Primary LLM provider '%s' exhausted/failed (%s); failing over to secondary free provider '%s'.",
+                        prov.provider_name,
+                        exc,
+                        self.providers[idx + 1].provider_name,
+                    )
+        assert last_exc is not None
+        raise last_exc
+
+
+def get_llm_pool_status(settings: Settings | None = None) -> dict[str, Any]:
+    """Return non-secret telemetry describing active free-tier LLM rotation and cross-provider failover."""
+    from app.providers.gemini_llm import get_model_cooldown_status
+
+    cfg = settings or get_settings()
+    gemini_candidates = [cfg.gemini_text_model] + [
+        m.strip()
+        for m in (cfg.gemini_fallback_models or "").split(",")
+        if m.strip() and m.strip() != cfg.gemini_text_model
+    ]
+    compat_candidates = [cfg.openai_compat_model] + [
+        m.strip()
+        for m in (cfg.openai_compat_fallback_models or "").split(",")
+        if m.strip() and m.strip() != cfg.openai_compat_model
+    ]
+    has_google = bool((cfg.google_api_key or "").strip())
+    has_compat = _has_openai_compat_configured(cfg)
+
+    gemini_statuses = get_model_cooldown_status(gemini_candidates, api_key=cfg.google_api_key)
+    return {
+        "primary_provider": cfg.llm_provider,
+        "auto_failover_enabled": bool(getattr(cfg, "llm_auto_failover", True)),
+        "google_ai_studio_configured": has_google,
+        "google_free_tier_mode": str(cfg.google_genai_use_vertexai).lower() != "true",
+        "gemini_models": gemini_statuses,
+        "available_gemini_count": sum(1 for item in gemini_statuses if item["status"] == "available"),
+        "secondary_openai_compat_configured": has_compat,
+        "openai_compat_base_url": cfg.openai_compat_base_url if has_compat else None,
+        "openai_compat_models": compat_candidates if has_compat else [],
+    }
+
 
 def get_llm_provider(model_name: str | None = None, settings: Settings | None = None, use_mock: bool = False) -> LLMProvider:
     if use_mock:
         return MockLLMProvider()
     cfg = settings or get_settings()
+    auto_failover = bool(getattr(cfg, "llm_auto_failover", True))
+
     if cfg.llm_provider == "openai_compat":
         from app.providers.openai_compat_llm import OpenAICompatLLMProvider
 
-        return OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
+        primary = OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
+        if auto_failover and cfg.google_api_key:
+            from app.providers.gemini_llm import GeminiLLMProvider
+
+            return ResilientLLMProvider([primary, GeminiLLMProvider(settings=cfg)])
+        return primary
+
     if not cfg.google_api_key:
+        if auto_failover and _has_openai_compat_configured(cfg):
+            from app.providers.openai_compat_llm import OpenAICompatLLMProvider
+
+            return OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
         raise PaidIntegrationDisabledError("google_gemini (GOOGLE_API_KEY is not configured)")
+
     from app.providers.gemini_llm import GeminiLLMProvider
 
-    return GeminiLLMProvider(model_name=model_name, settings=cfg)
+    primary_gemini = GeminiLLMProvider(model_name=model_name, settings=cfg)
+    if auto_failover and _has_openai_compat_configured(cfg):
+        from app.providers.openai_compat_llm import OpenAICompatLLMProvider
+
+        return ResilientLLMProvider([primary_gemini, OpenAICompatLLMProvider(settings=cfg)])
+    return primary_gemini
 
 
 def get_video_provider(

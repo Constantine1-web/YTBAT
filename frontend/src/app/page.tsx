@@ -114,9 +114,46 @@ function AutopilotStudioContent() {
   const [loadedCardId, setLoadedCardId] = useState<string | null>(null);
 
   const [seedTheme, setSeedTheme] = useState("");
+  const [nicheDrawerOpen, setNicheDrawerOpen] = useState(false);
+  const [nicheOptions, setNicheOptions] = useState<Record<string, any> | null>(null);
+  const [customNicheInput, setCustomNicheInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const handleOpenNicheSwitcher = async () => {
+    const next = !nicheDrawerOpen;
+    setNicheDrawerOpen(next);
+    if (next) {
+      apiRequest<Record<string, any>>("/api/v1/channel/niche-options").then(setNicheOptions).catch(() => null);
+    }
+  };
+
+  const handleSwitchNiche = async (payload: {
+    niche: string;
+    target_audience?: string;
+    editorial_direction?: string;
+    brand_voice_tone?: string;
+  }) => {
+    if (!payload.niche.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      await apiRequest("/api/v1/channel/switch-niche", {
+        method: "POST",
+        body: JSON.stringify({ ...payload, archive_stale_drafts: true }),
+      });
+      setCustomNicheInput("");
+      setNicheDrawerOpen(false);
+      setMsg(`Channel niche switched to "${payload.niche}".`);
+      loadInbox();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to switch niche.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const loadInbox = useCallback(() => {
     apiRequest<AutopilotInbox>("/api/v1/autopilot/inbox")
@@ -371,11 +408,20 @@ function AutopilotStudioContent() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h1 className="text-base font-semibold text-white">AI Autopilot Studio</h1>
-                <p className="text-[11px] text-slate-400">
-                  {inbox?.channel
-                    ? `${inbox.channel.channel_name} • ${inbox.channel.niche}`
-                    : "Configure your niche in Onboarding to start auto-pitching"}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <p className="text-[11px] text-slate-400">
+                    {inbox?.channel
+                      ? `${inbox.channel.channel_name} • ${inbox.channel.niche}`
+                      : "Configure your niche in Onboarding to start auto-pitching"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenNicheSwitcher}
+                    className="px-2 py-0.5 rounded-md bg-studio-elevated hover:bg-studio-accent/25 border border-studio-border text-[10px] font-mono text-violet-300"
+                  >
+                    {nicheDrawerOpen ? "Close Niche Switcher" : "Switch Niche"}
+                  </button>
+                </div>
               </div>
               <button
                 type="button"
@@ -405,6 +451,52 @@ function AutopilotStudioContent() {
                 className="hidden sm:block w-44 rounded-lg border border-studio-border bg-studio-bg px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-studio-accent focus:outline-none"
               />
             </div>
+
+            {nicheDrawerOpen && (
+              <div className="rounded-xl border border-violet-500/35 bg-studio-bg p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={customNicheInput}
+                    onChange={(e) => setCustomNicheInput(e.target.value)}
+                    placeholder="Switch to any niche (e.g. 'Deep Sea Mysteries' or 'Space Engineering')..."
+                    className="flex-1 min-w-[200px] rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || customNicheInput.trim().length < 2}
+                    onClick={() => handleSwitchNiche({ niche: customNicheInput })}
+                    className="px-3 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    Apply Niche
+                  </button>
+                </div>
+                {nicheOptions?.youtube_analysis?.detected_niche && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSwitchNiche(nicheOptions.youtube_analysis)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] text-emerald-200 hover:bg-emerald-500/20"
+                  >
+                    YouTube Channel Match: <strong>{nicheOptions.youtube_analysis.detected_niche}</strong>
+                  </button>
+                )}
+                {Array.isArray(nicheOptions?.presets) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {nicheOptions.presets.map((p: any) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSwitchNiche(p)}
+                        className="px-2 py-1 rounded bg-studio-surface border border-studio-border hover:border-violet-400 text-[11px] text-slate-200"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* NovaCut Underline Tabs */}
             <div className="flex flex-wrap items-center gap-4 text-xs border-b border-studio-border/50 pb-1.5">

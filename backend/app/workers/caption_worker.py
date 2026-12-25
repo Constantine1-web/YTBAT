@@ -182,8 +182,12 @@ def build_ass_from_segments(
     font_size: int = DEFAULT_ASS_FONT_SIZE,
     margin_v: int = DEFAULT_ASS_MARGIN_V,
     margin_lr: int = DEFAULT_ASS_MARGIN_LR,
+    border_style: int = 1,
+    outline: int = 6,
+    back_colour_bgr: str = "&H96000000&",
 ) -> str:
     """Build Shorts-grade 1080x1920 .ass subtitles with active-word highlight and UI safe-zone positioning."""
+    shadow = 0 if border_style == 3 else 3
     header = "\n".join(
         [
             "[Script Info]",
@@ -198,7 +202,7 @@ def build_ass_from_segments(
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
             (
                 f"Style: ShortsCaption,{font_name},{font_size},{BASE_WORD_COLOR_BGR},"
-                f"{ACTIVE_WORD_COLOR_BGR},&H00000000,&H96000000,-1,0,0,0,100,100,1,0,1,6,3,2,"
+                f"{ACTIVE_WORD_COLOR_BGR},&H00000000,{back_colour_bgr},-1,0,0,0,100,100,1,0,{border_style},{outline},{shadow},2,"
                 f"{margin_lr},{margin_lr},{margin_v},1"
             ),
             "",
@@ -348,6 +352,7 @@ class CaptionWorker:
         script: ScriptVersion,
         audio_asset: MediaAsset,
         use_faster_whisper: bool = True,
+        style_overrides: dict[str, Any] | None = None,
     ) -> tuple[MediaAsset, list[dict[str, Any]]]:
         run = AgentRun(
             owner_user_id=production.owner_user_id,
@@ -413,7 +418,25 @@ class CaptionWorker:
                 total_dur = float(audio_asset.duration_sec or script.estimated_duration_sec or 45.0)
                 segments = self._align_from_script(script, total_dur)
 
-            ass_text = build_ass_from_segments(segments)
+            ovr = style_overrides or {}
+            font_name = str(ovr.get("font_name") or DEFAULT_ASS_FONT)
+            font_size = int(ovr.get("font_size") or DEFAULT_ASS_FONT_SIZE)
+            margin_v = int(ovr.get("margin_v") or DEFAULT_ASS_MARGIN_V)
+            margin_lr = int(ovr.get("margin_lr") or DEFAULT_ASS_MARGIN_LR)
+            border_style = int(ovr.get("border_style") or 1)
+            outline = int(ovr.get("outline") or 6)
+            back_colour = str(ovr.get("back_colour_bgr") or "&H96000000&")
+
+            ass_text = build_ass_from_segments(
+                segments,
+                font_name=font_name,
+                font_size=font_size,
+                margin_v=margin_v,
+                margin_lr=margin_lr,
+                border_style=border_style,
+                outline=outline,
+                back_colour_bgr=back_colour,
+            )
             ass_bytes = ass_text.encode("utf-8")
 
             rights = AssetRights(
@@ -547,3 +570,53 @@ class CaptionWorker:
         production.captions_asset_id = asset.id
         self.db.commit()
         return asset
+
+    def restyle_existing_captions(
+        self,
+        production: Production,
+        style_overrides: dict[str, Any],
+    ) -> MediaAsset | None:
+        """Re-compile existing captions with adaptive luminance/safe-zone styling without re-running ASR."""
+        if not production.captions_asset_id:
+            return None
+        existing = self.db.get(MediaAsset, production.captions_asset_id)
+        if existing is None:
+            return None
+        try:
+            raw_text = self.storage.read_bytes(existing.storage_key).decode("utf-8")
+        except Exception:
+            return None
+        segments = parse_captions_to_segments(raw_text)
+        if not segments:
+            return None
+
+        ass_bytes = build_ass_from_segments(
+            segments,
+            font_name=str(style_overrides.get("font_name") or DEFAULT_ASS_FONT),
+            font_size=int(style_overrides.get("font_size") or DEFAULT_ASS_FONT_SIZE),
+            margin_v=int(style_overrides.get("margin_v") or DEFAULT_ASS_MARGIN_V),
+            margin_lr=int(style_overrides.get("margin_lr") or DEFAULT_ASS_MARGIN_LR),
+            border_style=int(style_overrides.get("border_style") or 1),
+            outline=int(style_overrides.get("outline") or 6),
+            back_colour_bgr=str(style_overrides.get("back_colour_bgr") or "&H96000000&"),
+        ).encode("utf-8")
+
+        key = existing.storage_key
+        if not key.endswith(".ass"):
+            key = f"productions/{production.id}/captions/captions_styled.ass"
+            existing.storage_key = key
+        self.storage.save_bytes(key, ass_bytes, content_type="text/x-ssa")
+        existing.asset_type = "captions_ass"
+        existing.mime_type = "text/x-ssa"
+        existing.file_size_bytes = len(ass_bytes)
+        existing.sha256 = hashlib.sha256(ass_bytes).hexdigest()
+        existing.ffprobe_metadata = {
+            "format": "ass",
+            "beat_count": len(segments),
+            "safe_zone_margin_v": int(style_overrides.get("margin_v") or DEFAULT_ASS_MARGIN_V),
+            "border_style": int(style_overrides.get("border_style") or 1),
+            "font_name": str(style_overrides.get("font_name") or DEFAULT_ASS_FONT),
+        }
+        self.db.commit()
+        self.db.refresh(existing)
+        return existing

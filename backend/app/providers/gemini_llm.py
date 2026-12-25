@@ -1,9 +1,11 @@
-"""Google Gemini API adapter using the official google-genai SDK with strict Structured Outputs."""
+"""Google Gemini / Gemma API adapter with verified free-tier model rotation, cooldown caching, and JSON fallback."""
 
+import hashlib
 import json
 import logging
 import random
 import re
+import threading
 import time
 from typing import Any
 
@@ -24,6 +26,7 @@ TRANSIENT_ERROR_MARKERS = (
     "resource_exhausted",
     "rate limit",
     "deadline_exceeded",
+    "504",
     "500",
     "internal",
     "overloaded",
@@ -35,6 +38,71 @@ TRANSIENT_ERROR_MARKERS = (
     "connecterror",
 )
 
+# Process-wide cooldown cache keyed by (api_key_fingerprint, model_name) -> (expires_monotonic, reason)
+_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWNS: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _key_fingerprint(api_key: str) -> str:
+    raw = (api_key or "").strip()
+    if not raw:
+        return "empty"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def mark_model_cooldown(model_name: str, seconds: float, reason: str = "rate_limited", api_key: str = "") -> None:
+    expires = time.monotonic() + max(1.0, float(seconds))
+    with _COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS[(_key_fingerprint(api_key), model_name)] = (expires, reason)
+
+
+def is_model_in_cooldown(model_name: str, api_key: str = "") -> bool:
+    key = (_key_fingerprint(api_key), model_name)
+    now = time.monotonic()
+    with _COOLDOWN_LOCK:
+        entry = _MODEL_COOLDOWNS.get(key)
+        if entry is None:
+            return False
+        if entry[0] <= now:
+            _MODEL_COOLDOWNS.pop(key, None)
+            return False
+        return True
+
+
+def clear_model_cooldowns() -> None:
+    with _COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS.clear()
+
+
+def get_model_cooldown_status(models: list[str], api_key: str = "") -> list[dict[str, Any]]:
+    fp = _key_fingerprint(api_key)
+    now = time.monotonic()
+    out: list[dict[str, Any]] = []
+    with _COOLDOWN_LOCK:
+        for mid in models:
+            entry = _MODEL_COOLDOWNS.get((fp, mid))
+            if entry and entry[0] > now:
+                out.append(
+                    {
+                        "model": mid,
+                        "status": "cooldown",
+                        "cooldown_sec_remaining": int(round(entry[0] - now)),
+                        "reason": entry[1],
+                    }
+                )
+            else:
+                if entry is not None:
+                    _MODEL_COOLDOWNS.pop((fp, mid), None)
+                out.append(
+                    {
+                        "model": mid,
+                        "status": "available",
+                        "cooldown_sec_remaining": 0,
+                        "reason": None,
+                    }
+                )
+    return out
+
 
 def _is_transient_llm_error(exc: Exception) -> bool:
     if isinstance(exc, (TimeoutError, ConnectionError)):
@@ -43,8 +111,20 @@ def _is_transient_llm_error(exc: Exception) -> bool:
     return any(marker in msg for marker in TRANSIENT_ERROR_MARKERS)
 
 
+def _classify_quota_or_missing(exc: Exception) -> tuple[bool, float, str]:
+    """Return (should_cooldown_and_cascade, cooldown_seconds, reason)."""
+    msg = f"{type(exc).__name__} {exc}".lower()
+    if any(m in msg for m in ("404", "not_found", "no longer available")):
+        return True, 86400.0, "model_unavailable_or_retired"
+    if any(m in msg for m in ("per day", "free_tier_requests")):
+        return True, 3600.0, "daily_free_tier_quota"
+    if any(m in msg for m in ("429", "resource_exhausted", "rate limit")):
+        return True, 45.0, "rpm_rate_limit"
+    return False, 0.0, ""
+
+
 def _should_cascade_fallback_model(exc: Exception) -> bool:
-    """Detect daily quota exhaustion or missing/retired model errors where trying an alternate model helps."""
+    """Detect quota exhaustion, overload, or retired model errors where trying an alternate model helps."""
     msg = f"{type(exc).__name__} {exc}".lower()
     return any(
         marker in msg
@@ -56,6 +136,28 @@ def _should_cascade_fallback_model(exc: Exception) -> bool:
             "no longer available",
             "resource_exhausted",
             "429",
+            "503",
+            "504",
+            "deadline_exceeded",
+            "unavailable",
+        )
+    )
+
+
+def _is_structured_feature_unsupported(exc: Exception) -> bool:
+    """Detect models (such as some Gemma variants) that reject system_instruction or JSON config fields."""
+    msg = f"{type(exc).__name__} {exc}".lower()
+    if "400" not in msg and "invalid_argument" not in msg:
+        return False
+    return any(
+        m in msg
+        for m in (
+            "developer instruction",
+            "system_instruction",
+            "response_mime_type",
+            "response_schema",
+            "json mode",
+            "structured output",
         )
     )
 
@@ -68,8 +170,58 @@ def _strip_json_fences(raw_text: str) -> str:
     return cleaned.strip()
 
 
+def _extract_json_value(raw_text: str) -> dict[str, Any] | list[Any] | None:
+    cleaned = _strip_json_fences(raw_text)
+    if not cleaned:
+        return None
+    try:
+        val = json.loads(cleaned)
+        if isinstance(val, (dict, list)):
+            return val
+    except json.JSONDecodeError:
+        pass
+
+    # Recover first embedded JSON object/array when model wraps output in prose
+    for start_char, end_char in (("{", "}"), ("[", "]")):
+        idx_start = cleaned.find(start_char)
+        idx_end = cleaned.rfind(end_char)
+        if idx_start != -1 and idx_end > idx_start:
+            snippet = cleaned[idx_start : idx_end + 1]
+            try:
+                val = json.loads(snippet)
+                if isinstance(val, (dict, list)):
+                    return val
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def _build_prompt_folded_contents(prompt: str, system_instruction: str, response_schema: Any) -> str:
+    parts: list[str] = []
+    if system_instruction and system_instruction.strip():
+        parts.append(f"SYSTEM INSTRUCTIONS:\n{system_instruction.strip()}")
+    if response_schema is not None:
+        schema_hint = ""
+        if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
+            try:
+                schema_hint = json.dumps(response_schema.model_json_schema())
+            except Exception:
+                schema_hint = ""
+        elif isinstance(response_schema, dict):
+            try:
+                schema_hint = json.dumps(response_schema)
+            except Exception:
+                schema_hint = ""
+        rule = "OUTPUT FORMAT: Respond ONLY with valid raw JSON (no markdown fences, no commentary)."
+        if schema_hint:
+            rule += f"\nSCHEMA:\n{schema_hint}"
+        parts.append(rule)
+    parts.append(prompt)
+    return "\n\n".join(parts)
+
+
 class GeminiLLMProvider:
-    """Configurable Gemini reasoning/text adapter with free-tier fallback cascade & strict JSON enforcement."""
+    """Configurable Gemini/Gemma reasoning adapter with free-tier rotation, cooldown caching & JSON enforcement."""
 
     provider_name = "google_gemini"
     is_mock = False
@@ -89,7 +241,7 @@ class GeminiLLMProvider:
             raise RuntimeError("GOOGLE_API_KEY is required for live GeminiLLMProvider.")
         self.client = build_genai_client(self.settings)
 
-    def _candidate_models(self) -> list[str]:
+    def _all_configured_models(self) -> list[str]:
         candidates = [self.model_name]
         raw_fallbacks = getattr(self.settings, "gemini_fallback_models", "") or ""
         for item in raw_fallbacks.split(","):
@@ -97,6 +249,22 @@ class GeminiLLMProvider:
             if mid and mid not in candidates:
                 candidates.append(mid)
         return candidates
+
+    def _candidate_models(self) -> list[str]:
+        candidates = self._all_configured_models()
+        api_key = getattr(self.settings, "google_api_key", "") or ""
+        active = [m for m in candidates if not is_model_in_cooldown(m, api_key)]
+        if active:
+            return active
+        # If every model is in temporary cooldown, avoid retired 404 models and try remaining models anyway
+        fp = _key_fingerprint(api_key)
+        with _COOLDOWN_LOCK:
+            non_retired = [
+                m
+                for m in candidates
+                if (_COOLDOWN_LOCK and _MODEL_COOLDOWNS.get((fp, m), (0.0, ""))[1] != "model_unavailable_or_retired")
+            ]
+        return non_retired or candidates
 
     def generate(
         self,
@@ -117,6 +285,7 @@ class GeminiLLMProvider:
                 config_kwargs["response_schema"] = response_schema
 
         gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+        api_key = getattr(self.settings, "google_api_key", "") or ""
         response = None
         last_exc: Exception | None = None
         used_model = self.model_name
@@ -133,22 +302,39 @@ class GeminiLLMProvider:
                     break
                 except Exception as exc:
                     last_exc = exc
-                    msg_low = str(exc).lower()
-                    is_daily_or_missing = any(
-                        m in msg_low for m in ("per day", "free_tier_requests", "404", "not_found", "no longer available")
-                    )
-                    # Do not waste sleep retries on a hard daily limit or retired model; cascade immediately.
-                    if is_daily_or_missing:
+
+                    # If candidate (e.g., a Gemma variant) rejects structured config fields, retry plain prompt-folded once
+                    if (system_instruction or response_schema is not None) and _is_structured_feature_unsupported(exc):
+                        try:
+                            folded = _build_prompt_folded_contents(prompt, system_instruction, response_schema)
+                            response = self.client.models.generate_content(
+                                model=candidate_model,
+                                contents=folded,
+                                config=types.GenerateContentConfig(temperature=0.3),
+                            )
+                            break
+                        except Exception as plain_exc:
+                            last_exc = plain_exc
+                            exc = plain_exc
+
+                    cooldown_hit, cooldown_sec, reason = _classify_quota_or_missing(exc)
+                    if cooldown_hit:
+                        mark_model_cooldown(candidate_model, cooldown_sec, reason=reason, api_key=api_key)
                         logger.warning(
-                            "Gemini model '%s' unavailable/quota-capped (%s); cascading to next fallback.",
+                            "Model '%s' hit %s (%s); cached %ds cooldown and cascading to next free model.",
                             candidate_model,
+                            reason,
                             type(exc).__name__,
+                            int(cooldown_sec),
                         )
                         break
+
                     if attempt >= self.max_retries or not _is_transient_llm_error(exc):
                         if _should_cascade_fallback_model(exc):
+                            mark_model_cooldown(candidate_model, 30.0, reason="overload_cascade", api_key=api_key)
                             break
                         raise
+
                     delay = self.base_backoff_sec * (2 ** (attempt - 1)) + random.uniform(0.0, 0.5)
                     logger.warning(
                         "Transient Gemini error on '%s' attempt %d/%d (%s); retrying in %.2fs",
@@ -164,13 +350,13 @@ class GeminiLLMProvider:
 
         if response is None and last_exc is not None:
             raise last_exc
+
         self.model_name = used_model
         text = response.text or ""
         parsed: dict[str, Any] | list[Any] | None = None
         if response_schema is not None and text.strip():
-            cleaned = _strip_json_fences(text)
-            try:
-                raw_obj = json.loads(cleaned)
+            raw_obj = _extract_json_value(text)
+            if raw_obj is not None:
                 if is_pydantic_schema:
                     try:
                         parsed = response_schema.model_validate(raw_obj).model_dump()
@@ -178,8 +364,6 @@ class GeminiLLMProvider:
                         parsed = raw_obj
                 else:
                     parsed = raw_obj
-            except json.JSONDecodeError:
-                parsed = None
 
         usage = getattr(response, "usage_metadata", None)
         in_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)

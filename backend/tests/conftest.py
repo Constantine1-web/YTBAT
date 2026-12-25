@@ -13,6 +13,14 @@ from app.config import Settings, get_settings
 from app.db.models import ChannelProfile
 from app.db.session import Base, build_engine, get_db
 from app.main import create_app
+from app.providers.gemini_llm import clear_model_cooldowns
+
+
+@pytest.fixture(autouse=True)
+def _clear_llm_cooldowns_between_tests():
+    clear_model_cooldowns()
+    yield
+    clear_model_cooldowns()
 
 OWNER_ID = UUID("11111111-1111-1111-1111-111111111111")
 OTHER_USER_ID = UUID("22222222-2222-2222-2222-222222222222")

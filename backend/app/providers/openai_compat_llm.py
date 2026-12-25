@@ -1,6 +1,7 @@
 """Zero-cost OpenAI-compatible LLM adapter (supports Groq free tier, OpenRouter free models, or local Ollama)."""
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 from app.config import Settings, get_settings
 from app.providers.interfaces import LLMResult
 
+logger = logging.getLogger("ytbat.openai_compat_llm")
+
 
 def _strip_json_fences(raw_text: str) -> str:
     cleaned = raw_text.strip()
@@ -17,6 +20,29 @@ def _strip_json_fences(raw_text: str) -> str:
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned)
     return cleaned.strip()
+
+
+def _extract_json_value(raw_text: str) -> dict[str, Any] | list[Any] | None:
+    cleaned = _strip_json_fences(raw_text)
+    if not cleaned:
+        return None
+    try:
+        val = json.loads(cleaned)
+        if isinstance(val, (dict, list)):
+            return val
+    except json.JSONDecodeError:
+        pass
+    for start_char, end_char in (("{", "}"), ("[", "]")):
+        idx_start = cleaned.find(start_char)
+        idx_end = cleaned.rfind(end_char)
+        if idx_start != -1 and idx_end > idx_start:
+            try:
+                val = json.loads(cleaned[idx_start : idx_end + 1])
+                if isinstance(val, (dict, list)):
+                    return val
+            except json.JSONDecodeError:
+                continue
+    return None
 
 
 class OpenAICompatLLMProvider:
@@ -32,8 +58,17 @@ class OpenAICompatLLMProvider:
         self.model_name = model_name or self.settings.openai_compat_model
         if not self.base_url:
             raise RuntimeError("OPENAI_COMPAT_BASE_URL must be configured for openai_compat LLM provider.")
-        if not self.api_key and "localhost" not in self.base_url and "host.docker.internal" not in self.base_url:
+        if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url and "host.docker.internal" not in self.base_url:
             raise RuntimeError("OPENAI_COMPAT_API_KEY is required for hosted OpenAI-compatible endpoints.")
+
+    def _candidate_models(self) -> list[str]:
+        candidates = [self.model_name]
+        raw_fallbacks = getattr(self.settings, "openai_compat_fallback_models", "") or ""
+        for item in raw_fallbacks.split(","):
+            mid = item.strip()
+            if mid and mid not in candidates:
+                candidates.append(mid)
+        return candidates
 
     def generate(
         self,
@@ -60,34 +95,65 @@ class OpenAICompatLLMProvider:
             messages.append({"role": "system", "content": sys_msg})
         messages.append({"role": "user", "content": prompt})
 
-        payload: dict[str, Any] = {
-            "model": self.model_name,
-            "messages": messages,
-            "temperature": 0.4,
-        }
-        if response_schema is not None:
-            payload["response_format"] = {"type": "json_object"}
-
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        resp = httpx.post(
-            f"{self.base_url}/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=45.0,
-        )
-        resp.raise_for_status()
-        body = resp.json()
+        body: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+        used_model = self.model_name
 
+        for candidate_model in self._candidate_models():
+            used_model = candidate_model
+            payload: dict[str, Any] = {
+                "model": candidate_model,
+                "messages": messages,
+                "temperature": 0.4,
+            }
+            if response_schema is not None:
+                payload["response_format"] = {"type": "json_object"}
+
+            try:
+                resp = httpx.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=45.0,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                break
+            except Exception as exc:
+                last_exc = exc
+                msg = f"{type(exc).__name__} {exc}".lower()
+                # If a local/compat model rejects response_format json_object, retry plain once
+                if response_schema is not None and "response_format" in msg:
+                    try:
+                        payload.pop("response_format", None)
+                        resp = httpx.post(
+                            f"{self.base_url}/chat/completions",
+                            headers=headers,
+                            json=payload,
+                            timeout=45.0,
+                        )
+                        resp.raise_for_status()
+                        body = resp.json()
+                        break
+                    except Exception as inner_exc:
+                        last_exc = inner_exc
+                logger.warning("OpenAI-compat model '%s' failed (%s); cascading if fallbacks remain.", candidate_model, exc)
+
+        if body is None and last_exc is not None:
+            raise last_exc
+        assert body is not None
+
+        self.model_name = used_model
         choices = body.get("choices", [])
         text = str(choices[0]["message"]["content"]) if choices else ""
         parsed = None
         if response_schema is not None and text.strip():
-            cleaned = _strip_json_fences(text)
-            try:
-                raw_obj = json.loads(cleaned)
+            raw_obj = _extract_json_value(text)
+            if raw_obj is not None:
                 if is_pydantic:
                     try:
                         parsed = response_schema.model_validate(raw_obj).model_dump()
@@ -95,8 +161,6 @@ class OpenAICompatLLMProvider:
                         parsed = raw_obj
                 else:
                     parsed = raw_obj
-            except json.JSONDecodeError:
-                parsed = None
 
         usage = body.get("usage") or {}
         return LLMResult(
@@ -105,6 +169,6 @@ class OpenAICompatLLMProvider:
             input_tokens=int(usage.get("prompt_tokens", 0) or 0),
             output_tokens=int(usage.get("completion_tokens", 0) or 0),
             provider=self.provider_name,
-            model=self.model_name,
+            model=used_model,
             is_mock=False,
         )

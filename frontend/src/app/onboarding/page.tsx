@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Save } from "lucide-react";
+import { CheckCircle2, RefreshCw, Save, Sparkles } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import type { ChannelProfile } from "@/lib/types";
 
@@ -24,8 +24,11 @@ export default function OnboardingPage() {
   const [defaultSyntheticMedia, setDefaultSyntheticMedia] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nicheOptions, setNicheOptions] = useState<Record<string, any> | null>(null);
+  const [customSwitchNiche, setCustomSwitchNiche] = useState("");
+  const [switchingNiche, setSwitchingNiche] = useState(false);
 
-  useEffect(() => {
+  const loadChannelData = () => {
     apiRequest<ChannelProfile | null>("/api/v1/channel")
       .then((ch) => {
         if (!ch) return;
@@ -45,7 +48,48 @@ export default function OnboardingPage() {
         setDefaultSyntheticMedia(ch.default_contains_synthetic_media);
       })
       .catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/channel/niche-options").then(setNicheOptions).catch(() => null);
+  };
+
+  useEffect(() => {
+    loadChannelData();
   }, []);
+
+  const handleQuickSwitchNiche = async (target: {
+    niche: string;
+    target_audience?: string;
+    editorial_direction?: string;
+    brand_voice_tone?: string;
+  }) => {
+    if (!target.niche.trim()) return;
+    setError(null);
+    setStatusMsg(null);
+    setSwitchingNiche(true);
+    try {
+      const res = await apiRequest<{ profile: ChannelProfile; archived_draft_ideas: number }>(
+        "/api/v1/channel/switch-niche",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            niche: target.niche,
+            target_audience: target.target_audience,
+            editorial_direction: target.editorial_direction,
+            brand_voice_tone: target.brand_voice_tone,
+            archive_stale_drafts: true,
+          }),
+        }
+      );
+      setCustomSwitchNiche("");
+      setStatusMsg(
+        `Switched active niche to "${res.profile.niche}" (${res.archived_draft_ideas} older draft pitch(es) archived cleanly).`
+      );
+      loadChannelData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to switch niche.");
+    } finally {
+      setSwitchingNiche(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,8 +130,96 @@ export default function OnboardingPage() {
       <div>
         <h1 className="text-2xl font-semibold text-white">Channel Onboarding & Identity</h1>
         <p className="text-sm text-slate-400">
-          Define your single channel&apos;s niche, editorial voice, branding, and default Shorts rules.
+          Define your single channel&apos;s niche, editorial voice, branding, and switch directions cleanly anytime.
         </p>
+      </div>
+
+      {/* Dynamic Niche Switcher & YouTube Detected Options */}
+      <div className="rounded-xl border border-violet-500/35 bg-studio-surface p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5" />
+              Switch Channel Niche Anytime
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Pivot content strategy cleanly without losing your YouTube OAuth connection or existing productions.
+            </p>
+          </div>
+          {nicheOptions?.current_niche && (
+            <span className="px-2.5 py-1 rounded-full bg-violet-500/20 border border-violet-500/40 text-[11px] font-mono text-violet-200">
+              Active: {nicheOptions.current_niche}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={customSwitchNiche}
+            onChange={(e) => setCustomSwitchNiche(e.target.value)}
+            placeholder="Enter a new niche (e.g. 'Deep Sea Mysteries' or 'AI Engineering')..."
+            className="flex-1 min-w-[240px] rounded-lg border border-studio-border bg-studio-bg px-3 py-1.5 text-xs text-white"
+          />
+          <button
+            type="button"
+            disabled={switchingNiche || customSwitchNiche.trim().length < 2}
+            onClick={() => handleQuickSwitchNiche({ niche: customSwitchNiche })}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {switchingNiche ? "Switching..." : "Switch Niche Now"}
+          </button>
+        </div>
+
+        {nicheOptions?.youtube_analysis?.detected_niche && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-emerald-200">
+              YouTube Detected: <strong>{nicheOptions.youtube_analysis.detected_niche}</strong>
+            </span>
+            <button
+              type="button"
+              disabled={switchingNiche}
+              onClick={() => handleQuickSwitchNiche(nicheOptions.youtube_analysis)}
+              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-medium text-white"
+            >
+              Restore YouTube Match
+            </button>
+          </div>
+        )}
+
+        {Array.isArray(nicheOptions?.presets) && nicheOptions.presets.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {nicheOptions.presets.map((preset: any) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={switchingNiche}
+                onClick={() => handleQuickSwitchNiche(preset)}
+                className="text-left rounded-lg border border-studio-border bg-studio-bg hover:border-studio-accent px-3 py-2 transition-colors"
+              >
+                <div className="text-xs font-semibold text-white">{preset.label}</div>
+                <div className="text-[11px] text-slate-400 truncate">{preset.niche}</div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {Array.isArray(nicheOptions?.recent_niches) && nicheOptions.recent_niches.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-500 font-mono">Recent:</span>
+            {nicheOptions.recent_niches.map((r: any) => (
+              <button
+                key={r.niche}
+                type="button"
+                disabled={switchingNiche}
+                onClick={() => handleQuickSwitchNiche({ niche: r.niche })}
+                className="px-2 py-0.5 rounded bg-studio-elevated border border-studio-border hover:border-violet-400 text-slate-300"
+              >
+                {r.niche}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <form onSubmit={handleSave} className="rounded-xl border border-studio-border bg-studio-surface p-6 space-y-5">

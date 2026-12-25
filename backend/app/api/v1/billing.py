@@ -14,6 +14,7 @@ from app.cost.engine import CostEngine
 from app.cost.pricing import ensure_default_pricing_seeded, is_pricing_stale
 from app.db.models import ProviderPricing, UsageLedger
 from app.db.session import get_db
+from app.providers.factory import get_llm_pool_status
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -194,3 +195,22 @@ def get_usage_dashboard(
             for e in entries
         ],
     }
+
+
+@router.get("/llm-pool")
+def read_llm_pool_status(
+    _owner: AuthenticatedOwner = Depends(get_current_owner),
+) -> dict:
+    """Inspect active free-tier LLM rotation models, per-model cooldown state, and secondary failover readiness."""
+    return get_llm_pool_status()
+
+
+@router.post("/llm-pool/reset-cooldowns")
+def reset_llm_cooldowns(
+    _owner: AuthenticatedOwner = Depends(get_current_owner),
+) -> dict:
+    """Clear in-memory model quota cooldowns so all configured free models can be retried."""
+    from app.providers.gemini_llm import clear_model_cooldowns
+
+    clear_model_cooldowns()
+    return {"reset": True, "pool": get_llm_pool_status()}

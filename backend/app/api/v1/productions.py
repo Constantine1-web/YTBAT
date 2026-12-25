@@ -36,6 +36,12 @@ from app.workers.caption_worker import CaptionWorker, parse_captions_to_segments
 router = APIRouter(prefix="/productions", tags=["productions"])
 
 
+def _aware_dt(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 class ProductionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -118,6 +124,11 @@ class CancelProductionRequest(BaseModel):
 
 class MusicSelectRequest(BaseModel):
     music_asset_id: UUID | None = None
+
+
+class AIOptimizeEditRequest(BaseModel):
+    re_render: bool = True
+    use_mock: bool = False
 
 
 class ScriptManualEditRequest(BaseModel):
@@ -222,7 +233,7 @@ def get_production_detail(
         else {}
     )
     thumb_candidates = [a for a in assets if a.asset_type == "thumbnail"]
-    thumb_candidates.sort(key=lambda a: (0 if a.model == "bold_cover_variant" else 1, a.created_at))
+    thumb_candidates.sort(key=lambda a: (0 if a.model == "bold_cover_variant" else 1, _aware_dt(a.created_at)))
     qa_reports = list(
         db.scalars(
             select(QualityReport)
@@ -252,12 +263,13 @@ def get_production_detail(
         )
     )
     asset_map = {a.id: a for a in assets}
+    assets_desc = sorted(assets, key=lambda x: _aware_dt(x.created_at), reverse=True)
     narration_asset = next(
-        (a for a in sorted(assets, key=lambda x: x.created_at, reverse=True) if a.asset_type == "narration_audio"),
+        (a for a in assets_desc if a.asset_type == "narration_audio"),
         None,
     )
     mixed_audio_asset = next(
-        (a for a in sorted(assets, key=lambda x: x.created_at, reverse=True) if a.asset_type == "mixed_audio"),
+        (a for a in assets_desc if a.asset_type == "mixed_audio"),
         None,
     )
     music_asset = asset_map.get(prod.music_asset_id) if prod.music_asset_id else None
@@ -277,8 +289,8 @@ def get_production_detail(
         sc_rights = rights_map.get(sc_asset.rights_id) if sc_asset else None
         tier = classify_visual_source_tier(sc_asset, sc_rights)
         tier_counts[tier] += 1
-        if sc_asset and (latest_input_change is None or sc_asset.created_at > latest_input_change):
-            latest_input_change = sc_asset.created_at
+        if sc_asset and (latest_input_change is None or _aware_dt(sc_asset.created_at) > latest_input_change):
+            latest_input_change = _aware_dt(sc_asset.created_at)
         scene_payloads.append(
             {
                 "id": str(sc.id),
@@ -307,12 +319,12 @@ def get_production_detail(
         )
 
     captions_asset = asset_map.get(prod.captions_asset_id) if prod.captions_asset_id else None
-    if captions_asset and (latest_input_change is None or captions_asset.created_at > latest_input_change):
-        latest_input_change = captions_asset.created_at
+    if captions_asset and (latest_input_change is None or _aware_dt(captions_asset.created_at) > latest_input_change):
+        latest_input_change = _aware_dt(captions_asset.created_at)
     render_is_stale = bool(
         final_video_asset is not None
         and latest_input_change is not None
-        and latest_input_change > final_video_asset.created_at
+        and latest_input_change > _aware_dt(final_video_asset.created_at)
     )
     total_scenes = len(scenes)
     fallback_ratio = round(tier_counts["degraded_fallback_card"] / total_scenes, 3) if total_scenes else 0.0
@@ -472,6 +484,14 @@ def get_production_detail(
             }
             for r in runs
         ],
+        "latest_ai_edit_report": next(
+            (
+                r.output_summary
+                for r in sorted(runs, key=lambda x: _aware_dt(x.started_at), reverse=True)
+                if r.worker_name == "ai_edit_director" and r.status == "completed" and r.output_summary
+            ),
+            None,
+        ),
         "approvals": [
             {
                 "id": str(ap.id),
@@ -589,6 +609,75 @@ def edit_production_script(
         "version_number": sv.version_number,
         "word_count": len(full_narration.split()),
         "estimated_duration_sec": float(sv.estimated_duration_sec),
+    }
+
+
+@router.post("/{production_id}/ai-optimize-edit")
+def ai_optimize_production_edit(
+    production_id: UUID,
+    payload: AIOptimizeEditRequest = AIOptimizeEditRequest(),
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run Smart AI Editing Director analysis (clips, captions contrast, audio & YouTube policy) and optionally re-render."""
+    from app.workers.ai_edit_director import AIEditDirectorWorker
+
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    storyboard = db.scalar(
+        select(Storyboard)
+        .where(Storyboard.production_id == prod.id)
+        .order_by(Storyboard.version_number.desc())
+    )
+    if storyboard is None:
+        raise HTTPException(status_code=400, detail="Create a storyboard before running AI Edit Optimization.")
+
+    report = AIEditDirectorWorker(db, use_mock=payload.use_mock).optimize_and_audit(
+        prod, storyboard.id, apply_changes=True
+    )
+    if prod.captions_asset_id and isinstance(report.get("caption_style"), dict):
+        CaptionWorker(db).restyle_existing_captions(prod, report["caption_style"])
+
+    has_audio = (
+        db.scalar(
+            select(MediaAsset.id)
+            .where(
+                MediaAsset.production_id == prod.id,
+                MediaAsset.asset_type.in_(["mixed_audio", "narration_audio"]),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    job_id: str | None = None
+    re_render_queued = False
+    if payload.re_render and has_audio and prod.state in {
+        ProductionState.AWAITING_PRODUCTION_APPROVAL.value,
+        ProductionState.VIDEO_EDITING.value,
+        ProductionState.FAILED.value,
+        ProductionState.PAUSED.value,
+    }:
+        if prod.state != ProductionState.VIDEO_EDITING.value:
+            validate_transition(prod.state, ProductionState.VIDEO_EDITING)
+            prod.previous_state = prod.state
+            prod.state = ProductionState.VIDEO_EDITING.value
+            prod.paused_reason = None
+            prod.last_error = None
+            db.commit()
+        job = PostgresJobQueue(db).enqueue(
+            owner_user_id=owner.user_id,
+            production_id=prod.id,
+            job_type="rebuild_edit",
+            payload={"use_mock": payload.use_mock},
+        )
+        job_id = str(job.id)
+        re_render_queued = True
+
+    return {
+        "status": "optimized_and_queued" if re_render_queued else "optimized",
+        "re_render_queued": re_render_queued,
+        "job_id": job_id,
+        "state": prod.state,
+        "report": report,
     }
 
 
@@ -1089,4 +1178,73 @@ def edit_production_script(
         "version_number": sv.version_number,
         "word_count": len(full_narration.split()),
         "estimated_duration_sec": float(sv.estimated_duration_sec),
+    }
+
+
+@router.post("/{production_id}/ai-optimize-edit")
+def ai_optimize_production_edit(
+    production_id: UUID,
+    payload: AIOptimizeEditRequest = AIOptimizeEditRequest(),
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run Smart AI Editing Director analysis (clips, captions contrast, audio & YouTube policy) and optionally re-render."""
+    from app.workers.ai_edit_director import AIEditDirectorWorker
+
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    storyboard = db.scalar(
+        select(Storyboard)
+        .where(Storyboard.production_id == prod.id)
+        .order_by(Storyboard.version_number.desc())
+    )
+    if storyboard is None:
+        raise HTTPException(status_code=400, detail="Create a storyboard before running AI Edit Optimization.")
+
+    report = AIEditDirectorWorker(db, use_mock=payload.use_mock).optimize_and_audit(
+        prod, storyboard.id, apply_changes=True
+    )
+    if prod.captions_asset_id and isinstance(report.get("caption_style"), dict):
+        CaptionWorker(db).restyle_existing_captions(prod, report["caption_style"])
+
+    has_audio = (
+        db.scalar(
+            select(MediaAsset.id)
+            .where(
+                MediaAsset.production_id == prod.id,
+                MediaAsset.asset_type.in_(["mixed_audio", "narration_audio"]),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    job_id: str | None = None
+    re_render_queued = False
+    if payload.re_render and has_audio and prod.state in {
+        ProductionState.AWAITING_PRODUCTION_APPROVAL.value,
+        ProductionState.VIDEO_EDITING.value,
+        ProductionState.FAILED.value,
+        ProductionState.PAUSED.value,
+    }:
+        if prod.state != ProductionState.VIDEO_EDITING.value:
+            validate_transition(prod.state, ProductionState.VIDEO_EDITING)
+            prod.previous_state = prod.state
+            prod.state = ProductionState.VIDEO_EDITING.value
+            prod.paused_reason = None
+            prod.last_error = None
+            db.commit()
+        job = PostgresJobQueue(db).enqueue(
+            owner_user_id=owner.user_id,
+            production_id=prod.id,
+            job_type="rebuild_edit",
+            payload={"use_mock": payload.use_mock},
+        )
+        job_id = str(job.id)
+        re_render_queued = True
+
+    return {
+        "status": "optimized_and_queued" if re_render_queued else "optimized",
+        "re_render_queued": re_render_queued,
+        "job_id": job_id,
+        "state": prod.state,
+        "report": report,
     }

@@ -10,8 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
-from app.db.models import AuditLog, ChannelProfile
+from app.db.models import AuditLog, ChannelProfile, ContentIdea
 from app.db.session import get_db
+from app.youtube.analyzer import default_niche_presets, get_latest_channel_analysis
 
 router = APIRouter(prefix="/channel", tags=["channel"])
 
@@ -104,3 +105,152 @@ def upsert_channel_profile(
     db.commit()
     db.refresh(profile)
     return ChannelProfileOut.model_validate(profile)
+
+
+class NicheSwitchRequest(BaseModel):
+    niche: str = Field(min_length=2, max_length=200)
+    target_audience: str | None = Field(default=None, max_length=400)
+    editorial_direction: str | None = Field(default=None, max_length=2000)
+    brand_voice_tone: str | None = Field(default=None, max_length=300)
+    visual_style_guide: str | None = Field(default=None, max_length=2000)
+    channel_name: str | None = Field(default=None, min_length=2, max_length=120)
+    youtube_channel_id: str | None = None
+    youtube_channel_title: str | None = None
+    archive_stale_drafts: bool = True
+
+
+@router.get("/niche-options")
+def list_niche_options(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return built-in Shorts presets, YouTube channel-detected suggestions, and previously used niches."""
+    profile = db.scalar(select(ChannelProfile).where(ChannelProfile.owner_user_id == owner.user_id))
+    history_logs = list(
+        db.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.owner_user_id == owner.user_id,
+                AuditLog.action == "channel_niche_switched",
+            )
+            .order_by(AuditLog.created_at.desc())
+            .limit(12)
+        )
+    )
+    seen: set[str] = set()
+    recent_niches: list[dict[str, Any]] = []
+    for log in history_logs:
+        details = log.details or {}
+        for field in ("new_niche", "previous_niche"):
+            val = str(details.get(field) or "").strip()
+            if val and val.lower() not in seen and (profile is None or val.lower() != profile.niche.strip().lower()):
+                seen.add(val.lower())
+                recent_niches.append(
+                    {
+                        "niche": val,
+                        "switched_at": log.created_at.isoformat(),
+                    }
+                )
+    return {
+        "current_niche": profile.niche if profile else None,
+        "presets": default_niche_presets(),
+        "youtube_analysis": get_latest_channel_analysis(db, owner.user_id),
+        "recent_niches": recent_niches[:6],
+    }
+
+
+@router.post("/switch-niche")
+def switch_channel_niche(
+    payload: NicheSwitchRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Switch the studio's active channel niche cleanly while preserving existing productions & archiving stale draft pitches."""
+    profile = db.scalar(select(ChannelProfile).where(ChannelProfile.owner_user_id == owner.user_id))
+    previous_niche: str | None = profile.niche if profile else None
+    new_niche = payload.niche.strip()
+
+    if profile is None:
+        profile = ChannelProfile(
+            owner_user_id=owner.user_id,
+            channel_name=(payload.channel_name or payload.youtube_channel_title or "My Shorts Studio").strip(),
+            niche=new_niche,
+            target_audience=(
+                payload.target_audience.strip()
+                if payload.target_audience and payload.target_audience.strip()
+                else f"Curious viewers drawn to {new_niche}"
+            ),
+            editorial_direction=(
+                payload.editorial_direction.strip()
+                if payload.editorial_direction and payload.editorial_direction.strip()
+                else f"Create crisp, source-backed Shorts about {new_niche} with a hook under 3 seconds and varied visuals."
+            ),
+            brand_voice_tone=(
+                payload.brand_voice_tone.strip()
+                if payload.brand_voice_tone and payload.brand_voice_tone.strip()
+                else "clear, authoritative, engaging"
+            ),
+            visual_style_guide=(
+                payload.visual_style_guide.strip()
+                if payload.visual_style_guide and payload.visual_style_guide.strip()
+                else "Documentary 9:16 pacing with crisp text callouts and dynamic motion"
+            ),
+            youtube_channel_id=payload.youtube_channel_id,
+            youtube_channel_title=payload.youtube_channel_title,
+        )
+        db.add(profile)
+        db.flush()
+    else:
+        profile.niche = new_niche
+        if payload.channel_name and payload.channel_name.strip():
+            profile.channel_name = payload.channel_name.strip()
+        if payload.target_audience and payload.target_audience.strip():
+            profile.target_audience = payload.target_audience.strip()
+        if payload.editorial_direction and payload.editorial_direction.strip():
+            profile.editorial_direction = payload.editorial_direction.strip()
+        if payload.brand_voice_tone and payload.brand_voice_tone.strip():
+            profile.brand_voice_tone = payload.brand_voice_tone.strip()
+        if payload.visual_style_guide and payload.visual_style_guide.strip():
+            profile.visual_style_guide = payload.visual_style_guide.strip()
+        if payload.youtube_channel_id:
+            profile.youtube_channel_id = payload.youtube_channel_id
+        if payload.youtube_channel_title:
+            profile.youtube_channel_title = payload.youtube_channel_title
+
+    archived_count = 0
+    if payload.archive_stale_drafts and previous_niche and previous_niche.strip().lower() != new_niche.lower():
+        stale_ideas = list(
+            db.scalars(
+                select(ContentIdea).where(
+                    ContentIdea.owner_user_id == owner.user_id,
+                    ContentIdea.status.in_(["draft", "suggested"]),
+                )
+            )
+        )
+        for idea in stale_ideas:
+            idea.status = "archived"
+            idea.rejection_reason = f"Archived after switching niche from '{previous_niche}' to '{new_niche}'."
+            archived_count += 1
+
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="channel_niche_switched",
+            resource_type="channel",
+            resource_id=str(profile.id),
+            details={
+                "previous_niche": previous_niche,
+                "new_niche": new_niche,
+                "archived_draft_ideas": archived_count,
+                "channel_name": profile.channel_name,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(profile)
+    return {
+        "profile": ChannelProfileOut.model_validate(profile).model_dump(mode="json"),
+        "previous_niche": previous_niche,
+        "archived_draft_ideas": archived_count,
+    }
