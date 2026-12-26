@@ -33,6 +33,7 @@ export default function ReviewQueuePage() {
   const [ytTags, setYtTags] = useState("");
   const [notes, setNotes] = useState("");
   const [scheduledPublishAt, setScheduledPublishAt] = useState("");
+  const [peakSlots, setPeakSlots] = useState<Array<Record<string, any>>>([]);
   const [syntheticMedia, setSyntheticMedia] = useState(true);
   const [madeForKids, setMadeForKids] = useState(false);
   const [sponsorship, setSponsorship] = useState(false);
@@ -51,6 +52,7 @@ export default function ReviewQueuePage() {
 
   useEffect(() => {
     loadQueue();
+    apiRequest<Array<Record<string, any>>>("/api/v1/analytics/peak-slots?count=3").then(setPeakSlots).catch(() => null);
   }, []);
 
   const loadDetail = (id: string) => {
@@ -856,29 +858,47 @@ export default function ReviewQueuePage() {
                 )}
 
                 {prod.state === "AWAITING_PUBLICATION_APPROVAL" && (
-                  <div className="w-full rounded-lg border border-studio-border bg-studio-bg p-3 flex flex-wrap items-center gap-3">
-                    <button
-                      onClick={() => handleStageTwoPublish(false)}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
-                    >
-                      <Globe className="h-4 w-4" />
-                      Stage 2: Publish Immediately
-                    </button>
-                    <div className="flex flex-wrap items-center gap-2 ml-auto">
-                      <input
-                        type="datetime-local"
-                        value={scheduledPublishAt}
-                        onChange={(e) => setScheduledPublishAt(e.target.value)}
-                        aria-label="Scheduled publish slot"
-                        className="rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                      />
+                  <div className="w-full rounded-lg border border-studio-border bg-studio-bg p-3 space-y-2.5">
+                    {peakSlots.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-400 font-mono">AI Peak Drop Slots:</span>
+                        {peakSlots.map((slot, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            title={slot.reason}
+                            onClick={() => setScheduledPublishAt(slot.datetime_local_input || "")}
+                            className="px-2 py-0.5 rounded bg-studio-elevated hover:bg-indigo-600/40 border border-studio-border text-indigo-200 font-mono"
+                          >
+                            {slot.label} ({slot.score})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
-                        onClick={() => handleStageTwoPublish(true)}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                        onClick={() => handleStageTwoPublish(false)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
                       >
-                        <CalendarClock className="h-4 w-4" />
-                        Schedule Peak Slot
+                        <Globe className="h-4 w-4" />
+                        Stage 2: Publish Immediately
                       </button>
+                      <div className="flex flex-wrap items-center gap-2 ml-auto">
+                        <input
+                          type="datetime-local"
+                          value={scheduledPublishAt}
+                          onChange={(e) => setScheduledPublishAt(e.target.value)}
+                          aria-label="Scheduled publish slot"
+                          className="rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
+                        />
+                        <button
+                          onClick={() => handleStageTwoPublish(true)}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                        >
+                          <CalendarClock className="h-4 w-4" />
+                          Schedule Peak Slot
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

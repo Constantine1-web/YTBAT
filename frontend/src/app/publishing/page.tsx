@@ -10,6 +10,7 @@ function PublishingManagerContent() {
   const searchParams = useSearchParams();
   const [conn, setConn] = useState<Record<string, any> | null>(null);
   const [uploads, setUploads] = useState<Array<Record<string, any>>>([]);
+  const [calendar, setCalendar] = useState<Record<string, any> | null>(null);
   const [analysis, setAnalysis] = useState<Record<string, any> | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [applyingNiche, setApplyingNiche] = useState(false);
@@ -26,6 +27,7 @@ function PublishingManagerContent() {
       })
       .catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/youtube/uploads").then(setUploads).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/youtube/calendar").then(setCalendar).catch(() => null);
   };
 
   useEffect(() => {
@@ -242,6 +244,66 @@ function PublishingManagerContent() {
             )}
           </div>
         )}
+      </div>
+
+      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-violet-400" />
+            Publishing Calendar &amp; Peak Release Windows
+          </h2>
+          {calendar?.dna_summary && <span className="text-[11px] text-slate-400">{calendar.dna_summary}</span>}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="rounded-lg border border-indigo-500/35 bg-studio-bg p-3.5 space-y-2">
+            <div className="font-mono uppercase text-[11px] text-indigo-300">
+              Scheduled Drops ({calendar?.scheduled?.length || 0})
+            </div>
+            {(calendar?.scheduled || []).length === 0 ? (
+              <p className="text-slate-500">No upcoming scheduled Shorts.</p>
+            ) : (
+              (calendar?.scheduled || []).map((item: any) => (
+                <div key={item.id} className="rounded border border-studio-border bg-studio-surface p-2 space-y-0.5">
+                  <div className="font-medium text-white truncate">{item.title}</div>
+                  <div className="font-mono text-[10px] text-indigo-300">
+                    {new Date(item.scheduled_publish_at).toLocaleString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="rounded-lg border border-amber-500/35 bg-studio-bg p-3.5 space-y-2">
+            <div className="font-mono uppercase text-[11px] text-amber-300">
+              Ready Private Uploads ({calendar?.private_ready?.length || 0})
+            </div>
+            {(calendar?.private_ready || []).length === 0 ? (
+              <p className="text-slate-500">No private uploads waiting for release slot.</p>
+            ) : (
+              (calendar?.private_ready || []).map((item: any) => (
+                <div key={item.id} className="rounded border border-studio-border bg-studio-surface p-2 space-y-0.5">
+                  <div className="font-medium text-white truncate">{item.title}</div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    Processing: {item.processing_status} • Assign slot in Review Queue
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="rounded-lg border border-emerald-500/35 bg-studio-bg p-3.5 space-y-2">
+            <div className="font-mono uppercase text-[11px] text-emerald-300">
+              AI Peak Drop Recommendations
+            </div>
+            {(calendar?.recommended_peak_slots || []).slice(0, 3).map((slot: any, idx: number) => (
+              <div key={idx} className="rounded border border-studio-border bg-studio-surface p-2 space-y-0.5">
+                <div className="flex items-center justify-between font-mono text-[11px]">
+                  <span className="text-white">{slot.label}</span>
+                  <span className="text-emerald-300">Score {slot.score}</span>
+                </div>
+                <div className="text-[10px] text-slate-400 line-clamp-2">{slot.reason}</div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">

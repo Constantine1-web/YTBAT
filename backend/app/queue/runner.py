@@ -33,6 +33,7 @@ def run_worker_loop(stop_event: threading.Event | None = None) -> None:
 
     factory = get_session_factory()
     last_recovery = 0.0
+    last_maintenance = 0.0
 
     while stop_event is None or not stop_event.is_set():
         now = time.monotonic()
@@ -42,6 +43,22 @@ def run_worker_loop(stop_event: threading.Event | None = None) -> None:
                 if recovered:
                     logger.warning("Recovered %d abandoned jobs", recovered)
             last_recovery = now
+
+        if now - last_maintenance >= 300.0:
+            try:
+                from app.workers.autopilot_scheduler import AutopilotSchedulerWorker
+
+                with factory() as m_db:
+                    tick_res = AutopilotSchedulerWorker(m_db).run_maintenance_tick()
+                    if (
+                        tick_res.get("scheduled_published_synced")
+                        or tick_res.get("expired_assets_pruned")
+                        or tick_res.get("autopilot_pitched")
+                    ):
+                        logger.info("Autopilot maintenance tick summary: %s", tick_res)
+            except Exception:
+                logger.exception("Autopilot periodic maintenance tick encountered an error")
+            last_maintenance = now
 
         with factory() as db:
             queue = PostgresJobQueue(db)

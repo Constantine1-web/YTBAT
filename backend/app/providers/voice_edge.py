@@ -98,6 +98,8 @@ class EdgeTTSProvider:
                         "-y",
                         "-i",
                         str(mp3_path),
+                        "-af",
+                        "silenceremove=stop_periods=-1:stop_duration=0.45:stop_threshold=-42dB:detection=peak,asetpts=PTS-STARTPTS",
                         "-ar",
                         "48000",
                         "-ac",

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -104,6 +104,11 @@ class CaptionUpdateRequest(BaseModel):
 
 class ThumbnailSelectRequest(BaseModel):
     thumbnail_asset_id: UUID
+
+
+class SceneCandidateSelectRequest(BaseModel):
+    candidate: dict[str, Any]
+    use_mock: bool = False
 
 
 class EditorialReviseRequest(BaseModel):
@@ -314,6 +319,7 @@ def get_production_detail(
                 "asset_provider": sc_asset.provider if sc_asset else None,
                 "asset_model": sc_asset.model if sc_asset else None,
                 "asset_mime_type": sc_asset.mime_type if sc_asset else None,
+                "visual_alignment": (sc_asset.ffprobe_metadata or {}).get("visual_alignment") if sc_asset else None,
                 "last_error": sc.last_error,
             }
         )
@@ -886,6 +892,220 @@ def regenerate_scene(
         payload={"scene_id": str(scene.id), "use_mock": use_mock},
     )
     return {"status": "queued", "job_id": str(job.id)}
+
+
+@router.get("/{production_id}/scenes/{scene_id}/candidates")
+def list_scene_visual_candidates(
+    production_id: UUID,
+    scene_id: UUID,
+    q: str | None = None,
+    limit: int = 6,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Return previewable commercial-use alternative stock/archival visual candidates for a scene."""
+    from app.providers.free_media import FreeMediaProvider
+
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    scene = db.scalar(
+        select(ProductionScene).where(ProductionScene.id == scene_id, ProductionScene.production_id == prod.id)
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Scene not found.")
+
+    search_q = (q or "").strip() or f"{scene.generation_prompt} {prod.working_topic}"
+    if use_mock:
+        return [
+            {
+                "id": f"mock_cand_{scene.scene_number}_{i}",
+                "title": f"Candidate {i}: {search_q[:40]}",
+                "preview_url": "",
+                "download_url": "mock://visual-candidate",
+                "asset_type": "scene_image",
+                "mime_type": "image/png",
+                "width": 1080,
+                "height": 1920,
+                "provider": "openverse",
+                "source_type": "public_domain",
+                "licensor_name": "Mock Archive",
+                "license_name": "CC0-1.0",
+                "license_url": None,
+                "attribution_required": False,
+                "attribution_text": None,
+            }
+            for i in range(1, min(5, max(2, limit)) + 1)
+        ]
+
+    return FreeMediaProvider().search_visual_candidates(
+        query=search_q,
+        visual_type=scene.visual_type,
+        limit=min(12, max(2, limit)),
+    )
+
+
+@router.post("/{production_id}/scenes/{scene_id}/select-candidate")
+def select_scene_visual_candidate(
+    production_id: UUID,
+    scene_id: UUID,
+    payload: SceneCandidateSelectRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Download, verify licensing, vision-score, and bind a chosen candidate visual onto a scene."""
+    from app.providers.free_media import FreeMediaProvider
+    from app.providers.mocks import build_minimal_png
+    from app.workers.video_worker import VideoGenerationWorker
+
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    scene = db.scalar(
+        select(ProductionScene).where(ProductionScene.id == scene_id, ProductionScene.production_id == prod.id)
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Scene not found.")
+
+    cand = payload.candidate
+    if payload.use_mock or str(cand.get("download_url", "")).startswith("mock://"):
+        raw = build_minimal_png(1080, 1920, color=(34, 48, 72))
+        asset = VideoGenerationWorker(db, use_mock=True).bind_custom_scene_media(
+            prod,
+            scene,
+            raw_bytes=raw,
+            asset_type="scene_image",
+            mime_type="image/png",
+            ext="png",
+            width=1080,
+            height=1920,
+            provider_label=str(cand.get("provider") or "openverse"),
+            model_label="owner-candidate-swap",
+            source_type=str(cand.get("source_type") or "public_domain"),
+            licensor_name=str(cand.get("licensor_name") or "Archive"),
+            license_name=str(cand.get("license_name") or "CC0-1.0"),
+            license_url=cand.get("license_url"),
+            attribution_required=bool(cand.get("attribution_required", False)),
+            attribution_text=cand.get("attribution_text"),
+        )
+    else:
+        fetched = FreeMediaProvider().fetch_candidate_by_metadata(cand)
+        asset = VideoGenerationWorker(db, use_mock=False).bind_custom_scene_media(
+            prod,
+            scene,
+            raw_bytes=fetched.media_bytes,
+            asset_type=fetched.asset_type,
+            mime_type=fetched.mime_type,
+            ext=fetched.ext,
+            width=fetched.width,
+            height=fetched.height,
+            provider_label=fetched.provider,
+            model_label=fetched.model,
+            source_type=fetched.source_type,
+            licensor_name=fetched.licensor_name,
+            license_name=fetched.license_name,
+            license_url=fetched.license_url,
+            attribution_required=fetched.attribution_required,
+            attribution_text=fetched.attribution_text,
+        )
+
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="scene_visual_swapped",
+            resource_type="production_scene",
+            resource_id=str(scene.id),
+            details={"asset_id": str(asset.id), "provider": asset.provider},
+        )
+    )
+    db.commit()
+    return {
+        "status": "swapped",
+        "asset_id": str(asset.id),
+        "visual_alignment": (asset.ffprobe_metadata or {}).get("visual_alignment"),
+    }
+
+
+@router.post("/{production_id}/scenes/{scene_id}/upload")
+async def upload_custom_scene_clip(
+    production_id: UUID,
+    scene_id: UUID,
+    file: UploadFile = File(...),
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Upload a custom owner-provided image or video clip directly onto a storyboard scene."""
+    from pathlib import Path
+    import tempfile
+    from app.workers.ai_edit_director import _probe_image_dimensions_from_bytes
+    from app.workers.video_worker import VideoGenerationWorker
+
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    scene = db.scalar(
+        select(ProductionScene).where(ProductionScene.id == scene_id, ProductionScene.production_id == prod.id)
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Scene not found.")
+
+    raw = await file.read()
+    if not raw or len(raw) > 52_428_800:
+        raise HTTPException(status_code=400, detail="Uploaded scene clip must be non-empty and under 50 MB.")
+
+    mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
+    fname_low = (file.filename or "").lower()
+    is_video = mime.startswith("video/") or fname_low.endswith((".mp4", ".webm", ".mov"))
+    is_image = mime.startswith("image/") or fname_low.endswith((".png", ".jpg", ".jpeg", ".webp"))
+    if not (is_video or is_image):
+        raise HTTPException(status_code=400, detail="Supported formats: MP4/WebM video or PNG/JPG/WebP image.")
+
+    width, height = 1080, 1920
+    if is_image:
+        with tempfile.NamedTemporaryFile(suffix=".img", delete=True) as tf:
+            tf.write(raw)
+            tf.flush()
+            dims = _probe_image_dimensions_from_bytes(Path(tf.name))
+            if dims:
+                width, height = dims
+        ext = "png" if ("png" in mime or fname_low.endswith(".png")) else ("webp" if "webp" in mime else "jpg")
+        norm_mime = f"image/{'jpeg' if ext == 'jpg' else ext}"
+        asset_type = "scene_image"
+    else:
+        ext = "webm" if ("webm" in mime or fname_low.endswith(".webm")) else "mp4"
+        norm_mime = f"video/{ext}"
+        asset_type = "stock_video"
+
+    asset = VideoGenerationWorker(db, use_mock=use_mock).bind_custom_scene_media(
+        prod,
+        scene,
+        raw_bytes=raw,
+        asset_type=asset_type,
+        mime_type=norm_mime,
+        ext=ext,
+        width=width,
+        height=height,
+        provider_label="owner_upload",
+        model_label=Path(file.filename or f"custom.{ext}").name[:80],
+        source_type="channel_owned",
+        licensor_name="channel_owner",
+        license_name="Owner-uploaded custom scene media",
+        verified_by_owner=True,
+    )
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="scene_custom_media_uploaded",
+            resource_type="production_scene",
+            resource_id=str(scene.id),
+            details={"asset_id": str(asset.id), "asset_type": asset_type, "filename": file.filename},
+        )
+    )
+    db.commit()
+    return {
+        "status": "uploaded",
+        "asset_id": str(asset.id),
+        "asset_type": asset_type,
+        "visual_alignment": (asset.ffprobe_metadata or {}).get("visual_alignment"),
+    }
 
 
 @router.get("/{production_id}/captions")

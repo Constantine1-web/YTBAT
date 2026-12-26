@@ -32,6 +32,7 @@ from app.db.models import (
 from app.providers.factory import get_llm_provider
 from app.providers.storage_r2 import get_storage_provider
 from app.workers.policy_scanner import scan_production_policy_risk
+from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
 
 logger = logging.getLogger("ytbat.ai_edit_director")
 
@@ -207,6 +208,8 @@ class AIEditDirectorWorker:
         fallback_count = 0
         duplicate_adjacent_assets = 0
         ai_asset_detected = False
+        mismatched_scenes: list[int] = []
+        alignment_scores: list[int] = []
 
         prev_asset_key: str | None = None
         for idx, sc in enumerate(scenes):
@@ -226,6 +229,7 @@ class AIEditDirectorWorker:
 
             dims: tuple[int, int] | None = None
             lum: float | None = None
+            visual_align: dict[str, Any] | None = None
             if asset:
                 if asset.width and asset.height:
                     dims = (int(asset.width), int(asset.height))
@@ -237,8 +241,33 @@ class AIEditDirectorWorker:
                     lum = _measure_bottom_safezone_luminance(self.settings.ffmpeg_bin, local_path, is_video=is_vid)
                     if lum is not None:
                         luminance_samples.append(lum)
+
+                    cached_align = (asset.ffprobe_metadata or {}).get("visual_alignment")
+                    if isinstance(cached_align, dict) and "match_score" in cached_align:
+                        visual_align = cached_align
+                    else:
+                        probe = extract_keyframe_bytes(
+                            media_path=local_path,
+                            mime_type=asset.mime_type,
+                            ffmpeg_bin=self.settings.ffmpeg_bin,
+                        )
+                        visual_align = evaluate_clip_narration_alignment(
+                            image_bytes=probe[0] if probe else None,
+                            mime_type=probe[1] if probe else asset.mime_type,
+                            narration_segment=sc.narration_segment,
+                            visual_description=sc.visual_description,
+                            provider_name=asset.provider or "",
+                            settings=self.settings,
+                            use_mock=self.use_mock,
+                        )
+                        asset.ffprobe_metadata = {**(asset.ffprobe_metadata or {}), "visual_alignment": visual_align}
                 except Exception:
                     pass
+
+            if visual_align:
+                alignment_scores.append(int(visual_align.get("match_score", 75)))
+                if not visual_align.get("aligned", True):
+                    mismatched_scenes.append(sc.scene_number)
 
             # 1) Auto-optimize camera direction for wide landscape assets in 9:16 frame
             is_landscape = bool(dims and dims[1] > 0 and (dims[0] / dims[1]) > 1.15)
@@ -261,6 +290,7 @@ class AIEditDirectorWorker:
                     "bottom_luminance": lum,
                     "is_fallback_card": is_fallback,
                     "has_callout": bool((sc.on_screen_text or "").strip()),
+                    "visual_alignment": visual_align,
                 }
             )
 
@@ -356,7 +386,8 @@ class AIEditDirectorWorker:
         hook_score = 90 if float(scenes[0].duration_sec) <= 3.8 else 72
         if has_upper_callouts:
             hook_score = min(98, hook_score + 5)
-        pacing_score = max(55, 92 - fallback_count * 6 - duplicate_adjacent_assets * 8)
+        avg_align = round(sum(alignment_scores) / len(alignment_scores)) if alignment_scores else 82
+        pacing_score = max(45, min(95, round((92 - fallback_count * 6 - duplicate_adjacent_assets * 8 - len(mismatched_scenes) * 9 + avg_align) / 2)))
         caption_score = 94 if caption_style["margin_v"] >= 340 else 75
         audio_score = 92 if (audio_diag["has_audio"] and not audio_diag["clipping_risk"]) else 78
         if audio_diag["has_audio"] and not audio_diag["has_music"]:
@@ -449,6 +480,8 @@ class AIEditDirectorWorker:
             "audio_diagnostics": audio_diag,
             "fallback_scenes_count": fallback_count,
             "duplicate_adjacent_assets": duplicate_adjacent_assets,
+            "visual_narration_mismatches": mismatched_scenes,
+            "avg_visual_alignment_score": avg_align,
             "changes_applied": changes_applied,
             "director_notes": director_notes,
             "scene_diagnostics": scene_diagnostics,

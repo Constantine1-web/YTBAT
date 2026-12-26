@@ -231,6 +231,96 @@ def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
         return False
 
 
+def resolve_scene_sfx_cue(next_scene: ProductionScene, cut_index: int) -> str:
+    """Choose a subtle copyright-free SFX cue matching visual treatment & callout context."""
+    vtype = (next_scene.visual_type or "").lower()
+    tr = (next_scene.transition or "").lower()
+    if cut_index == 0 and tr in {"fade", "crossfade", "fade_black"}:
+        return "riser"
+    if (next_scene.on_screen_text or "").strip() or vtype in {"data_viz", "motion_graphic", "animated_map"}:
+        return "chime"
+    if vtype == "historical_illustration" or "archival" in (next_scene.visual_description or "").lower():
+        return "shutter"
+    return "whoosh"
+
+
+def synthesize_scene_sfx(ffmpeg_bin: str, cue_type: str, out_wav: Path) -> bool:
+    """Synthesize a clean copyright-free contextual SFX WAV ('whoosh', 'chime', 'shutter', or 'riser')."""
+    if shutil.which(ffmpeg_bin) is None:
+        return False
+    if cue_type == "whoosh":
+        return synthesize_transition_sfx(ffmpeg_bin, out_wav)
+    try:
+        if cue_type == "shutter":
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=color=white:sample_rate=48000:duration=0.14",
+                "-af",
+                "highpass=f=900,lowpass=f=4200,afade=t=in:st=0:d=0.01,afade=t=out:st=0.04:d=0.10,volume=0.30,aformat=sample_rates=48000:channel_layouts=stereo",
+                "-c:a",
+                "pcm_s16le",
+                str(out_wav),
+            ]
+        elif cue_type == "chime":
+            fg = (
+                "[0:a]afade=t=in:st=0:d=0.015,afade=t=out:st=0.08:d=0.24,volume=0.16[c1];"
+                "[1:a]afade=t=in:st=0:d=0.015,afade=t=out:st=0.06:d=0.26,volume=0.10[c2];"
+                "[c1][c2]amix=inputs=2:duration=shortest:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[sfx]"
+            )
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000:duration=0.32",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1320:sample_rate=48000:duration=0.32",
+                "-filter_complex",
+                fg,
+                "-map",
+                "[sfx]",
+                "-c:a",
+                "pcm_s16le",
+                str(out_wav),
+            ]
+        else:  # riser
+            fg = (
+                "[0:a]bandpass=f=420:width_type=h:width=320,afade=t=in:st=0:d=0.30,afade=t=out:st=0.32:d=0.10,volume=0.26[rn];"
+                "[1:a]afade=t=in:st=0:d=0.18,afade=t=out:st=0.28:d=0.14,volume=0.22[rs];"
+                "[rn][rs]amix=inputs=2:duration=shortest:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[sfx]"
+            )
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=color=pink:sample_rate=48000:duration=0.42",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=72:sample_rate=48000:duration=0.42",
+                "-filter_complex",
+                fg,
+                "-map",
+                "[sfx]",
+                "-c:a",
+                "pcm_s16le",
+                str(out_wav),
+            ]
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        return out_wav.exists() and out_wav.stat().st_size > 1024
+    except Exception:
+        return False
+
+
 class EditingWorker:
     """Assembles scenes, narration, captions, transitions, and 4 cover thumbnails into 1080x1920 30FPS MP4."""
 
@@ -616,11 +706,12 @@ class EditingWorker:
                                 f"subtitles='{escaped}':force_style='FontName=Liberation Sans,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=120'"
                             )
 
-                # Mix subtle copyright-free FFmpeg transition SFX at each scene cut timestamp when available
+                # Mix subtle copyright-free scene-matched FFmpeg transition SFX at each cut timestamp when available
                 xfade_dur = min(XFADE_DURATION_SEC, min(actual_clip_durations) * 0.35) if actual_clip_durations else XFADE_DURATION_SEC
                 cut_offsets = compute_transition_cut_offsets(actual_clip_durations, xfade_dur)
-                sfx_wav = work_dir / "transition_sfx.wav"
-                use_sfx = bool(cut_offsets) and synthesize_transition_sfx(self.settings.ffmpeg_bin, sfx_wav)
+                cue_files: dict[str, tuple[int, Path]] = {}
+                cue_schedule: list[tuple[float, int]] = []
+                next_input_idx = 2
 
                 cmd_render = [
                     self.settings.ffmpeg_bin,
@@ -630,17 +721,28 @@ class EditingWorker:
                     "-i",
                     str(audio_path),
                 ]
-                if use_sfx:
-                    cmd_render.extend(["-i", str(sfx_wav)])
+                for c_idx, offset_sec in enumerate(cut_offsets):
+                    target_scene = scenes[c_idx + 1] if (c_idx + 1) < len(scenes) else scenes[-1]
+                    cue = resolve_scene_sfx_cue(target_scene, c_idx)
+                    if cue not in cue_files:
+                        cue_wav = work_dir / f"sfx_{cue}.wav"
+                        if synthesize_scene_sfx(self.settings.ffmpeg_bin, cue, cue_wav):
+                            cue_files[cue] = (next_input_idx, cue_wav)
+                            cmd_render.extend(["-i", str(cue_wav)])
+                            next_input_idx += 1
+                    if cue in cue_files:
+                        cue_schedule.append((offset_sec, cue_files[cue][0]))
+
+                if cue_schedule:
                     delay_branches: list[str] = []
-                    for c_idx, offset_sec in enumerate(cut_offsets):
+                    for c_idx, (offset_sec, inp_idx) in enumerate(cue_schedule):
                         ms = max(10, int(round(offset_sec * 1000)))
-                        delay_branches.append(f"[2:a]adelay={ms}|{ms},volume=0.38[sfx{c_idx}]")
-                    inputs_list = "[1:a]" + "".join(f"[sfx{c_idx}]" for c_idx in range(len(cut_offsets)))
+                        delay_branches.append(f"[{inp_idx}:a]adelay={ms}|{ms},volume=0.38[sfx{c_idx}]")
+                    inputs_list = "[1:a]" + "".join(f"[sfx{c_idx}]" for c_idx in range(len(cue_schedule)))
                     audio_fc = (
                         f"[0:v]{','.join(vf_filters)}[vout];"
                         + ";".join(delay_branches)
-                        + f";{inputs_list}amix=inputs={1 + len(cut_offsets)}:duration=first:normalize=0,apad=pad_dur=0.6[aout]"
+                        + f";{inputs_list}amix=inputs={1 + len(cue_schedule)}:duration=first:normalize=0,apad=pad_dur=0.6[aout]"
                     )
                     cmd_render.extend(["-filter_complex", audio_fc, "-map", "[vout]", "-map", "[aout]"])
                 else:

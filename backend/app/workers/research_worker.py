@@ -134,6 +134,21 @@ class ResearchWorker:
                 last_exc = exc
                 continue
 
+        if not results or len(results) < limit:
+            try:
+                from app.workers.trend_scanner import fetch_trending_news_sources
+
+                news_items = fetch_trending_news_sources(query, limit=max(2, limit - len(results)), use_mock=False)
+                for n_item in news_items:
+                    n_url = str(n_item.get("url") or "")
+                    if n_url and n_url not in seen_urls:
+                        seen_urls.add(n_url)
+                        results.append(n_item)
+                        if len(results) >= limit:
+                            break
+            except Exception:
+                pass
+
         if not results and last_exc is not None:
             raise RuntimeError(f"Source lookup failed for '{query}': {last_exc}") from last_exc
         return results

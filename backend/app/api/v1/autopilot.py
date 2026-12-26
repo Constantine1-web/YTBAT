@@ -251,3 +251,67 @@ def pitch_next_short(
         "job_id": str(job.id),
         "state": production.state,
     }
+
+
+@router.get("/schedule")
+def get_autopilot_schedule_settings(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inspect hands-free Autopilot script buffer settings and current ready/running buffer count."""
+    from app.workers.autopilot_scheduler import get_autopilot_schedule
+
+    cfg = get_autopilot_schedule(db, owner.user_id)
+    buffered = list(
+        db.scalars(
+            select(Production.id).where(
+                Production.owner_user_id == owner.user_id,
+                Production.state.in_(
+                    [
+                        "IDEA_CREATED",
+                        "RESEARCHING",
+                        "EDITORIAL_EVALUATION",
+                        "SCRIPT_DEVELOPMENT",
+                        "AWAITING_OWNER_ACTION",
+                    ]
+                ),
+            )
+        )
+    )
+    return {**cfg, "current_script_buffer": len(buffered)}
+
+
+@router.put("/schedule")
+def update_autopilot_schedule_settings(
+    payload: dict[str, Any],
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Configure autonomous daily/buffered pitch replenishment and scheduled-publish watcher."""
+    from app.workers.autopilot_scheduler import (
+        AutopilotScheduleConfig,
+        get_autopilot_schedule,
+        save_autopilot_schedule,
+    )
+
+    merged = {**get_autopilot_schedule(db, owner.user_id), **payload}
+    cfg = AutopilotScheduleConfig(**merged)
+    saved = save_autopilot_schedule(db, owner.user_id, cfg)
+    return saved
+
+
+@router.post("/tick")
+def trigger_autopilot_maintenance_tick(
+    force_replenish: bool = False,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run one Autopilot maintenance cycle (scheduled publish check, asset cleanup, buffer refill)."""
+    from app.workers.autopilot_scheduler import AutopilotSchedulerWorker
+
+    return AutopilotSchedulerWorker(db).run_maintenance_tick(
+        owner_user_id=owner.user_id,
+        use_mock=use_mock,
+        force_replenish=force_replenish,
+    )

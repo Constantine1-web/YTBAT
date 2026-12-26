@@ -5,6 +5,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from uuid import UUID
@@ -46,6 +47,28 @@ def build_sidechain_mix_filter(duration_sec: float) -> str:
         f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
         f"loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
     )
+
+
+def apply_pronunciation_notes(narration_text: str, pronunciation_notes: dict | None) -> str:
+    """Substitute readable phonetic guides from script pronunciation_notes before TTS synthesis."""
+    if not narration_text or not isinstance(pronunciation_notes, dict) or not pronunciation_notes:
+        return narration_text
+    out = narration_text
+    # Longest terms first so partial sub-terms don't clobber fuller names
+    for term in sorted(pronunciation_notes.keys(), key=lambda t: len(str(t)), reverse=True):
+        guide = str(pronunciation_notes.get(term) or "").strip()
+        clean_term = str(term).strip()
+        if not clean_term or not guide:
+            continue
+        # Skip raw IPA bracket/slash notations so TTS doesn't read punctuation characters
+        if any(ch in guide for ch in "/[]əɪʊæɑɔʃʒθðŋ"):
+            continue
+        spoken_guide = re.sub(r"\s+", " ", guide.replace("-", " ")).strip()
+        if len(spoken_guide) < 2:
+            continue
+        pattern = re.compile(rf"(?<!\w){re.escape(clean_term)}(?!\w)", flags=re.IGNORECASE)
+        out = pattern.sub(spoken_guide, out)
+    return out
 
 
 class AudioWorker:
@@ -167,8 +190,9 @@ class AudioWorker:
             self.db.add(gen_job)
             self.db.flush()
 
+            spoken_text = apply_pronunciation_notes(script.full_narration, script.pronunciation_notes)
             voice_res = provider.synthesize(
-                text=script.full_narration,
+                text=spoken_text,
                 voice_name=voice_name,
                 speaking_rate=speaking_rate,
                 pitch=pitch,

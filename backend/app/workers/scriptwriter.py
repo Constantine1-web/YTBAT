@@ -19,6 +19,7 @@ from app.db.models import (
 )
 from app.providers.factory import get_llm_provider
 from app.schemas.llm_outputs import ScriptOutput
+from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
 from app.youtube.analytics import YouTubeAnalyticsService
 
 
@@ -64,6 +65,7 @@ class ScriptwriterWorker:
             )
             idea = self.db.get(ContentIdea, production.idea_id) if production.idea_id else None
             perf_summary = YouTubeAnalyticsService(self.db).get_channel_performance_summary(production.owner_user_id)
+            dna = ChannelAlgorithmAdvisor(self.db, use_mock=self.use_mock).analyze_channel_dna(production.owner_user_id)
 
             llm = get_llm_provider(use_mock=self.use_mock)
             run.provider = llm.provider_name
@@ -92,7 +94,16 @@ class ScriptwriterWorker:
                 perf_block = (
                     f"\nCHANNEL RETENTION & HOOK INSIGHTS (adapt pacing/hook mechanics ONLY; never clone past scripts):\n"
                     f"{perf_summary['insights']}\n"
+                    f"Algorithm DNA: {dna['summary']}\n"
                     f"Top Hooks: {[p['hook'] for p in perf_summary['top_performers'][:3] if p.get('hook')]}\n"
+                )
+            if idea and isinstance(idea.brief, dict) and idea.brief.get("sequel_to_production_id"):
+                perf_block += (
+                    f"\nPART 2 SEQUEL ESCALATION MANDATE:\n"
+                    f"- Follow-up to Part 1: '{idea.brief.get('parent_title', '')}' (Part 1 views: {idea.brief.get('parent_views', 0)}).\n"
+                    f"- Preserve Part 1's exact posting tone ({channel.brand_voice_tone}) & investigative style.\n"
+                    f"- Directly answer viewer question: '{idea.brief.get('viewer_question_addressed', '')}'.\n"
+                    f"- MUST BEAT PART 1 HOOK ('{idea.brief.get('parent_hook', '')}'): open stronger using callback inspiration: '{idea.brief.get('escalation_hook', '')}'.\n"
                 )
 
             prompt = (

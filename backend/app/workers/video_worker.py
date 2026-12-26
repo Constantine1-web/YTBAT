@@ -97,6 +97,7 @@ class VideoGenerationWorker:
 
             if use_free_fallback:
                 from app.providers.free_media import FreeMediaProvider, derive_viewer_card_headline
+                from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
 
                 if entity_queries is None:
                     sources = list(
@@ -123,6 +124,49 @@ class VideoGenerationWorker:
                     entity_queries=entity_queries,
                     exclude_urls=exclude_urls,
                 )
+                frame_probe = extract_keyframe_bytes(
+                    media_bytes=res_free.media_bytes if res_free.asset_type == "scene_image" else None,
+                    mime_type=res_free.mime_type,
+                    ffmpeg_bin=self.settings.ffmpeg_bin,
+                )
+                alignment = evaluate_clip_narration_alignment(
+                    image_bytes=frame_probe[0] if frame_probe else None,
+                    mime_type=frame_probe[1] if frame_probe else res_free.mime_type,
+                    narration_segment=scene.narration_segment,
+                    visual_description=scene.visual_description,
+                    provider_name=res_free.provider,
+                    settings=self.settings,
+                    use_mock=self.use_mock,
+                )
+                # Auto-heal once if Vision detects a mismatched or watermarked image
+                if not alignment.get("aligned", True) and res_free.provider != "ffmpeg_editorial":
+                    alt = free_provider.fetch_visual_for_scene(
+                        prompt=f"{scene.narration_segment} {scene.generation_prompt}",
+                        visual_type=scene.visual_type,
+                        headline=clean_headline,
+                        fallback_topic=production.title or production.working_topic,
+                        scene_index=scene.scene_number,
+                        entity_queries=entity_queries,
+                        exclude_urls=exclude_urls,
+                    )
+                    if alt.provider != "ffmpeg_editorial" and alt.media_bytes != res_free.media_bytes:
+                        alt_probe = extract_keyframe_bytes(
+                            media_bytes=alt.media_bytes if alt.asset_type == "scene_image" else None,
+                            mime_type=alt.mime_type,
+                            ffmpeg_bin=self.settings.ffmpeg_bin,
+                        )
+                        alt_align = evaluate_clip_narration_alignment(
+                            image_bytes=alt_probe[0] if alt_probe else None,
+                            mime_type=alt_probe[1] if alt_probe else alt.mime_type,
+                            narration_segment=scene.narration_segment,
+                            visual_description=scene.visual_description,
+                            provider_name=alt.provider,
+                            settings=self.settings,
+                            use_mock=self.use_mock,
+                        )
+                        if alt_align.get("match_score", 0) > alignment.get("match_score", 0):
+                            res_free = alt
+                            alignment = alt_align
                 estimate = cost_engine.check_preflight_budget(
                     owner_user_id=production.owner_user_id,
                     provider=res_free.provider,
@@ -286,6 +330,9 @@ class VideoGenerationWorker:
             self.storage.save_bytes(storage_key, raw_bytes, content_type=mime)
 
             expires_at = datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days)
+            meta_payload: dict = {}
+            if use_free_fallback:
+                meta_payload["visual_alignment"] = alignment
             asset = MediaAsset(
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,
@@ -305,6 +352,7 @@ class VideoGenerationWorker:
                 model=model_label,
                 is_intermediate=True,
                 expires_at=expires_at,
+                ffprobe_metadata=meta_payload,
             )
             self.db.add(asset)
             self.db.flush()
@@ -377,3 +425,99 @@ class VideoGenerationWorker:
                 )
             )
         return assets
+
+    def bind_custom_scene_media(
+        self,
+        production: Production,
+        scene: ProductionScene,
+        *,
+        raw_bytes: bytes,
+        asset_type: str,
+        mime_type: str,
+        ext: str,
+        width: int,
+        height: int,
+        provider_label: str,
+        model_label: str,
+        source_type: str,
+        licensor_name: str,
+        license_name: str,
+        license_url: str | None = None,
+        attribution_required: bool = False,
+        attribution_text: str | None = None,
+        verified_by_owner: bool = True,
+    ) -> MediaAsset:
+        """Bind a user-selected candidate or custom uploaded image/video onto a scene and evaluate alignment."""
+        from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
+
+        rights = AssetRights(
+            owner_user_id=production.owner_user_id,
+            source_type=source_type,
+            licensor_name=licensor_name,
+            license_name=license_name,
+            license_url=license_url,
+            attribution_required=attribution_required,
+            attribution_text=attribution_text,
+            commercial_use_allowed=True,
+            verified_by_owner=verified_by_owner,
+        )
+        self.db.add(rights)
+        self.db.flush()
+
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        storage_key = f"productions/{production.id}/scenes/scene_{scene.scene_number}_custom_{digest[:10]}.{ext}"
+        self.storage.save_bytes(storage_key, raw_bytes, content_type=mime_type)
+        local_path = self.storage.get_local_path(storage_key)
+
+        from pathlib import Path
+
+        frame_probe = extract_keyframe_bytes(
+            media_bytes=raw_bytes if asset_type == "scene_image" else None,
+            media_path=Path(local_path),
+            mime_type=mime_type,
+            ffmpeg_bin=self.settings.ffmpeg_bin,
+        )
+        alignment = evaluate_clip_narration_alignment(
+            image_bytes=frame_probe[0] if frame_probe else None,
+            mime_type=frame_probe[1] if frame_probe else mime_type,
+            narration_segment=scene.narration_segment,
+            visual_description=scene.visual_description,
+            provider_name=provider_label,
+            settings=self.settings,
+            use_mock=self.use_mock,
+        )
+
+        if attribution_required and attribution_text:
+            desc = production.proposed_youtube_description or ""
+            if attribution_text not in desc:
+                production.proposed_youtube_description = f"{desc.rstrip()}\nVisuals: {attribution_text}".strip()
+
+        asset = MediaAsset(
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
+            scene_id=scene.id,
+            rights_id=rights.id,
+            asset_type=asset_type,
+            storage_backend=self.storage.backend_name,
+            storage_key=storage_key,
+            mime_type=mime_type,
+            file_size_bytes=len(raw_bytes),
+            duration_sec=scene.duration_sec,
+            width=width,
+            height=height,
+            sha256=digest,
+            prompt=scene.generation_prompt,
+            provider=provider_label,
+            model=model_label,
+            is_intermediate=True,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days),
+            ffprobe_metadata={"visual_alignment": alignment},
+        )
+        self.db.add(asset)
+        self.db.flush()
+        scene.selected_asset_id = asset.id
+        scene.status = "ready"
+        scene.last_error = None
+        self.db.commit()
+        self.db.refresh(asset)
+        return asset

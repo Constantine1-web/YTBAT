@@ -1,12 +1,13 @@
 """Analytics and cost-efficiency API endpoints."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.db.models import Production, VideoAnalyticsSnapshot
 from app.db.session import get_db
+from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
 from app.youtube.analytics import YouTubeAnalyticsService
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -74,3 +75,43 @@ def sync_youtube_analytics(
 ) -> dict:
     snaps = YouTubeAnalyticsService(db).sync_published_stats(owner.user_id, use_mock=use_mock)
     return {"synced_count": len(snaps)}
+
+
+@router.get("/algorithm-profile")
+def get_channel_algorithm_profile(
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return Channel Algorithm DNA (winning duration, hook style, audience regions) & peak drop slots."""
+    advisor = ChannelAlgorithmAdvisor(db, use_mock=use_mock)
+    return {
+        "dna": advisor.analyze_channel_dna(owner.user_id),
+        "peak_slots": advisor.recommend_peak_publish_slots(owner.user_id, count=4),
+    }
+
+
+@router.get("/peak-slots")
+def get_peak_publish_slots(
+    count: int = 4,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """Recommend data-backed upcoming UTC drop timestamps for YouTube Shorts scheduling."""
+    return ChannelAlgorithmAdvisor(db).recommend_peak_publish_slots(owner.user_id, count=min(8, max(1, count)))
+
+
+@router.post("/mine-sequels")
+def mine_comments_for_sequels(
+    limit: int = 3,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Scan viewer comments on published Shorts and pitch escalated Part 2 ideas matching channel DNA."""
+    try:
+        return ChannelAlgorithmAdvisor(db, use_mock=use_mock).mine_comments_and_suggest_sequels(
+            owner.user_id, limit=min(5, max(1, limit))
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

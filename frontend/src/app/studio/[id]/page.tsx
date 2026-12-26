@@ -154,6 +154,12 @@ export default function ProductionDetailPage() {
   const [rerunResearch, setRerunResearch] = useState(false);
   const [overrideNotes, setOverrideNotes] = useState("");
 
+  // Wave A: Scene Visual Swapper & Custom Upload state
+  const [candQuery, setCandQuery] = useState("");
+  const [sceneCandidates, setSceneCandidates] = useState<Array<Record<string, any>>>([]);
+  const [searchingCands, setSearchingCands] = useState(false);
+  const [uploadingCustomScene, setUploadingCustomScene] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -400,6 +406,57 @@ export default function ProductionDetailPage() {
         }),
       `Queued regeneration for Scene ${selectedScene.scene_number}. Once ready, click Rebuild Final Cut.`
     );
+  };
+
+  const handleSearchSceneCandidates = async () => {
+    if (!selectedScene) return;
+    setSearchingCands(true);
+    setError(null);
+    try {
+      const qParam = candQuery.trim() ? `?q=${encodeURIComponent(candQuery.trim())}&limit=6` : "?limit=6";
+      const res = await apiRequest<Array<Record<string, any>>>(
+        `/api/v1/productions/${params.id}/scenes/${selectedScene.id}/candidates${qParam}`
+      );
+      setSceneCandidates(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to fetch visual candidates.");
+    } finally {
+      setSearchingCands(false);
+    }
+  };
+
+  const handleSelectCandidate = (candidate: Record<string, any>) => {
+    if (!selectedScene) return;
+    runAction(
+      () =>
+        apiRequest(`/api/v1/productions/${params.id}/scenes/${selectedScene.id}/select-candidate`, {
+          method: "POST",
+          body: JSON.stringify({ candidate, use_mock: false }),
+        }),
+      `Swapped visual on Scene ${selectedScene.scene_number}. Click Re-Render Final Short to apply it to your video.`
+    );
+    setSceneCandidates([]);
+  };
+
+  const handleUploadCustomScene = async (file: File) => {
+    if (!selectedScene) return;
+    setUploadingCustomScene(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      await apiRequest(`/api/v1/productions/${params.id}/scenes/${selectedScene.id}/upload`, {
+        method: "POST",
+        body: fd,
+      });
+      setMsg(`Uploaded custom clip "${file.name}" onto Scene ${selectedScene.scene_number}. Click Re-Render Final Short to apply.`);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Custom scene upload failed.");
+    } finally {
+      setUploadingCustomScene(false);
+    }
   };
 
   const RAIL_ITEMS: Array<{ id: ToolRailId; label: string; icon: React.ComponentType<{ className?: string }>; alert?: boolean }> = [
@@ -740,6 +797,18 @@ export default function ProductionDetailPage() {
                             >
                               {badge.label}
                             </span>
+                            {sc.visual_alignment && (
+                              <span
+                                title={sc.visual_alignment.reason || ""}
+                                className={`absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded border text-[9px] font-mono backdrop-blur-sm ${
+                                  sc.visual_alignment.aligned
+                                    ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                                    : "bg-red-500/30 text-red-200 border-red-400/50"
+                                }`}
+                              >
+                                {sc.visual_alignment.match_score}%
+                              </span>
+                            )}
                             <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
                               {formatShortDur(sc.duration_sec)}
                             </span>
@@ -1271,6 +1340,92 @@ export default function ProductionDetailPage() {
                       <RotateCcw className="h-3.5 w-3.5" />
                       Regenerate Visual
                     </button>
+                  </div>
+
+                  {/* Visual-Narration AI Vision Alignment Status */}
+                  {selectedScene.visual_alignment && (
+                    <div
+                      className={`rounded-lg border p-2.5 space-y-1 ${
+                        selectedScene.visual_alignment.aligned
+                          ? "border-emerald-500/35 bg-emerald-500/5 text-emerald-200"
+                          : "border-red-500/45 bg-red-500/10 text-red-200"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[11px]">
+                        <span>Narration-Visual Alignment</span>
+                        <span className="font-semibold">
+                          {selectedScene.visual_alignment.match_score}/100{" "}
+                          {selectedScene.visual_alignment.aligned ? "• MATCHED" : "• MISMATCH"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] opacity-90">{selectedScene.visual_alignment.reason}</p>
+                    </div>
+                  )}
+
+                  {/* Custom Clip Upload + Visual Candidate Swapper */}
+                  <div className="rounded-xl border border-studio-border bg-studio-surface p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-white">Swap Visual or Upload Custom Clip</span>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-studio-elevated hover:border-violet-400 border border-studio-border text-[11px] text-violet-200 cursor-pointer">
+                        <Upload className="h-3 w-3" />
+                        {uploadingCustomScene ? "Uploading..." : "Upload Clip/Image"}
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          disabled={uploadingCustomScene}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleUploadCustomScene(f);
+                            e.currentTarget.value = "";
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex gap-1.5">
+                      <input
+                        value={candQuery}
+                        onChange={(e) => setCandQuery(e.target.value)}
+                        placeholder="Keywords (optional, uses scene prompt by default)..."
+                        className="flex-1 rounded border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={searchingCands}
+                        onClick={handleSearchSceneCandidates}
+                        className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-[11px] font-medium text-white disabled:opacity-50"
+                      >
+                        {searchingCands ? "Searching..." : "Find Visuals"}
+                      </button>
+                    </div>
+
+                    {sceneCandidates.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pt-1">
+                        {sceneCandidates.map((c) => (
+                          <div key={c.id} className="rounded-lg border border-studio-border bg-studio-bg overflow-hidden flex flex-col">
+                            {c.preview_url ? (
+                              <img src={c.preview_url} alt={c.title} className="w-full h-24 object-cover bg-black" />
+                            ) : (
+                              <div className="w-full h-24 bg-studio-elevated flex items-center justify-center text-[10px] text-slate-400">
+                                {c.provider}
+                              </div>
+                            )}
+                            <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
+                              <div className="text-[10px] text-slate-200 line-clamp-2">{c.title}</div>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSelectCandidate(c)}
+                                className="w-full px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-semibold text-white"
+                              >
+                                Use This Clip
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (

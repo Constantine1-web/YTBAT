@@ -10,6 +10,7 @@ from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, ContentIdea, Production
 from app.providers.factory import get_llm_provider
 from app.schemas.llm_outputs import TopicSuggestionsOutput
+from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
 from app.youtube.analytics import YouTubeAnalyticsService
 
 
@@ -47,6 +48,17 @@ class ContentDirectorWorker:
         )
 
         perf_summary = YouTubeAnalyticsService(self.db).get_channel_performance_summary(owner_user_id)
+        dna = ChannelAlgorithmAdvisor(self.db, use_mock=self.use_mock).analyze_channel_dna(owner_user_id)
+        try:
+            from app.workers.trend_scanner import fetch_trending_news_sources
+
+            live_trends = fetch_trending_news_sources(
+                seed_theme.strip() or channel.niche,
+                limit=4,
+                use_mock=self.use_mock,
+            )
+        except Exception:
+            live_trends = []
 
         llm = get_llm_provider(use_mock=self.use_mock)
         cost_engine = CostEngine(self.db)
@@ -79,10 +91,18 @@ class ContentDirectorWorker:
         perf_block = ""
         if perf_summary["has_data"]:
             perf_block = (
-                f"\nCHANNEL PERFORMANCE FEEDBACK (use for hook/framing calibration ONLY — NEVER clone or repeat topics):\n"
+                f"\nCHANNEL PERFORMANCE & ALGORITHM DNA (use for hook/framing calibration ONLY — NEVER clone or repeat topics):\n"
                 f"Summary: {perf_summary['insights']}\n"
+                f"Format DNA: {dna['summary']}\n"
                 f"Top Performers: {json.dumps(perf_summary['top_performers'][:3])}\n"
                 f"Underperformers: {json.dumps(perf_summary['underperformers'][:2])}\n"
+            )
+
+        trends_block = ""
+        if live_trends:
+            trends_block = (
+                f"\nLIVE NEWS & CURRENT TRENDS MATCHING NICHE (use fresh angles when relevant):\n"
+                f"{json.dumps([{'title': t['title'], 'publisher': t['publisher'], 'published_at': t.get('published_at')} for t in live_trends])}\n"
             )
 
         prompt = (
@@ -94,6 +114,7 @@ class ContentDirectorWorker:
             f"Brand voice tone: {channel.brand_voice_tone}\n"
             f"Target Short duration: {channel.default_duration_target_sec} seconds\n"
             f"Seed theme: {seed_theme or 'Any high-craft, verifiable topic matching the channel niche'}\n"
+            f"{trends_block}"
             f"{perf_block}"
             f"STRICT DEDUPLICATION — Do NOT repeat, reword, or superficially remix any of these prior titles/ideas:\n"
             f"{json.dumps((existing_titles + existing_ideas)[:40])}\n\n"

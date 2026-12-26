@@ -215,3 +215,54 @@ def publish_production_publicly(
         "scheduled_publish_at": published.scheduled_publish_at.isoformat() if published.scheduled_publish_at else None,
         "published_at": published.published_at.isoformat() if published.published_at else None,
     }
+
+
+@router.get("/calendar")
+def get_publishing_calendar(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return scheduled release calendar, private ready items, recent drops, and recommended peak slots."""
+    from app.db.models import Production
+    from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
+
+    uploads = list(
+        db.scalars(
+            select(YouTubeUpload)
+            .where(YouTubeUpload.owner_user_id == owner.user_id)
+            .order_by(YouTubeUpload.created_at.desc())
+            .limit(40)
+        )
+    )
+    scheduled: list[dict] = []
+    private_ready: list[dict] = []
+    published: list[dict] = []
+
+    for u in uploads:
+        entry = {
+            "id": str(u.id),
+            "production_id": str(u.production_id),
+            "title": u.submitted_title,
+            "youtube_video_id": u.youtube_video_id,
+            "youtube_url": u.youtube_url,
+            "privacy_status": u.privacy_status,
+            "processing_status": u.processing_status,
+            "scheduled_publish_at": u.scheduled_publish_at.isoformat() if u.scheduled_publish_at else None,
+            "published_at": u.published_at.isoformat() if u.published_at else None,
+        }
+        if u.scheduled_publish_at and u.privacy_status != "public":
+            scheduled.append(entry)
+        elif u.privacy_status == "public":
+            published.append(entry)
+        else:
+            private_ready.append(entry)
+
+    scheduled.sort(key=lambda x: x["scheduled_publish_at"] or "")
+    advisor = ChannelAlgorithmAdvisor(db)
+    return {
+        "scheduled": scheduled,
+        "private_ready": private_ready,
+        "published": published,
+        "recommended_peak_slots": advisor.recommend_peak_publish_slots(owner.user_id, count=4),
+        "dna_summary": advisor.analyze_channel_dna(owner.user_id).get("summary"),
+    }

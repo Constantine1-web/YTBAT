@@ -669,3 +669,253 @@ class FreeMediaProvider:
             attribution_required=False,
             attribution_text=None,
         )
+
+    def search_visual_candidates(
+        self,
+        query: str,
+        visual_type: str = "licensed_stock",
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Search up to N previewable commercial-use stock/archive visual candidates without downloading full binaries."""
+        clean_q = extract_visual_keywords(query, query) or query.strip() or "documentary"
+        candidates: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+
+        # 1) Pexels Photos/Videos (when configured)
+        pexels_key = self.settings.pexels_api_key.strip()
+        if pexels_key and len(candidates) < limit:
+            try:
+                if visual_type in {"ai_video", "licensed_stock"}:
+                    r_vid = httpx.get(
+                        "https://api.pexels.com/videos/search",
+                        params={"query": clean_q, "orientation": "portrait", "per_page": 3},
+                        headers={"Authorization": pexels_key},
+                        timeout=10.0,
+                    )
+                    if r_vid.status_code == 200:
+                        for vid in r_vid.json().get("videos", []):
+                            files = [f for f in vid.get("video_files", []) if f.get("file_type") == "video/mp4"]
+                            files.sort(key=lambda f: abs(int(f.get("height") or 0) - 1920))
+                            if files and files[0].get("link") and files[0]["link"] not in seen_urls:
+                                dl_url = files[0]["link"]
+                                seen_urls.add(dl_url)
+                                creator = str((vid.get("user") or {}).get("name") or "Pexels Creator")
+                                candidates.append(
+                                    {
+                                        "id": f"pexels_v_{vid.get('id', len(candidates))}",
+                                        "title": f"Pexels Video: {clean_q}",
+                                        "preview_url": vid.get("image") or dl_url,
+                                        "download_url": dl_url,
+                                        "asset_type": "stock_video",
+                                        "mime_type": "video/mp4",
+                                        "width": int(files[0].get("width") or 1080),
+                                        "height": int(files[0].get("height") or 1920),
+                                        "provider": "pexels",
+                                        "source_type": "explicitly_licensed",
+                                        "licensor_name": creator,
+                                        "license_name": "Pexels Free Commercial License",
+                                        "license_url": vid.get("url") or "https://www.pexels.com/license/",
+                                        "attribution_required": False,
+                                        "attribution_text": f"Video by {creator} via Pexels",
+                                    }
+                                )
+                r_img = httpx.get(
+                    "https://api.pexels.com/v1/search",
+                    params={"query": clean_q, "orientation": "portrait", "per_page": 3},
+                    headers={"Authorization": pexels_key},
+                    timeout=10.0,
+                )
+                if r_img.status_code == 200:
+                    for photo in r_img.json().get("photos", []):
+                        dl_url = (photo.get("src") or {}).get("large2x") or (photo.get("src") or {}).get("large")
+                        prev_url = (photo.get("src") or {}).get("medium") or dl_url
+                        if dl_url and dl_url not in seen_urls:
+                            seen_urls.add(dl_url)
+                            creator = str(photo.get("photographer") or "Pexels Photographer")
+                            candidates.append(
+                                {
+                                    "id": f"pexels_i_{photo.get('id', len(candidates))}",
+                                    "title": str(photo.get("alt") or f"Pexels: {clean_q}")[:90],
+                                    "preview_url": prev_url,
+                                    "download_url": dl_url,
+                                    "asset_type": "scene_image",
+                                    "mime_type": "image/jpeg",
+                                    "width": int(photo.get("width") or 1080),
+                                    "height": int(photo.get("height") or 1920),
+                                    "provider": "pexels",
+                                    "source_type": "explicitly_licensed",
+                                    "licensor_name": creator,
+                                    "license_name": "Pexels Free Commercial License",
+                                    "license_url": photo.get("url") or "https://www.pexels.com/license/",
+                                    "attribution_required": False,
+                                    "attribution_text": f"Photo by {creator} via Pexels",
+                                }
+                            )
+            except Exception:
+                pass
+
+        # 2) Wikimedia Commons (zero API key archival photos & videos)
+        if len(candidates) < limit:
+            try:
+                resp = httpx.get(
+                    WIKIMEDIA_COMMONS_API,
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": clean_q,
+                        "gsrnamespace": 6,
+                        "gsrlimit": 10,
+                        "prop": "imageinfo",
+                        "iiprop": "url|mime|size|extmetadata",
+                        "iiurlwidth": 960,
+                        "format": "json",
+                    },
+                    headers=headers,
+                    timeout=10.0,
+                )
+                if resp.status_code == 200:
+                    pages = resp.json().get("query", {}).get("pages", {}) or {}
+                    for page in sorted(pages.values(), key=lambda p: p.get("index", 999)):
+                        if len(candidates) >= limit:
+                            break
+                        infos = page.get("imageinfo") or []
+                        if not infos:
+                            continue
+                        info = infos[0]
+                        mime = str(info.get("mime") or "").lower()
+                        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                            continue
+                        width = int(info.get("width") or 0)
+                        height = int(info.get("height") or 0)
+                        if width < 480 or height < 360 or (width / max(1, height)) > 2.4:
+                            continue
+                        meta = info.get("extmetadata") or {}
+                        lic_short = _strip_html((meta.get("LicenseShortName") or {}).get("value", ""))
+                        lic_low = lic_short.lower()
+                        if not lic_low or NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+                            continue
+                        is_pd = ("public domain" in lic_low) or ("cc0" in lic_low) or lic_low.startswith("pd")
+                        is_cc_by = ("cc by" in lic_low) or ("cc-by" in lic_low)
+                        if not (is_pd or is_cc_by):
+                            continue
+                        dl_url = str(info.get("thumburl") or info.get("url") or "")
+                        if not dl_url or dl_url in seen_urls:
+                            continue
+                        seen_urls.add(dl_url)
+                        artist = _strip_html((meta.get("Artist") or {}).get("value", ""))[:80] or "Wikimedia Commons"
+                        title_clean = str(page.get("title", "")).replace("File:", "").rsplit(".", 1)[0][:80]
+                        lic_url = str((meta.get("LicenseUrl") or {}).get("value", "")) or str(info.get("descriptionurl") or "")
+                        candidates.append(
+                            {
+                                "id": f"wm_{page.get('pageid', len(candidates))}",
+                                "title": title_clean or clean_q,
+                                "preview_url": dl_url,
+                                "download_url": dl_url,
+                                "asset_type": "scene_image",
+                                "mime_type": mime,
+                                "width": int(info.get("thumbwidth") or width),
+                                "height": int(info.get("thumbheight") or height),
+                                "provider": "wikimedia_commons",
+                                "source_type": "public_domain" if is_pd else "explicitly_licensed",
+                                "licensor_name": artist,
+                                "license_name": lic_short or ("Public Domain" if is_pd else "CC-BY"),
+                                "license_url": lic_url or None,
+                                "attribution_required": not is_pd,
+                                "attribution_text": (
+                                    None if is_pd else f'"{title_clean}" by {artist} ({lic_short}, Wikimedia Commons)'
+                                ),
+                            }
+                        )
+            except Exception:
+                pass
+
+        # 3) Openverse CC0 / CC-BY fallback
+        if len(candidates) < limit:
+            try:
+                ov = httpx.get(
+                    "https://api.openverse.org/v1/images/",
+                    params={
+                        "q": clean_q,
+                        "license": "cc0,by",
+                        "license_type": "commercial",
+                        "source": "wikimedia,rawpixel,stocksnap,smithsonian,nypl,clevelandmuseum,met",
+                        "page_size": 8,
+                    },
+                    headers=headers,
+                    timeout=10.0,
+                )
+                if ov.status_code == 200:
+                    for item in ov.json().get("results", []):
+                        if len(candidates) >= limit:
+                            break
+                        lic = str(item.get("license", "")).lower()
+                        dl_url = str(item.get("url") or "")
+                        if lic not in {"cc0", "by"} or not dl_url or dl_url.lower().endswith(".svg") or dl_url in seen_urls:
+                            continue
+                        seen_urls.add(dl_url)
+                        creator = str(item.get("creator") or "Openverse Creator")
+                        is_cc0 = lic == "cc0"
+                        candidates.append(
+                            {
+                                "id": f"ov_{item.get('id', len(candidates))}",
+                                "title": str(item.get("title") or clean_q)[:80],
+                                "preview_url": str(item.get("thumbnail") or dl_url),
+                                "download_url": dl_url,
+                                "asset_type": "scene_image",
+                                "mime_type": "image/jpeg",
+                                "width": int(item.get("width") or 1080),
+                                "height": int(item.get("height") or 1920),
+                                "provider": "openverse",
+                                "source_type": "public_domain" if is_cc0 else "explicitly_licensed",
+                                "licensor_name": creator,
+                                "license_name": "CC0-1.0" if is_cc0 else f"CC-BY-{item.get('license_version', '4.0')}".rstrip("-"),
+                                "license_url": item.get("license_url") or item.get("foreign_landing_url"),
+                                "attribution_required": not is_cc0,
+                                "attribution_text": (
+                                    None
+                                    if is_cc0
+                                    else (item.get("attribution") or f'"{item.get("title", "Image")}" by {creator} (CC-BY)')
+                                ),
+                            }
+                        )
+            except Exception:
+                pass
+
+        return candidates[:limit]
+
+    def fetch_candidate_by_metadata(self, candidate: dict[str, Any]) -> FreeVisualResult:
+        """Download and verify a user-selected candidate visual asset with licensing enforcement."""
+        lic_low = str(candidate.get("license_name") or "").lower()
+        if NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+            raise RuntimeError("Candidate uses a non-commercial or no-derivatives license and cannot be monetized.")
+        dl_url = str(candidate.get("download_url") or "")
+        if not dl_url:
+            raise RuntimeError("Candidate missing download_url.")
+
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+        dl = httpx.get(dl_url, follow_redirects=True, headers=headers, timeout=25.0)
+        dl.raise_for_status()
+        raw_bytes = dl.content
+        mime = dl.headers.get("content-type", str(candidate.get("mime_type") or "image/jpeg")).split(";")[0].strip().lower()
+        is_video = mime.startswith("video/") or str(candidate.get("asset_type")) == "stock_video"
+        min_bytes = 20_000 if is_video else 4_096
+        if len(raw_bytes) < min_bytes:
+            raise RuntimeError("Downloaded candidate media was too small or invalid.")
+        ext = "mp4" if is_video else ("png" if "png" in mime else "jpg")
+        return FreeVisualResult(
+            media_bytes=raw_bytes,
+            asset_type="stock_video" if is_video else "scene_image",
+            mime_type=mime,
+            ext=ext,
+            width=int(candidate.get("width") or 1080),
+            height=int(candidate.get("height") or 1920),
+            provider=str(candidate.get("provider") or "openverse"),
+            model="owner-candidate-swap",
+            source_type=str(candidate.get("source_type") or "explicitly_licensed"),
+            licensor_name=str(candidate.get("licensor_name") or "Contributor"),
+            license_name=str(candidate.get("license_name") or "Commercial Free License"),
+            license_url=candidate.get("license_url"),
+            attribution_required=bool(candidate.get("attribution_required", False)),
+            attribution_text=candidate.get("attribution_text"),
+        )

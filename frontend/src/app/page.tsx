@@ -117,6 +117,7 @@ function AutopilotStudioContent() {
   const [nicheDrawerOpen, setNicheDrawerOpen] = useState(false);
   const [nicheOptions, setNicheOptions] = useState<Record<string, any> | null>(null);
   const [customNicheInput, setCustomNicheInput] = useState("");
+  const [scheduleCfg, setScheduleCfg] = useState<Record<string, any> | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -156,6 +157,7 @@ function AutopilotStudioContent() {
   };
 
   const loadInbox = useCallback(() => {
+    apiRequest<Record<string, any>>("/api/v1/autopilot/schedule").then(setScheduleCfg).catch(() => null);
     apiRequest<AutopilotInbox>("/api/v1/autopilot/inbox")
       .then((data) => {
         setInbox(data);
@@ -421,6 +423,41 @@ function AutopilotStudioContent() {
                   >
                     {nicheDrawerOpen ? "Close Niche Switcher" : "Switch Niche"}
                   </button>
+                  {scheduleCfg && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const updated = await apiRequest<Record<string, any>>("/api/v1/autopilot/schedule", {
+                            method: "PUT",
+                            body: JSON.stringify({
+                              enabled: !scheduleCfg.enabled,
+                              target_script_buffer: scheduleCfg.target_script_buffer || 2,
+                            }),
+                          });
+                          setScheduleCfg((prev) => ({ ...(prev || {}), ...updated }));
+                          setMsg(
+                            updated.enabled
+                              ? `Hands-Free Buffer ENABLED (maintaining ${updated.target_script_buffer} scripts ready).`
+                              : "Hands-Free Buffer paused (manual pitching remains active)."
+                          );
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : "Failed to update Autopilot schedule.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${
+                        scheduleCfg.enabled
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-studio-bg border-studio-border text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      Auto-Buffer: {scheduleCfg.enabled ? `ON (${scheduleCfg.current_script_buffer ?? 0}/${scheduleCfg.target_script_buffer})` : "OFF"}
+                    </button>
+                  )}
                 </div>
               </div>
               <button

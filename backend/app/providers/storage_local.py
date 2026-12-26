@@ -48,12 +48,27 @@ class LocalStorageProvider:
         return self._resolve_safe(storage_key).exists()
 
 
-def cleanup_expired_intermediates(db, storage: LocalStorageProvider) -> int:
-    """Delete expired intermediate media files while preserving final videos and DB metadata."""
+def cleanup_expired_intermediates(db, storage=None) -> int:
+    """Delete expired intermediate media files across local or R2 storage while preserving final masters."""
     from sqlalchemy import and_, select
-    from app.db.models import MediaAsset
+    from app.db.models import MediaAsset, Production
+    from app.providers.storage_r2 import get_storage_provider
 
+    active_storage = storage or get_storage_provider()
     now = datetime.now(timezone.utc)
+
+    # Collect preserved asset IDs referenced directly on Production masters
+    preserved_ids: set = set()
+    for prod in db.scalars(select(Production)):
+        for col in (
+            prod.final_video_asset_id,
+            prod.thumbnail_asset_id,
+            prod.captions_asset_id,
+            prod.music_asset_id,
+        ):
+            if col is not None:
+                preserved_ids.add(col)
+
     expired = list(
         db.scalars(
             select(MediaAsset).where(
@@ -67,6 +82,18 @@ def cleanup_expired_intermediates(db, storage: LocalStorageProvider) -> int:
     )
     removed = 0
     for asset in expired:
-        if asset.storage_backend == storage.backend_name and storage.delete(asset.storage_key):
-            removed += 1
+        if asset.id in preserved_ids:
+            continue
+        meta = asset.ffprobe_metadata or {}
+        if meta.get("pruned_at"):
+            continue
+        if asset.storage_backend == active_storage.backend_name:
+            try:
+                if active_storage.exists(asset.storage_key) and active_storage.delete(asset.storage_key):
+                    asset.ffprobe_metadata = {**meta, "pruned_at": now.isoformat()}
+                    removed += 1
+            except Exception:
+                continue
+    if removed:
+        db.commit()
     return removed
