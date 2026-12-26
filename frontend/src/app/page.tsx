@@ -5,24 +5,33 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clapperboard,
   ExternalLink,
-  Film,
+  Eye,
   Lock,
-  Music2,
-  Play,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
   UploadCloud,
-  XCircle,
+  Youtube,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
-import { AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
-import { TimelineWaveform } from "@/components/studio/TimelineWaveform";
+import { AuthorizedVideo } from "@/components/media/AuthorizedMedia";
+import { SwitchToggle } from "@/components/ui/SwitchToggle";
+import { WorkflowStepper } from "@/components/ui/WorkflowStepper";
+import { useToast } from "@/components/ui/ToastProvider";
+import {
+  formatRelativeTime,
+  formatShortTime,
+  getBadgeClasses,
+  getIdeaSourcePlain,
+  getPlainStatus,
+} from "@/lib/status";
 
 interface InboxCard {
   id: string;
@@ -34,6 +43,7 @@ interface InboxCard {
   editorial_verdict?: string | null;
   proposed_youtube_title?: string | null;
   estimated_cost_usd: number;
+  actual_cost_usd?: number | null;
   actual_duration_sec?: number | null;
   final_video_asset_id?: string | null;
   thumbnail_asset_id?: string | null;
@@ -63,6 +73,15 @@ interface InboxCard {
   }>;
 }
 
+interface SuggestedIdeaItem {
+  id: string;
+  title: string;
+  topic: string;
+  editorial_angle?: string | null;
+  source_type: string;
+  audience_interest_score?: number | null;
+}
+
 interface AutopilotInbox {
   channel: {
     id: string;
@@ -76,35 +95,22 @@ interface AutopilotInbox {
   youtube_review: InboxCard[];
   active_pipelines: InboxCard[];
   attention_needed: InboxCard[];
-  suggested_ideas: Array<{
-    id: string;
-    title: string;
-    topic: string;
-    editorial_angle?: string | null;
-    source_type: string;
-    audience_interest_score?: number | null;
-  }>;
+  suggested_ideas: SuggestedIdeaItem[];
 }
 
-const PIPELINE_STEPS = [
-  { key: "RESEARCHING", label: "Research" },
-  { key: "SCRIPT_DEVELOPMENT", label: "Script" },
-  { key: "MEDIA_GENERATION", label: "Clips & Visuals" },
-  { key: "AUDIO_PRODUCTION", label: "Voice, Music & SFX" },
-  { key: "VIDEO_EDITING", label: "Auto-Edit & Captions" },
-  { key: "AWAITING_PRODUCTION_APPROVAL", label: "Ready for Upload" },
-];
-
-function AutopilotStudioContent() {
+function CommandCenterContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { showToast } = useToast();
+
   const [inbox, setInbox] = useState<AutopilotInbox | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [leftTab, setLeftTab] = useState<"scripts" | "ready" | "active" | "ideas">("scripts");
+  const [leftTab, setLeftTab] = useState<"scripts" | "finished" | "progress" | "ideas">("scripts");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIdeaId, setSelectedIdeaId] = useState<string | null>(null);
 
-  // Inline Script Approval editor state
+  // Inline editable script approval fields
   const [editTitle, setEditTitle] = useState("");
   const [editHook, setEditHook] = useState("");
   const [editContext, setEditContext] = useState("");
@@ -113,48 +119,15 @@ function AutopilotStudioContent() {
   const [editConclusion, setEditConclusion] = useState("");
   const [loadedCardId, setLoadedCardId] = useState<string | null>(null);
 
+  // Controls & drawers
   const [seedTheme, setSeedTheme] = useState("");
   const [nicheDrawerOpen, setNicheDrawerOpen] = useState(false);
   const [nicheOptions, setNicheOptions] = useState<Record<string, any> | null>(null);
   const [customNicheInput, setCustomNicheInput] = useState("");
   const [scheduleCfg, setScheduleCfg] = useState<Record<string, any> | null>(null);
+  const [showSafeZone, setShowSafeZone] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-
-  const handleOpenNicheSwitcher = async () => {
-    const next = !nicheDrawerOpen;
-    setNicheDrawerOpen(next);
-    if (next) {
-      apiRequest<Record<string, any>>("/api/v1/channel/niche-options").then(setNicheOptions).catch(() => null);
-    }
-  };
-
-  const handleSwitchNiche = async (payload: {
-    niche: string;
-    target_audience?: string;
-    editorial_direction?: string;
-    brand_voice_tone?: string;
-  }) => {
-    if (!payload.niche.trim()) return;
-    setBusy(true);
-    setErr(null);
-    setMsg(null);
-    try {
-      await apiRequest("/api/v1/channel/switch-niche", {
-        method: "POST",
-        body: JSON.stringify({ ...payload, archive_stale_drafts: true }),
-      });
-      setCustomNicheInput("");
-      setNicheDrawerOpen(false);
-      setMsg(`Channel niche switched to "${payload.niche}".`);
-      loadInbox();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to switch niche.");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const loadInbox = useCallback(() => {
     apiRequest<Record<string, any>>("/api/v1/autopilot/schedule").then(setScheduleCfg).catch(() => null);
@@ -180,6 +153,10 @@ function AutopilotStudioContent() {
             null
           );
         });
+        setSelectedIdeaId((prev) => {
+          if (prev && data.suggested_ideas.some((i) => i.id === prev)) return prev;
+          return data.suggested_ideas[0]?.id || null;
+        });
       })
       .catch((e) => {
         setAuthError(e instanceof Error ? e.message : "Sign in required.");
@@ -192,28 +169,95 @@ function AutopilotStudioContent() {
     return () => clearInterval(timer);
   }, [loadInbox]);
 
-  const handlePitchNext = useCallback(async () => {
+  const handleOpenNicheSwitcher = async () => {
+    const next = !nicheDrawerOpen;
+    setNicheDrawerOpen(next);
+    if (next) {
+      apiRequest<Record<string, any>>("/api/v1/channel/niche-options").then(setNicheOptions).catch(() => null);
+    }
+  };
+
+  const handleSwitchNiche = async (payload: {
+    niche: string;
+    target_audience?: string;
+    editorial_direction?: string;
+    brand_voice_tone?: string;
+  }) => {
+    if (!payload.niche.trim()) return;
     setBusy(true);
     setErr(null);
-    setMsg(null);
     try {
-      const res = await apiRequest<{ production_id: string; title: string }>("/api/v1/autopilot/pitch", {
+      await apiRequest("/api/v1/channel/switch-niche", {
         method: "POST",
-        body: JSON.stringify({ seed_theme: seedTheme, use_mock: false }),
+        body: JSON.stringify({ ...payload, archive_stale_drafts: true }),
       });
-      setSeedTheme("");
-      setMsg(`Pitched "${res.title}" — researching & drafting your script automatically...`);
-      setLeftTab("active");
-      setSelectedId(res.production_id);
+      setCustomNicheInput("");
+      setNicheDrawerOpen(false);
+      showToast(`Channel niche switched to "${payload.niche}".`, "success");
       loadInbox();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to pitch Short.");
+      const m = e instanceof Error ? e.message : "Failed to switch niche.";
+      setErr(m);
+      showToast(m, "error");
     } finally {
       setBusy(false);
     }
-  }, [loadInbox, seedTheme]);
+  };
 
-  // Support clicking "+ Auto-Pitch Short" from top bar
+  const handleToggleBuffer = async () => {
+    if (!scheduleCfg || busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const updated = await apiRequest<Record<string, any>>("/api/v1/autopilot/schedule", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: !scheduleCfg.enabled,
+          target_script_buffer: scheduleCfg.target_script_buffer || 2,
+        }),
+      });
+      setScheduleCfg((prev) => ({ ...(prev || {}), ...updated }));
+      showToast(
+        updated.enabled
+          ? `Hands-Free Buffer is on (${updated.target_script_buffer} scripts ready).`
+          : "Hands-Free Buffer paused.",
+        "success"
+      );
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "Could not update Hands-Free Buffer.";
+      setErr(m);
+      showToast(m, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePitchNext = useCallback(async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<{ production_id: string; title: string }>("/api/v1/autopilot/pitch", {
+        method: "POST",
+        body: JSON.stringify({ seed_theme: seedTheme.trim(), use_mock: false }),
+      });
+      const themeCopy = seedTheme.trim();
+      setSeedTheme("");
+      showToast(
+        themeCopy ? `Pitching a Short around "${themeCopy}".` : `Started "${res.title}" from channel insights.`,
+        "success"
+      );
+      setLeftTab("progress");
+      setSelectedId(res.production_id);
+      loadInbox();
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "Failed to pitch Short.";
+      setErr(m);
+      showToast(m, "error");
+    } finally {
+      setBusy(false);
+    }
+  }, [loadInbox, seedTheme, showToast]);
+
   useEffect(() => {
     if (searchParams.get("pitch") === "1" && inbox && !busy) {
       router.replace("/");
@@ -231,7 +275,8 @@ function AutopilotStudioContent() {
       ]
     : [];
 
-  const selectedCard = allCards.find((c) => c.id === selectedId) || allCards[0] || null;
+  const selectedCard = allCards.find((c) => c.id === selectedId) || null;
+  const selectedIdea = inbox?.suggested_ideas.find((i) => i.id === selectedIdeaId) || inbox?.suggested_ideas[0] || null;
 
   useEffect(() => {
     if (!selectedCard || selectedCard.id === loadedCardId) return;
@@ -242,13 +287,12 @@ function AutopilotStudioContent() {
     setEditFacts(selectedCard.script?.supporting_facts || "");
     setEditConclusion(selectedCard.script?.conclusion || "");
     setLoadedCardId(selectedCard.id);
-  }, [selectedCard?.id, loadedCardId]);
+  }, [selectedCard, loadedCardId]);
 
   const handleApproveScript = async () => {
     if (!selectedCard) return;
     setBusy(true);
     setErr(null);
-    setMsg(null);
     try {
       await apiRequest(`/api/v1/productions/${selectedCard.id}/approve-script`, {
         method: "POST",
@@ -263,13 +307,13 @@ function AutopilotStudioContent() {
           use_mock: false,
         }),
       });
-      setMsg(
-        `Script approved! Studio is now autonomously sourcing video clips, matching royalty-free music & SFX, editing, and running QA for "${editTitle}".`
-      );
-      setLeftTab("active");
+      showToast("Script approved. Your Short is moving into production.", "success");
+      setLeftTab("progress");
       loadInbox();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Could not approve script.");
+      const m = e instanceof Error ? e.message : "Could not approve script.";
+      setErr(m);
+      showToast(m, "error");
     } finally {
       setBusy(false);
     }
@@ -278,17 +322,18 @@ function AutopilotStudioContent() {
   const handleQuickApproveAndUploadPrivate = async (cardId: string) => {
     setBusy(true);
     setErr(null);
-    setMsg(null);
     try {
       await apiRequest(`/api/v1/reviews/${cardId}/stage-one`, {
         method: "POST",
-        body: JSON.stringify({ decision: "approved", notes: "Approved from Autopilot Command Studio" }),
+        body: JSON.stringify({ decision: "approved", notes: "Approved from Command Center" }),
       });
       await apiRequest(`/api/v1/youtube/productions/${cardId}/upload-private`, { method: "POST" });
-      setMsg("Approved & uploaded privately to YouTube Studio! Open Review/Publishing for final Stage 2 Go-Live check.");
+      showToast("Uploaded privately to YouTube. Complete the final Go-Live check in Review & Publish.", "success");
       loadInbox();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Upload failed.");
+      const m = e instanceof Error ? e.message : "Private upload failed.";
+      setErr(m);
+      showToast(m, "error");
     } finally {
       setBusy(false);
     }
@@ -302,58 +347,57 @@ function AutopilotStudioContent() {
         `/api/v1/ideas/${ideaId}/start-production?autopilot=true&use_mock=false`,
         { method: "POST" }
       );
-      setMsg("Started research & script generation — will pause automatically as soon as the script is ready for your approval.");
-      setLeftTab("active");
+      showToast("Started research and script writing.", "success");
+      setLeftTab("progress");
       setSelectedId(res.production_id);
       loadInbox();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Could not start idea.");
+      const m = e instanceof Error ? e.message : "Could not start idea.";
+      setErr(m);
+      showToast(m, "error");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRetryOrCancel = async (cardId: string, action: "retry" | "cancel") => {
+  const handleRetryOrDismiss = async (cardId: string, action: "retry" | "cancel") => {
     setBusy(true);
     setErr(null);
     try {
       if (action === "retry") {
         await apiRequest(`/api/v1/productions/${cardId}/retry`, { method: "POST" });
-        setMsg("Queued recovery retry.");
+        showToast("Retry started for this Short.", "success");
       } else {
         await apiRequest(`/api/v1/productions/${cardId}/cancel`, {
           method: "POST",
-          body: JSON.stringify({ reason: "Dismissed from Autopilot Studio" }),
+          body: JSON.stringify({ reason: "Dismissed from Command Center" }),
         });
-        setMsg("Dismissed production.");
+        showToast("Short archived from your inbox.");
       }
       loadInbox();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Action failed.");
+      const m = e instanceof Error ? e.message : "Action failed.";
+      setErr(m);
+      showToast(m, "error");
     } finally {
       setBusy(false);
     }
   };
 
-  // Unauthenticated View — clean NovaCut dark-glass sign-in card
   if (authError && !inbox) {
     return (
-      <div className="h-[calc(100vh-92px)] flex items-center justify-center">
-        <div className="max-w-lg w-full rounded-2xl border border-studio-border bg-studio-surface p-7 text-center space-y-5 shadow-2xl shadow-violet-500/10">
-          <div className="h-12 w-12 mx-auto rounded-xl bg-studio-accent/20 border border-studio-accent/45 flex items-center justify-center text-violet-300">
+      <div className="min-h-[calc(100vh-120px)] flex items-center justify-center">
+        <div className="studio-card max-w-md w-full p-8 text-center space-y-5">
+          <div className="h-12 w-12 mx-auto rounded-2xl bg-[#211B3A] border border-[#3D3169] flex items-center justify-center text-[#C7B8FF]">
             <Lock className="h-6 w-6" />
           </div>
-          <div className="space-y-1.5">
-            <h1 className="text-xl font-semibold text-white">Sign in to YouTube Automation Studio</h1>
-            <p className="text-xs text-slate-400">
-              Single-owner creative workbench locked via Supabase Auth. Sign in once in this browser to see AI-pitched
-              video titles, scripts ready for approval, and finished 9:16 Shorts.
+          <div className="space-y-2">
+            <h1 className="text-[22px] font-semibold text-studio-text">Sign in to YTBAT Studio</h1>
+            <p className="text-[13px] text-studio-muted leading-relaxed">
+              Your single-owner autonomous Shorts studio is protected. Sign in to review ready scripts, preview finished cuts, and publish safely.
             </p>
           </div>
-          <Link
-            href="/login"
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/25"
-          >
+          <Link href="/login" className="studio-btn-primary w-full py-2.5 text-[13px]">
             Sign in to Studio
           </Link>
         </div>
@@ -362,621 +406,849 @@ function AutopilotStudioContent() {
   }
 
   const scriptsList = inbox?.scripts_to_approve || [];
-  const readyList = [...(inbox?.ready_for_upload || []), ...(inbox?.youtube_review || [])];
-  const activeList = [...(inbox?.active_pipelines || []), ...(inbox?.attention_needed || [])];
+  const finishedList = [...(inbox?.ready_for_upload || []), ...(inbox?.youtube_review || [])];
+  const progressList = [...(inbox?.active_pipelines || []), ...(inbox?.attention_needed || [])];
   const ideasList = inbox?.suggested_ideas || [];
 
-  const filteredList = (
-    leftTab === "scripts"
-      ? scriptsList
-      : leftTab === "ready"
-        ? readyList
-        : leftTab === "active"
-          ? activeList
-          : []
-  ).filter((item) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return `${item.title} ${item.working_topic} ${item.state}`.toLowerCase().includes(q);
-  });
+  const q = searchQuery.trim().toLowerCase();
+  const visibleCards = (
+    leftTab === "scripts" ? scriptsList : leftTab === "finished" ? finishedList : leftTab === "progress" ? progressList : []
+  ).filter((item) => !q || `${item.title} ${item.working_topic}`.toLowerCase().includes(q));
 
-  const isSelectedScriptReady = selectedCard?.state === "AWAITING_OWNER_ACTION" && selectedCard.has_script;
-  const isSelectedFinished = selectedCard?.state === "AWAITING_PRODUCTION_APPROVAL";
+  const visibleIdeas = ideasList.filter(
+    (idea) => !q || `${idea.title} ${idea.topic} ${idea.editorial_angle || ""}`.toLowerCase().includes(q)
+  );
+
+  const activeCardForDetail: InboxCard | null = (() => {
+    if (leftTab === "ideas") return null;
+    if (selectedCard && visibleCards.some((c) => c.id === selectedCard.id)) return selectedCard;
+    return visibleCards[0] || selectedCard;
+  })();
+
+  const activePlain = activeCardForDetail
+    ? getPlainStatus(activeCardForDetail.state, {
+        pausedReason: activeCardForDetail.paused_reason,
+        isScriptTab: leftTab === "scripts" || (activeCardForDetail.has_script && activeCardForDetail.state === "AWAITING_OWNER_ACTION"),
+      })
+    : null;
+
+  const isScriptReady =
+    activeCardForDetail &&
+    activeCardForDetail.has_script &&
+    (activeCardForDetail.state === "AWAITING_OWNER_ACTION" || activeCardForDetail.state === "SCRIPT_DEVELOPMENT");
+
+  const isFinishedPreview =
+    activeCardForDetail &&
+    Boolean(activeCardForDetail.final_video_asset_id) &&
+    (activeCardForDetail.state === "AWAITING_PRODUCTION_APPROVAL" ||
+      activeCardForDetail.state === "AWAITING_PUBLICATION_APPROVAL" ||
+      activeCardForDetail.state === "UPLOADED_AS_PRIVATE" ||
+      activeCardForDetail.state === "PUBLISHED");
+
+  const needsIntervention =
+    activeCardForDetail &&
+    (activeCardForDetail.state === "FAILED" ||
+      activeCardForDetail.state === "PAUSED" ||
+      activeCardForDetail.state === "BUDGET_EXCEEDED" ||
+      (activeCardForDetail.state === "AWAITING_OWNER_ACTION" && !activeCardForDetail.has_script));
+
+  const pendingActionTotal = scriptsList.length + finishedList.length;
 
   return (
-    <div className="space-y-3.5 max-w-[1600px] mx-auto">
-      {/* Status / Error Strip */}
-      {(msg || err) && (
-        <div
-          className={`px-3.5 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-            err
-              ? "border-red-500/45 bg-red-500/10 text-red-200"
-              : "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-          }`}
-        >
-          <span>{err || msg}</span>
-          <button onClick={() => { setMsg(null); setErr(null); }} className="text-slate-400 hover:text-white">
+    <div className="max-w-[1440px] mx-auto space-y-5">
+      {/* Page Heading */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
+            Daily Creator Inbox
+          </div>
+          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">
+            Approve what matters. Let the studio build the rest.
+          </h1>
+          <p className="text-[13px] text-studio-muted mt-1">
+            Review AI-pitched scripts, preview finished 9:16 cuts, and send approved Shorts to your private YouTube queue.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium ${getBadgeClasses(
+              pendingActionTotal > 0 ? "yellow" : "green"
+            )}`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                pendingActionTotal > 0 ? "bg-[#F1C46B]" : "bg-[#42D6A0]"
+              }`}
+            />
+            {pendingActionTotal > 0 ? `${pendingActionTotal} waiting for your look` : "Inbox clear"}
+          </span>
+        </div>
+      </div>
+
+      {err && (
+        <div className="rounded-[12px] border border-[#522432] bg-[#2F171F]/80 px-4 py-2.5 text-[12px] text-[#FF9AA8] flex items-center justify-between gap-3">
+          <span>{err}</span>
+          <button type="button" onClick={() => setErr(null)} className="text-[#FF9AA8]/80 hover:text-white text-[11px]">
             Dismiss
           </button>
         </div>
       )}
 
-      {/* MAIN NOVACUT 2-COLUMN WORKBENCH */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* LEFT PANE: AI PITCHES, SCRIPTS & QUEUE (NovaCut Project Media Bin Pattern) */}
-        <section className="xl:col-span-6 rounded-2xl border border-studio-border bg-studio-surface flex flex-col overflow-hidden min-h-[540px]">
-          {/* Search + Purple CTA Bar */}
-          <div className="p-4 border-b border-studio-border/80 space-y-3">
+      {/* Channel Context Banner + Hands-Free Buffer */}
+      <section className="studio-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="h-11 w-11 rounded-[13px] bg-gradient-to-br from-[#6C4FF0] to-[#987BFF] flex items-center justify-center text-[16px] font-bold text-white shrink-0 shadow-[0_8px_20px_rgba(108,79,240,0.3)]">
+              {(inbox?.channel?.channel_name || "Y").slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[15px] font-semibold text-studio-text truncate">
+                  {inbox?.channel?.channel_name || "Configure your channel"}
+                </h2>
+                {inbox?.channel?.youtube_channel_title ? (
+                  <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses("green")}`}>
+                    <Youtube className="h-3 w-3" />
+                    {inbox.channel.youtube_channel_title}
+                  </span>
+                ) : (
+                  <Link href="/review" className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium hover:brightness-110 ${getBadgeClasses("neutral")}`}>
+                    Connect YouTube
+                  </Link>
+                )}
+                {inbox?.channel?.niche && (
+                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses("purple")}`}>
+                    {inbox.channel.niche}
+                  </span>
+                )}
+              </div>
+              <p className="text-[12px] text-studio-muted">
+                {inbox?.channel
+                  ? `Target length ~${inbox.channel.default_duration_target_sec} sec · Switch focus anytime without losing history`
+                  : "Finish quick channel setup in Settings so new pitches match your voice and audience."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" onClick={handleOpenNicheSwitcher} className="studio-btn">
+              <RefreshCw className="h-3.5 w-3.5 text-[#C7B8FF]" />
+              <span>{nicheDrawerOpen ? "Close niche picker" : "Switch niche"}</span>
+            </button>
+
+            {scheduleCfg && (
+              <div className="flex items-center gap-3 rounded-[12px] border border-studio-border bg-studio-panel2 px-3.5 py-2">
+                <div className="text-left">
+                  <div className="text-[11px] font-semibold text-studio-text">Hands-Free Buffer</div>
+                  <div className="text-[10px] text-studio-muted">
+                    {scheduleCfg.enabled
+                      ? `ON · ${scheduleCfg.current_script_buffer ?? 0}/${scheduleCfg.target_script_buffer ?? 2} scripts ready`
+                      : "OFF · Manual pitching only"}
+                  </div>
+                </div>
+                <SwitchToggle
+                  checked={Boolean(scheduleCfg.enabled)}
+                  disabled={busy}
+                  ariaLabel="Hands-Free Buffer"
+                  onChange={handleToggleBuffer}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Inline Switch Niche Drawer */}
+        {nicheDrawerOpen && (
+          <div className="rounded-[12px] border border-[#3D3169] bg-studio-panel2 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h1 className="text-base font-semibold text-white">AI Autopilot Studio</h1>
-                <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                  <p className="text-[11px] text-slate-400">
-                    {inbox?.channel
-                      ? `${inbox.channel.channel_name} • ${inbox.channel.niche}`
-                      : "Configure your niche in Onboarding to start auto-pitching"}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleOpenNicheSwitcher}
-                    className="px-2 py-0.5 rounded-md bg-studio-elevated hover:bg-studio-accent/25 border border-studio-border text-[10px] font-mono text-violet-300"
-                  >
-                    {nicheDrawerOpen ? "Close Niche Switcher" : "Switch Niche"}
-                  </button>
-                  {scheduleCfg && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          const updated = await apiRequest<Record<string, any>>("/api/v1/autopilot/schedule", {
-                            method: "PUT",
-                            body: JSON.stringify({
-                              enabled: !scheduleCfg.enabled,
-                              target_script_buffer: scheduleCfg.target_script_buffer || 2,
-                            }),
-                          });
-                          setScheduleCfg((prev) => ({ ...(prev || {}), ...updated }));
-                          setMsg(
-                            updated.enabled
-                              ? `Hands-Free Buffer ENABLED (maintaining ${updated.target_script_buffer} scripts ready).`
-                              : "Hands-Free Buffer paused (manual pitching remains active)."
-                          );
-                        } catch (e) {
-                          setErr(e instanceof Error ? e.message : "Failed to update Autopilot schedule.");
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                      className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${
-                        scheduleCfg.enabled
-                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                          : "bg-studio-bg border-studio-border text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Auto-Buffer: {scheduleCfg.enabled ? `ON (${scheduleCfg.current_script_buffer ?? 0}/${scheduleCfg.target_script_buffer})` : "OFF"}
-                    </button>
-                  )}
-                </div>
+                <h3 className="text-[13px] font-semibold text-studio-text">Switch channel focus</h3>
+                <p className="text-[11px] text-studio-muted">
+                  Past Shorts, analytics, and your YouTube connection stay intact.
+                </p>
               </div>
+              {nicheOptions?.youtube_analysis?.detected_niche && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleSwitchNiche(nicheOptions.youtube_analysis)}
+                  className="studio-btn text-[11px] border-[#264C3F] bg-[#142B24] text-[#83EDC3]"
+                >
+                  Restore YouTube match: {nicheOptions.youtube_analysis.detected_niche}
+                </button>
+              )}
+            </div>
+
+            {Array.isArray(nicheOptions?.presets) && nicheOptions.presets.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {nicheOptions.presets.map((preset: any) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSwitchNiche(preset)}
+                    className="rounded-full border border-studio-border bg-studio-surface hover:border-studio-accent px-3 py-1 text-[11px] text-studio-text transition-colors"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={customNicheInput}
+                onChange={(e) => setCustomNicheInput(e.target.value)}
+                placeholder="Or type any new niche (e.g. Deep Sea Mysteries, Everyday Architecture)..."
+                className="studio-input flex-1 min-w-[240px]"
+              />
               <button
                 type="button"
-                disabled={busy}
-                onClick={handlePitchNext}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/25 disabled:opacity-50"
+                disabled={busy || customNicheInput.trim().length < 2}
+                onClick={() => handleSwitchNiche({ niche: customNicheInput })}
+                className="studio-btn-primary"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                Pitch Next Title & Script
+                Apply niche
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Pitch Composer Row */}
+        <div className="flex flex-col sm:flex-row gap-2.5 pt-1 border-t border-studio-border/60">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-studio-subtle absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={seedTheme}
+              onChange={(e) => setSeedTheme(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !busy) handlePitchNext();
+              }}
+              placeholder="Optional theme or question (leave blank to auto-pick from channel insights)..."
+              className="studio-input pl-10"
+            />
+          </div>
+          <button type="button" disabled={busy} onClick={handlePitchNext} className="studio-btn-primary shrink-0 px-4">
+            <Sparkles className="h-4 w-4" />
+            <span>{busy ? "Working..." : "Pitch next Short"}</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 5-Step Progress Strip */}
+      <WorkflowStepper currentStep={activePlain?.stepIndex || 1} />
+
+      {/* Main Split Workspace: Left Inbox + Right Review / Preview */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* LEFT COLUMN: WORK INBOX */}
+        <section className="xl:col-span-5 studio-card overflow-hidden flex flex-col">
+          <div className="p-4 border-b border-studio-border space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[14px] font-semibold text-studio-text">Studio queue</h2>
+              <button
+                type="button"
+                onClick={loadInbox}
+                aria-label="Refresh queue"
+                className="studio-btn-quiet text-[11px] py-1 px-2"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Refresh</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter titles or enter optional theme for next AI pitch..."
-                  className="w-full rounded-lg border border-studio-border bg-studio-bg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-studio-accent focus:outline-none"
-                />
-              </div>
-              <input
-                value={seedTheme}
-                onChange={(e) => setSeedTheme(e.target.value)}
-                placeholder="Optional AI theme..."
-                className="hidden sm:block w-44 rounded-lg border border-studio-border bg-studio-bg px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-studio-accent focus:outline-none"
-              />
-            </div>
-
-            {nicheDrawerOpen && (
-              <div className="rounded-xl border border-violet-500/35 bg-studio-bg p-3 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={customNicheInput}
-                    onChange={(e) => setCustomNicheInput(e.target.value)}
-                    placeholder="Switch to any niche (e.g. 'Deep Sea Mysteries' or 'Space Engineering')..."
-                    className="flex-1 min-w-[200px] rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || customNicheInput.trim().length < 2}
-                    onClick={() => handleSwitchNiche({ niche: customNicheInput })}
-                    className="px-3 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
-                  >
-                    Apply Niche
-                  </button>
-                </div>
-                {nicheOptions?.youtube_analysis?.detected_niche && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSwitchNiche(nicheOptions.youtube_analysis)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] text-emerald-200 hover:bg-emerald-500/20"
-                  >
-                    YouTube Channel Match: <strong>{nicheOptions.youtube_analysis.detected_niche}</strong>
-                  </button>
-                )}
-                {Array.isArray(nicheOptions?.presets) && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {nicheOptions.presets.map((p: any) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleSwitchNiche(p)}
-                        className="px-2 py-1 rounded bg-studio-surface border border-studio-border hover:border-violet-400 text-[11px] text-slate-200"
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* NovaCut Underline Tabs */}
-            <div className="flex flex-wrap items-center gap-4 text-xs border-b border-studio-border/50 pb-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  { id: "scripts", label: `Scripts Ready (${scriptsList.length})` },
-                  { id: "ready", label: `Finished Shorts (${readyList.length})` },
-                  { id: "active", label: `Running / Issues (${activeList.length})` },
-                  { id: "ideas", label: `Topic Pitches (${ideasList.length})` },
+                  { id: "scripts", label: "Scripts to approve", count: scriptsList.length },
+                  { id: "finished", label: "Finished Shorts", count: finishedList.length },
+                  { id: "progress", label: "In progress", count: progressList.length },
+                  { id: "ideas", label: "Topic ideas", count: ideasList.length },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setLeftTab(tab.id)}
-                  className={`pb-2 -mb-[7px] border-b-2 transition-colors ${
-                    leftTab === tab.id
-                      ? "border-studio-accent text-violet-300 font-semibold"
-                      : "border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              ).map((t) => {
+                const active = leftTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setLeftTab(t.id)}
+                    className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      active
+                        ? "bg-[#211B3A] border-[#8A6CFF]/50 text-[#F4F2FB]"
+                        : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                        active ? "bg-[#8A6CFF]/30 text-white" : "bg-studio-surface text-studio-subtle"
+                      }`}
+                    >
+                      {t.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-studio-subtle absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter queue..."
+                className="studio-input pl-8 py-1.5 text-[12px]"
+              />
             </div>
           </div>
 
-          {/* Left Pane Body */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[560px]">
+          <div className="p-3 space-y-2 max-h-[620px] overflow-y-auto">
             {leftTab === "ideas" ? (
-              ideasList.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400 space-y-2">
-                  <p>No unused topic pitches left — click &ldquo;Pitch Next Title &amp; Script&rdquo; above.</p>
+              visibleIdeas.length === 0 ? (
+                <div className="text-center py-10 px-4 space-y-2">
+                  <p className="text-[13px] font-medium text-studio-text">No fresh topic ideas yet</p>
+                  <p className="text-[12px] text-studio-muted">
+                    Use <strong className="text-studio-text">Pitch next Short</strong> above or browse angles in{" "}
+                    <Link href="/planner" className="text-[#C7B8FF] underline">
+                      Content Planner
+                    </Link>
+                    .
+                  </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {ideasList.map((idea) => (
-                    <div
+                visibleIdeas.map((idea) => {
+                  const sourceMeta = getIdeaSourcePlain(idea.source_type);
+                  const active = selectedIdea?.id === idea.id;
+                  return (
+                    <button
                       key={idea.id}
-                      className="rounded-xl border border-studio-border bg-studio-bg p-3.5 flex flex-col justify-between gap-3 hover:border-violet-400/50 transition-colors"
+                      type="button"
+                      onClick={() => setSelectedIdeaId(idea.id)}
+                      className={`w-full text-left rounded-[12px] border p-3.5 transition-all flex items-start gap-3 ${
+                        active
+                          ? "bg-[#1A182B] border-[#8A6CFF]/60 shadow-[0_6px_18px_rgba(138,108,255,0.12)]"
+                          : "bg-studio-panel2/75 border-studio-border hover:border-[#3c3658]"
+                      }`}
                     >
-                      <div className="space-y-1.5">
+                      <div className="h-12 w-10 rounded-lg bg-gradient-to-br from-[#2B224B] to-[#171527] border border-studio-border shrink-0 flex items-center justify-center text-[9px] font-semibold text-[#C7B8FF]">
+                        IDEA
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[10px] font-mono text-violet-200">
-                            AI PITCH
+                          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getBadgeClasses(sourceMeta.tone)}`}>
+                            {sourceMeta.label}
                           </span>
-                          {idea.audience_interest_score && (
-                            <span className="text-[10px] font-mono text-emerald-300">
-                              Interest {Math.round(idea.audience_interest_score)}/100
+                          {idea.audience_interest_score != null && (
+                            <span className="text-[10px] text-[#83EDC3] font-medium">
+                              {Math.round(idea.audience_interest_score)}% fit
                             </span>
                           )}
                         </div>
-                        <div className="text-sm font-medium text-white leading-snug">{idea.title}</div>
-                        <p className="text-[11px] text-slate-400 line-clamp-2">{idea.topic}</p>
+                        <div className="text-[13px] font-semibold text-studio-text truncate">{idea.title}</div>
+                        <p className="text-[11px] text-studio-muted line-clamp-2">{idea.editorial_angle || idea.topic}</p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleStartIdeaAutopilot(idea.id)}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        Draft Research &amp; Script
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                    </button>
+                  );
+                })
               )
+            ) : visibleCards.length === 0 ? (
+              <div className="text-center py-10 px-4 space-y-2">
+                <p className="text-[13px] font-medium text-studio-text">Nothing waiting in this tab</p>
+                <p className="text-[12px] text-studio-muted">
+                  Click <strong className="text-studio-text">Pitch next Short</strong> above to research and draft a fresh script.
+                </p>
+              </div>
             ) : (
-              <>
-                {/* Card Selector Grid */}
-                {filteredList.length === 0 ? (
-                  <div className="py-10 text-center space-y-3 text-xs text-slate-400">
-                    <p>
-                      {leftTab === "scripts"
-                        ? "No scripts currently waiting for approval. Click \"Pitch Next Title & Script\" or check Finished Shorts."
-                        : leftTab === "ready"
-                          ? "No finished Shorts awaiting upload right now."
-                          : "No active pipelines right now."}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {filteredList.map((card) => {
-                      const isSel = selectedCard?.id === card.id;
-                      return (
-                        <button
-                          key={card.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedId(card.id);
-                            setLoadedCardId(null);
-                          }}
-                          className={`text-left rounded-xl border p-3 transition-all flex gap-3 ${
-                            isSel
-                              ? "border-studio-accent ring-2 ring-studio-accent/35 bg-studio-elevated"
-                              : "border-studio-border bg-studio-bg hover:border-violet-400/50"
-                          }`}
-                        >
-                          <div className="w-14 h-20 rounded-lg overflow-hidden bg-black border border-studio-border shrink-0">
-                            {card.thumbnail_asset_id ? (
-                              <AuthorizedImage
-                                assetId={card.thumbnail_asset_id}
-                                alt={card.title}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-900/50 to-indigo-950">
-                                <Film className="h-5 w-5 text-violet-300" />
-                              </div>
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1 flex flex-col justify-between">
-                            <div>
-                              <div className="text-xs font-semibold text-white line-clamp-2">{card.title}</div>
-                              <div className="text-[10px] font-mono text-violet-300 mt-1">{card.state}</div>
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                              <span>{card.originality_score ? `${card.originality_score}/100` : "—"}</span>
-                              <span>{card.actual_duration_sec ? `${card.actual_duration_sec.toFixed(0)}s` : `$${card.estimated_cost_usd.toFixed(2)}`}</span>
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Inline Script Review & One-Click Auto-Produce Desk */}
-                {selectedCard && selectedCard.script && (
-                  <div className="rounded-xl border border-studio-border bg-studio-bg p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                        Video Title &amp; Script {isSelectedScriptReady ? "(Awaiting Your Approval)" : ""}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        v{selectedCard.script.version_number} • ~{selectedCard.script.estimated_duration_sec}s
-                      </span>
+              visibleCards.map((card) => {
+                const plain = getPlainStatus(card.state, {
+                  pausedReason: card.paused_reason,
+                  isScriptTab: leftTab === "scripts",
+                });
+                const active = activeCardForDetail?.id === card.id;
+                const estSec = card.actual_duration_sec || card.script?.estimated_duration_sec;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => setSelectedId(card.id)}
+                    className={`w-full text-left rounded-[12px] border p-3.5 transition-all flex items-start gap-3 ${
+                      active
+                        ? "bg-[#1A182B] border-[#8A6CFF]/60 shadow-[0_6px_18px_rgba(138,108,255,0.12)]"
+                        : "bg-studio-panel2/75 border-studio-border hover:border-[#3c3658]"
+                    }`}
+                  >
+                    <div
+                      className={`h-14 w-10 rounded-lg border shrink-0 flex items-center justify-center text-[8px] font-semibold text-center px-1 ${
+                        card.final_video_asset_id
+                          ? "bg-gradient-to-br from-[#193A3E] to-[#17251D] border-[#264C3F] text-[#83EDC3]"
+                          : "bg-gradient-to-br from-[#231D3F] to-[#151324] border-studio-border text-[#C7B8FF]"
+                      }`}
+                    >
+                      {card.final_video_asset_id ? "9:16 READY" : "SCRIPT"}
                     </div>
 
-                    <div>
-                      <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Video Title</label>
-                      <input
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="w-full rounded-lg border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-white focus:border-studio-accent focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                      <div>
-                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Hook (0–3s)</label>
-                        <textarea
-                          rows={2}
-                          value={editHook}
-                          onChange={(e) => setEditHook(e.target.value)}
-                          className="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                        />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getBadgeClasses(plain.tone)}`}>
+                          {plain.label}
+                        </span>
+                        <span className="text-[10px] text-studio-subtle">{formatRelativeTime(card.updated_at)}</span>
                       </div>
-                      <div>
-                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Context</label>
-                        <textarea
-                          rows={2}
-                          value={editContext}
-                          onChange={(e) => setEditContext(e.target.value)}
-                          className="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Development</label>
-                        <textarea
-                          rows={3}
-                          value={editDevelopment}
-                          onChange={(e) => setEditDevelopment(e.target.value)}
-                          className="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Facts &amp; Payoff</label>
-                        <textarea
-                          rows={3}
-                          value={editFacts}
-                          onChange={(e) => setEditFacts(e.target.value)}
-                          className="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-                        />
+                      <div className="text-[13px] font-semibold text-studio-text truncate">{card.title}</div>
+                      <p className="text-[11px] text-studio-muted line-clamp-2">{card.working_topic}</p>
+                      <div className="flex items-center gap-2 pt-0.5 text-[11px] text-studio-subtle">
+                        <span className="text-[#B8A7FF]">{card.sources.length} cited sources</span>
+                        {estSec ? <span>· ~{Math.round(estSec)} sec</span> : null}
                       </div>
                     </div>
-
-                    <div>
-                      <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Loop Conclusion</label>
-                      <input
-                        value={editConclusion}
-                        onChange={(e) => setEditConclusion(e.target.value)}
-                        className="w-full rounded-lg border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-white"
-                      />
-                    </div>
-
-                    {isSelectedScriptReady && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={handleApproveScript}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/25 disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          Approve Script &amp; Auto-Produce Full Video
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRetryOrCancel(selectedCard.id, "cancel")}
-                          className="px-3 py-2 rounded-lg border border-red-500/35 bg-red-500/10 text-xs text-red-300"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Attention / Failed Recovery Helper */}
-                {selectedCard && (selectedCard.state === "FAILED" || selectedCard.state === "AWAITING_OWNER_ACTION") && !selectedCard.has_script && (
-                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2">
-                    <div className="font-semibold text-amber-200 flex items-center gap-1.5">
-                      <AlertTriangle className="h-4 w-4" />
-                      {selectedCard.paused_reason || selectedCard.last_error || "Production requires action"}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        onClick={() => handleRetryOrCancel(selectedCard.id, "retry")}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-medium"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" /> Retry
-                      </button>
-                      <Link
-                        href={`/studio/${selectedCard.id}`}
-                        className="px-3 py-1.5 rounded-lg border border-studio-border bg-studio-surface text-white"
-                      >
-                        Open NLE Studio
-                      </Link>
-                      <button
-                        onClick={() => handleRetryOrCancel(selectedCard.id, "cancel")}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-500/35 text-red-300"
-                      >
-                        <XCircle className="h-3.5 w-3.5" /> Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
+                  </button>
+                );
+              })
             )}
           </div>
         </section>
 
-        {/* RIGHT PANE: EXPANSIVE 9:16 MONITOR & FINAL APPROVAL GATE (NovaCut Stage Pattern) */}
-        <section className="xl:col-span-6 rounded-2xl border border-studio-border bg-[#08070E] flex flex-col overflow-hidden min-h-[540px]">
-          <div className="h-11 px-4 border-b border-studio-border/80 bg-studio-surface/70 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold text-white truncate">
-                {selectedCard ? selectedCard.title : "Studio Monitor"}
-              </span>
-              {selectedCard && (
-                <span className="px-2 py-0.5 rounded bg-studio-elevated border border-studio-border text-[10px] font-mono text-violet-300 shrink-0">
-                  9:16 • 1080p
-                </span>
-              )}
-            </div>
-            {selectedCard && (
-              <div className="flex items-center gap-2 shrink-0">
-                <Link
-                  href={`/studio/${selectedCard.id}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-studio-border bg-studio-elevated hover:border-violet-400/50 text-[11px] text-slate-200"
+        {/* RIGHT COLUMN: WORKSPACE DETAIL PANE */}
+        <section className="xl:col-span-7 studio-card overflow-hidden flex flex-col min-h-[620px]">
+          {leftTab === "ideas" && selectedIdea ? (
+            <>
+              <div className="p-5 border-b border-studio-border flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#92C6FF]">
+                    Recommended Topic Idea
+                  </div>
+                  <h2 className="text-[18px] font-semibold text-studio-text mt-1">{selectedIdea.title}</h2>
+                  <p className="text-[12px] text-studio-muted mt-1">{selectedIdea.topic}</p>
+                </div>
+                {selectedIdea.audience_interest_score != null && (
+                  <span className={`rounded-full border px-3 py-1 text-[11px] font-medium ${getBadgeClasses("green")}`}>
+                    {Math.round(selectedIdea.audience_interest_score)}% niche fit
+                  </span>
+                )}
+              </div>
+
+              <div className="p-5 space-y-4 flex-1">
+                {selectedIdea.editorial_angle && (
+                  <div className="studio-subcard p-4 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-studio-subtle">
+                      Suggested Angle
+                    </div>
+                    <p className="text-[13px] text-studio-text leading-relaxed">{selectedIdea.editorial_angle}</p>
+                  </div>
+                )}
+
+                <div className="studio-subcard p-4 space-y-2">
+                  <div className="text-[12px] font-semibold text-studio-text">What happens next</div>
+                  <p className="text-[12px] text-studio-muted leading-relaxed">
+                    When you start production, the studio gathers credible sources, checks originality against your past uploads, writes a natural spoken script, and pauses right here so you can approve before rendering.
+                  </p>
+                </div>
+              </div>
+
+              <div className="px-5 py-4 border-t border-studio-border bg-studio-panel2/40 flex flex-wrap items-center justify-between gap-3">
+                <Link href="/planner" className="studio-btn-quiet">
+                  Browse all topic ideas
+                </Link>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleStartIdeaAutopilot(selectedIdea.id)}
+                  className="studio-btn-primary"
                 >
-                  <Clapperboard className="h-3 w-3" /> Open Timeline Editor
+                  <Sparkles className="h-4 w-4" />
+                  <span>Draft script &amp; sources</span>
+                </button>
+              </div>
+            </>
+          ) : !activeCardForDetail ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-3">
+              <div className="h-12 w-12 rounded-2xl bg-[#211B3A] border border-[#3D3169] flex items-center justify-center text-[#C7B8FF]">
+                <Clapperboard className="h-6 w-6" />
+              </div>
+              <h3 className="text-[16px] font-semibold text-studio-text">Your studio is ready</h3>
+              <p className="text-[13px] text-studio-muted max-w-sm leading-relaxed">
+                Click <strong className="text-studio-text">Pitch next Short</strong> above and the studio will research a niche-aligned story, draft a natural spoken script, and bring it here for your quick green light.
+              </p>
+            </div>
+          ) : isScriptReady ? (
+            <>
+              <div className="p-5 border-b border-studio-border flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#C7B8FF]">
+                    {activePlain?.label}
+                  </div>
+                  <h2 className="text-[18px] font-semibold text-studio-text">{activeCardForDetail.title}</h2>
+                  <p className="text-[12px] text-studio-muted">
+                    Estimated {activeCardForDetail.script?.estimated_duration_sec ?? 52} sec ·{" "}
+                    {inbox?.channel?.niche || "Your channel"} · {activeCardForDetail.sources.length} research sources attached
+                  </p>
+                </div>
+                <Link href={`/studio/${activeCardForDetail.id}`} className="studio-btn text-[11px] py-1.5">
+                  <Clapperboard className="h-3.5 w-3.5" />
+                  <span>Open in Studio</span>
                 </Link>
               </div>
-            )}
-          </div>
 
-          <div className="flex-1 p-4 flex flex-col items-center justify-center gap-4">
-            {selectedCard?.final_video_asset_id ? (
-              <>
-                <div className="relative w-56 sm:w-64 aspect-[9/16] rounded-2xl overflow-hidden border border-studio-border bg-black shadow-[0_20px_60px_-15px_rgba(124,92,255,0.28)]">
-                  <AuthorizedVideo
-                    assetId={selectedCard.final_video_asset_id}
-                    className="w-full h-full object-contain bg-black"
+              <div className="p-5 space-y-3.5 flex-1 overflow-y-auto max-h-[560px]">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                    Title
+                  </label>
+                  <input
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="studio-input font-medium"
                   />
                 </div>
 
-                {/* Compliance + Final Pre-Upload Action Bar */}
-                <div className="w-full rounded-xl border border-studio-border bg-studio-surface p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center gap-2 text-emerald-300 font-medium">
-                      <ShieldCheck className="h-4 w-4" />
-                      {selectedCard.music_asset_id
-                        ? "Cleared Royalty-Free Music + Policy Check Complete"
-                        : "Ready for Review (Check Music Track in Studio)"}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Originality: {selectedCard.originality_score ?? "—"}/100 • Sources:{" "}
-                      {selectedCard.sources.length}
-                    </div>
-                  </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                    Hook · First 3 seconds
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editHook}
+                    onChange={(e) => setEditHook(e.target.value)}
+                    className="studio-input resize-y"
+                  />
+                </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      href="/review"
-                      className="px-3 py-2 rounded-lg border border-studio-border bg-studio-bg text-xs text-slate-200 hover:border-violet-400/50"
-                    >
-                      Inspect Full QA
-                    </Link>
-                    {isSelectedFinished && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleQuickApproveAndUploadPrivate(selectedCard.id)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-lg shadow-violet-500/25"
-                      >
-                        <UploadCloud className="h-4 w-4" />
-                        Approve &amp; Upload to YouTube
-                      </button>
-                    )}
-                    {selectedCard.published_url && (
-                      <a
-                        href={selectedCard.published_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
-                      >
-                        Watch on YouTube <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                      Context
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={editContext}
+                      onChange={(e) => setEditContext(e.target.value)}
+                      className="studio-input resize-y"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                      Story · Main narration
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={editDevelopment}
+                      onChange={(e) => setEditDevelopment(e.target.value)}
+                      className="studio-input resize-y"
+                    />
                   </div>
                 </div>
-              </>
-            ) : selectedCard ? (
-              <div className="w-full max-w-md space-y-4">
-                <div className="w-56 mx-auto aspect-[9/16] rounded-2xl border border-studio-border bg-gradient-to-b from-[#171429] via-[#110F1D] to-[#08070E] p-5 flex flex-col justify-between shadow-2xl">
-                  <div className="space-y-1">
-                    <span className="inline-block px-2 py-0.5 rounded bg-studio-accent/25 border border-studio-accent/45 text-[9px] font-mono text-violet-200">
-                      {selectedCard.state}
-                    </span>
-                    <div className="text-[11px] font-mono text-slate-400 pt-1">
-                      {selectedCard.sources.length} Verified Sources
+
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                    Facts &amp; sources checked ({activeCardForDetail.sources.length})
+                  </label>
+                  <div className="studio-subcard p-3 space-y-2">
+                    <textarea
+                      rows={2}
+                      value={editFacts}
+                      onChange={(e) => setEditFacts(e.target.value)}
+                      className="studio-input text-[12px]"
+                    />
+                    <div className="space-y-1.5 pt-1">
+                      {activeCardForDetail.sources.length === 0 ? (
+                        <div className="flex items-center gap-2 text-[12px] text-studio-muted">
+                          <Check className="h-3.5 w-3.5 text-[#42D6A0]" />
+                          <span>No external links attached yet; claims can still be edited above.</span>
+                        </div>
+                      ) : (
+                        activeCardForDetail.sources.slice(0, 5).map((src) => (
+                          <div key={src.id} className="flex items-center justify-between gap-2 text-[12px]">
+                            <span className="flex items-center gap-2 text-studio-text min-w-0">
+                              <Check className="h-3.5 w-3.5 text-[#42D6A0] shrink-0" />
+                              <span className="truncate">{src.title}</span>
+                            </span>
+                            {src.url && (
+                              <a
+                                href={src.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[11px] text-[#C7B8FF] hover:underline shrink-0 inline-flex items-center gap-1"
+                              >
+                                Source <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-violet-300 uppercase">Opening Hook</div>
-                    <p className="text-sm font-medium text-white leading-relaxed">
-                      {selectedCard.script?.hook || selectedCard.working_topic}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle mb-1.5">
+                    Conclusion
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editConclusion}
+                    onChange={(e) => setEditConclusion(e.target.value)}
+                    className="studio-input resize-y"
+                  />
+                </div>
+              </div>
+
+              <div className="px-5 py-4 border-t border-studio-border bg-studio-panel2/40 flex flex-wrap items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 text-[12px] text-studio-muted">
+                  <ShieldCheck className="h-4 w-4 text-[#42D6A0]" />
+                  <span>
+                    Research checked
+                    {activeCardForDetail.originality_score != null
+                      ? ` · Originality ${Math.round(activeCardForDetail.originality_score)}/100`
+                      : ""}
+                  </span>
+                </span>
+                <button type="button" disabled={busy} onClick={handleApproveScript} className="studio-btn-primary">
+                  <Sparkles className="h-4 w-4" />
+                  <span>{busy ? "Starting production..." : "Approve script & auto-produce"}</span>
+                </button>
+              </div>
+            </>
+          ) : isFinishedPreview && activeCardForDetail.final_video_asset_id ? (
+            <>
+              <div className="p-5 border-b border-studio-border flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#83EDC3]">
+                    {activePlain?.label}
+                  </div>
+                  <h2 className="text-[18px] font-semibold text-studio-text">{activeCardForDetail.title}</h2>
+                  <p className="text-[12px] text-studio-muted">
+                    Final 9:16 vertical cut · {formatShortTime(activeCardForDetail.actual_duration_sec || 52)} · Quality &amp; policy scan ready
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSafeZone((v) => !v)}
+                    className={`studio-btn text-[11px] py-1.5 ${showSafeZone ? "border-studio-accent text-[#C7B8FF]" : ""}`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>{showSafeZone ? "Hide safe zone" : "YouTube safe zone"}</span>
+                  </button>
+                  <Link href={`/studio/${activeCardForDetail.id}`} className="studio-btn text-[11px] py-1.5">
+                    <Clapperboard className="h-3.5 w-3.5" />
+                    <span>Open in Studio</span>
+                  </Link>
+                </div>
+              </div>
+
+              <div className="p-5 flex-1 flex flex-col lg:flex-row items-center lg:items-start gap-6">
+                {/* 9:16 Phone Monitor */}
+                <div className="relative w-[224px] shrink-0 aspect-[9/16] rounded-[24px] overflow-hidden border-[5px] border-[#29263A] bg-black shadow-[0_24px_60px_rgba(0,0,0,0.55)]">
+                  <AuthorizedVideo
+                    assetId={activeCardForDetail.final_video_asset_id}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                  {showSafeZone && (
+                    <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 text-[9px] font-medium text-white/75">
+                      <div className="flex justify-between px-1">
+                        <span>Safe Top Area</span>
+                        <span>Shorts UI</span>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="self-end ml-auto w-8 text-center rounded bg-black/55 py-1 border border-white/20">
+                          ♡<br />Share
+                        </div>
+                        <div className="rounded bg-[#FF7589]/15 border border-dashed border-[#FF7589]/60 px-2 py-1.5 text-[9px] text-[#FF9AA8]">
+                          Bottom YouTube title overlay zone — kept clear of captions
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Quality & Readiness Details */}
+                <div className="flex-1 min-w-0 space-y-4 w-full">
+                  <div className="space-y-1">
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${getBadgeClasses("green")}`}>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Quality &amp; policy check clear
+                    </span>
+                    <h3 className="text-[15px] font-semibold text-studio-text pt-1">Final Short preview</h3>
+                    <p className="text-[12px] text-studio-muted leading-relaxed">
+                      Watch the full vertical cut, verify caption framing with the safe-zone guide, and approve to upload privately to YouTube.
                     </p>
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 flex items-center justify-between border-t border-studio-border pt-2">
-                    <span>Music: mood-matched</span>
-                    <span>9:16 30fps</span>
+
+                  <div className="studio-subcard divide-y divide-studio-border">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-[12px]">
+                      <span className="text-studio-muted">Originality review</span>
+                      <span className="text-[#83EDC3] font-medium">
+                        {activeCardForDetail.originality_score != null
+                          ? `${Math.round(activeCardForDetail.originality_score)}/100 · Passed`
+                          : "Passed"}
+                      </span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-[12px]">
+                      <span className="text-studio-muted">Verified sources attached</span>
+                      <span className="text-studio-text font-medium">{activeCardForDetail.sources.length} sources</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-[12px]">
+                      <span className="text-studio-muted">Music &amp; asset licences</span>
+                      <span className="text-[#83EDC3] font-medium">
+                        {activeCardForDetail.music_asset_id ? "Rights verified" : "Check soundtrack in Studio"}
+                      </span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-[12px]">
+                      <span className="text-studio-muted">Production cost</span>
+                      <span className="text-[#83EDC3] font-semibold">
+                        ${(activeCardForDetail.actual_cost_usd ?? activeCardForDetail.estimated_cost_usd ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-4 border-t border-studio-border bg-studio-panel2/40 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-[12px] text-studio-muted">
+                  Nothing goes public without your separate Stage 2 approval.
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link href="/review" className="studio-btn">
+                    Open Review &amp; Publish
+                  </Link>
+                  {activeCardForDetail.state === "AWAITING_PRODUCTION_APPROVAL" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleQuickApproveAndUploadPrivate(activeCardForDetail.id)}
+                      className="studio-btn-primary"
+                    >
+                      <UploadCloud className="h-4 w-4" />
+                      <span>Approve &amp; upload privately</span>
+                    </button>
+                  )}
+                  {activeCardForDetail.published_url && (
+                    <a
+                      href={activeCardForDetail.published_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="studio-btn-primary"
+                    >
+                      <span>Watch on YouTube</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            /* In Progress / Attention Needed */
+            <>
+              <div className="p-5 border-b border-studio-border flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses(activePlain?.tone || "purple")}`}>
+                    {activePlain?.label}
+                  </span>
+                  <h2 className="text-[18px] font-semibold text-studio-text pt-1">{activeCardForDetail.title}</h2>
+                  <p className="text-[12px] text-studio-muted">{activeCardForDetail.working_topic}</p>
+                </div>
+                <Link href={`/studio/${activeCardForDetail.id}`} className="studio-btn text-[11px] py-1.5">
+                  <Clapperboard className="h-3.5 w-3.5" />
+                  <span>Open Studio</span>
+                </Link>
+              </div>
+
+              <div className="p-5 space-y-4 flex-1">
+                <div className="studio-subcard p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[13px] font-semibold text-studio-text">Production progress</h3>
+                    <span className="text-[11px] text-studio-muted">{activePlain?.hint}</span>
+                  </div>
+                  <div className="divide-y divide-studio-border text-[12px]">
+                    <div className="py-2 flex items-center justify-between">
+                      <span className="text-studio-muted">Research &amp; script</span>
+                      <span className="text-[#83EDC3] font-medium">
+                        {activeCardForDetail.has_script ? "Complete" : "In progress"}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between">
+                      <span className="text-studio-muted">Scene plan &amp; visuals</span>
+                      <span className="text-studio-text font-medium">
+                        {activeCardForDetail.has_storyboard ? "Ready" : "Queued next"}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between">
+                      <span className="text-studio-muted">Narration, music &amp; captions</span>
+                      <span className="text-studio-text font-medium">
+                        {activeCardForDetail.final_video_asset_id ? "Complete" : "Automated in pipeline"}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between">
+                      <span className="text-studio-muted">Quality &amp; policy scan</span>
+                      <span className="text-studio-muted">
+                        {activeCardForDetail.final_video_asset_id ? "Complete" : "Runs after render"}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                {/* Live Stage Steps */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  {PIPELINE_STEPS.map((step) => (
-                    <div
-                      key={step.key}
-                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-mono text-center ${
-                        selectedCard.state === step.key
-                          ? "border-studio-accent bg-studio-accent/20 text-violet-200 font-semibold"
-                          : "border-studio-border bg-studio-surface/60 text-slate-400"
-                      }`}
-                    >
-                      {step.label}
+                {needsIntervention && (
+                  <div className="rounded-[12px] border border-[#4B3C1F] bg-[#2C2416]/60 p-4 space-y-2">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[#F2CA77]">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>This step paused for your attention</span>
                     </div>
-                  ))}
+                    <p className="text-[12px] text-studio-muted">
+                      Open Production Studio to review scenes, adjust inputs, or retry the step below.
+                    </p>
+                    {(activeCardForDetail.last_error || activeCardForDetail.paused_reason) && (
+                      <details className="pt-1">
+                        <summary className="cursor-pointer inline-flex items-center gap-1 text-[11px] text-[#F2CA77]/90 hover:text-white">
+                          <ChevronDown className="h-3 w-3" />
+                          <span>Advanced technical details</span>
+                        </summary>
+                        <pre className="mt-2 rounded-lg bg-[#0E0D17] border border-studio-border p-2.5 text-[11px] font-mono text-studio-muted whitespace-pre-wrap">
+                          {activeCardForDetail.last_error || activeCardForDetail.paused_reason}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-4 border-t border-studio-border bg-studio-panel2/40 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  {needsIntervention && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleRetryOrDismiss(activeCardForDetail.id, "retry")}
+                      className="studio-btn"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Retry step</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRetryOrDismiss(activeCardForDetail.id, "cancel")}
+                    className="studio-btn-quiet"
+                  >
+                    Dismiss
+                  </button>
                 </div>
+                <Link href={`/studio/${activeCardForDetail.id}`} className="studio-btn-primary">
+                  <Clapperboard className="h-4 w-4" />
+                  <span>{needsIntervention ? "Fix in Production Studio" : "Open Production Studio"}</span>
+                </Link>
               </div>
-            ) : (
-              <div className="text-center space-y-3 max-w-sm">
-                <Clapperboard className="h-10 w-10 text-violet-400/70 mx-auto" />
-                <div className="text-sm font-medium text-white">Your Autonomous Shorts Studio is Ready</div>
-                <p className="text-xs text-slate-400">
-                  Click &ldquo;Pitch Next Title &amp; Script&rdquo; and the AI will suggest a niche topic, verify facts,
-                  draft the script, and bring it here for your 1-click approval.
-                </p>
-              </div>
-            )}
-          </div>
+            </>
+          )}
         </section>
       </div>
-
-      {/* BOTTOM AUTOPILOT TIMELINE SUMMARY STRIP (NovaCut Track Aesthetics) */}
-      {selectedCard && (
-        <div className="rounded-2xl border border-studio-border bg-studio-surface p-3.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-white uppercase tracking-wider text-[11px]">
-              Production Audio &amp; Source Pipeline
-            </span>
-            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
-              <span>{selectedCard.sources.length} Sources Checked</span>
-              <span>•</span>
-              <Link href={`/studio/${selectedCard.id}`} className="text-violet-300 hover:text-white underline">
-                Open Full Multi-Track NLE
-              </Link>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            <TimelineWaveform
-              seed={selectedCard.id}
-              active={Boolean(selectedCard.final_video_asset_id || selectedCard.script)}
-              tone="emerald"
-              label={
-                selectedCard.final_video_asset_id
-                  ? "Voice Narration + Transition SFX Mixed"
-                  : selectedCard.script
-                    ? `Spoken Script Ready (~${selectedCard.script.estimated_duration_sec}s)`
-                    : "Awaiting Script"
-              }
-              actionLabel="Edit Script"
-              onAction={() => router.push(`/studio/${selectedCard.id}`)}
-            />
-            <TimelineWaveform
-              seed={selectedCard.music_asset_id || "music-autopilot"}
-              active={Boolean(selectedCard.music_asset_id)}
-              tone="sky"
-              label={
-                selectedCard.music_asset_id
-                  ? "Mood-Matched Royalty-Free Music Linked"
-                  : "Auto-selects cleared CC0/CC-BY soundtrack during production"
-              }
-              actionLabel="Music Vault"
-              onAction={() => router.push("/settings")}
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
-export default function OverviewPage() {
+export default function CommandCenterPage() {
   return (
-    <Suspense fallback={<div className="text-sm text-slate-400">Loading Autopilot Studio...</div>}>
-      <AutopilotStudioContent />
+    <Suspense fallback={<div className="text-[13px] text-studio-muted p-6">Loading Command Center...</div>}>
+      <CommandCenterContent />
     </Suspense>
   );
 }

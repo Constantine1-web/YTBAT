@@ -4,41 +4,65 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Activity,
   BarChart3,
   CheckSquare,
   Clapperboard,
-  Film,
-  Lightbulb,
+  Compass,
   LogOut,
   Menu,
+  Plus,
   Settings,
-  ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  UploadCloud,
   X,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { getSupabaseClient } from "@/lib/supabase";
+import { ToastProvider } from "@/components/ui/ToastProvider";
 import type { ChannelProfile, HealthResponse, OverviewStats } from "@/lib/types";
 
-interface RailLink {
+interface NavItem {
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  matchPrefixes?: string[];
   badgeKey?: "awaiting_approval";
 }
 
-const PRIMARY_RAIL_LINKS: RailLink[] = [
-  { href: "/", label: "Autopilot", icon: Sparkles },
-  { href: "/studio", label: "Studio", icon: Clapperboard },
-  { href: "/planner", label: "Planner", icon: Lightbulb },
-  { href: "/library", label: "Media", icon: Film },
-  { href: "/review", label: "Review", icon: CheckSquare, badgeKey: "awaiting_approval" },
-  { href: "/publishing", label: "Publish", icon: UploadCloud },
-  { href: "/analytics", label: "Insights", icon: BarChart3 },
+const SIDEBAR_NAV: NavItem[] = [
+  { href: "/", label: "Command Center", icon: Sparkles },
+  { href: "/planner", label: "Content Planner", icon: Compass },
+  {
+    href: "/studio",
+    label: "Production Studio",
+    icon: Clapperboard,
+    matchPrefixes: ["/studio", "/library"],
+  },
+  {
+    href: "/review",
+    label: "Review & Publish",
+    icon: CheckSquare,
+    matchPrefixes: ["/review", "/publishing"],
+    badgeKey: "awaiting_approval",
+  },
+  { href: "/analytics", label: "Growth & Intelligence", icon: BarChart3 },
+  {
+    href: "/settings",
+    label: "Channel Settings",
+    icon: Settings,
+    matchPrefixes: ["/settings", "/onboarding"],
+  },
 ];
+
+function resolveWorkspaceLabel(pathname: string): string {
+  if (pathname === "/") return "Command Center";
+  if (pathname.startsWith("/planner")) return "Content Planner";
+  if (pathname.startsWith("/library")) return "Production Studio · Media Vault";
+  if (pathname.startsWith("/studio")) return "Production Studio";
+  if (pathname.startsWith("/review") || pathname.startsWith("/publishing")) return "Review & Publish";
+  if (pathname.startsWith("/analytics")) return "Growth & Intelligence";
+  if (pathname.startsWith("/settings") || pathname.startsWith("/onboarding")) return "Channel Settings";
+  return "Command Center";
+}
 
 export function StudioShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -49,222 +73,221 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
-    if (pathname === "/login") return;
     setMobileOpen(false);
-    apiRequest<HealthResponse>("/api/v1/health").then(setHealth).catch(() => setHealth(null));
-    apiRequest<OverviewStats>("/api/v1/overview").then(setOverview).catch(() => setOverview(null));
-    apiRequest<ChannelProfile | null>("/api/v1/channel").then(setChannel).catch(() => setChannel(null));
-  }, [pathname]);
+    if (pathname === "/login") return;
 
-  // Full-bleed NLE editor owns its own topbar & tool rail; /login is standalone
-  if (pathname === "/login" || (pathname.startsWith("/studio/") && pathname !== "/studio")) {
-    return <>{children}</>;
-  }
+    const refresh = () => {
+      apiRequest<HealthResponse>("/api/v1/health").then(setHealth).catch(() => setHealth(null));
+      apiRequest<OverviewStats>("/api/v1/overview").then(setOverview).catch(() => setOverview(null));
+      apiRequest<ChannelProfile | null>("/api/v1/channel").then(setChannel).catch(() => setChannel(null));
+    };
+
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, [pathname]);
 
   const handleSignOut = async () => {
     const supabase = getSupabaseClient();
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    if (supabase) await supabase.auth.signOut();
     if (typeof window !== "undefined") {
       window.localStorage.removeItem("ytbat_dev_token");
     }
     router.push("/login");
   };
 
-  const budgetPct =
-    overview && overview.monthly_budget_usd > 0
-      ? Math.min(100, (overview.monthly_expenditure_usd / overview.monthly_budget_usd) * 100)
-      : 0;
+  if (pathname === "/login") {
+    return <ToastProvider>{children}</ToastProvider>;
+  }
 
-  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+  const isNavActive = (item: NavItem) => {
+    if (item.href === "/") return pathname === "/";
+    if (item.matchPrefixes) {
+      return item.matchPrefixes.some((p) => pathname.startsWith(p));
+    }
+    return pathname.startsWith(item.href);
+  };
+
+  const currentWorkspace = resolveWorkspaceLabel(pathname);
+  const pendingReviewCount = overview?.awaiting_approval ?? 0;
+  const freeMode = (overview?.monthly_budget_usd ?? 0) === 0;
+  const engineReady = health?.status === "ok";
+
+  const sidebarContent = (
+    <div className="flex flex-col justify-between h-full">
+      <div className="space-y-6">
+        {/* Brand */}
+        <Link href="/" className="flex items-center gap-3 px-2 py-1 group">
+          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#6C4FF0] to-[#8A6CFF] flex items-center justify-center shadow-[0_8px_20px_rgba(108,79,240,0.35)] shrink-0">
+            <Clapperboard className="h-4.5 w-4.5 text-white" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold tracking-tight text-studio-text truncate">
+              YTBAT Studio
+            </div>
+            <div className="text-[11px] text-studio-subtle truncate">Autonomous Shorts</div>
+          </div>
+        </Link>
+
+        {/* Six primary destinations */}
+        <nav aria-label="Workspace navigation" className="space-y-1">
+          <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-studio-subtle">
+            Workspaces
+          </div>
+          {SIDEBAR_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = isNavActive(item);
+            const badge = item.badgeKey === "awaiting_approval" ? pendingReviewCount : 0;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex items-center justify-between gap-2.5 rounded-[11px] px-3 py-2.5 text-[13px] font-medium transition-all border ${
+                  active
+                    ? "bg-gradient-to-r from-[#241E42] to-[#1A172F] text-white border-[#8A6CFF]/45 shadow-[0_6px_18px_rgba(138,108,255,0.12)]"
+                    : "border-transparent text-studio-muted hover:text-studio-text hover:bg-studio-panel2/80"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[#C7B8FF]" : "text-studio-subtle"}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {badge > 0 && (
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#2C2416] border border-[#4B3C1F] px-1.5 text-[10px] font-semibold text-[#F2CA77]">
+                    {badge}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Bottom Plan / Channel Status + Exit */}
+      <div className="space-y-2.5 pt-4 border-t border-[#1F1D2C]">
+        <div className="rounded-[14px] border border-studio-border bg-studio-surface p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-studio-subtle">
+              Creator plan
+            </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                freeMode
+                  ? "bg-[#142B24] text-[#83EDC3] border-[#264C3F]"
+                  : "bg-[#211B3A] text-[#C7B8FF] border-[#3D3169]"
+              }`}
+            >
+              {freeMode ? "$0 mode" : `$${overview?.monthly_budget_usd}/mo`}
+            </span>
+          </div>
+          <div className="text-[12px] font-semibold text-studio-text truncate">
+            {channel?.channel_name || "Set up your channel"}
+          </div>
+          <div className="text-[11px] text-studio-muted truncate">
+            {channel?.niche || "Free tools · Local render"}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="w-full flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-[12px] font-medium text-studio-subtle hover:text-[#FF9AA8] hover:bg-studio-panel2 transition-colors"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          <span>Sign out</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-studio-bg text-slate-100 flex flex-col">
-      {/* NOVACUT-STYLE COMPACT TOP MENUBAR (48px across all sections) */}
-      <header className="h-12 shrink-0 border-b border-studio-border bg-studio-surface/95 backdrop-blur px-3.5 flex items-center justify-between gap-3 z-30">
-        {/* Left: Brand Mark + Quick Workspace Links + Health */}
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className="lg:hidden p-1.5 rounded-lg border border-studio-border text-slate-300"
-            aria-label="Open navigation"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-
-          <Link href="/" className="flex items-center gap-2 shrink-0 group">
-            <div className="h-7 w-7 rounded-lg bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-violet-500/30">
-              <Clapperboard className="h-4 w-4" />
-            </div>
-            <span className="text-sm font-semibold tracking-tight text-white group-hover:text-violet-300 transition-colors">
-              YTBAT AI
-            </span>
-          </Link>
-
-          <span className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-studio-bg border border-studio-border text-[10px] font-mono text-slate-400">
-            <Activity className={`h-3 w-3 ${health?.status === "ok" ? "text-emerald-400" : "text-amber-400"}`} />
-            {health?.status === "ok" ? "Engine Ready" : "Connecting"}
-            {health?.ffmpeg_available ? " • FFmpeg" : ""}
-          </span>
-        </div>
-
-        {/* Center: Channel Context Pill */}
-        <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-lg bg-studio-elevated/70 border border-studio-border/80 text-xs text-slate-200 max-w-xs truncate">
-          <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-          <span className="truncate font-medium">
-            {channel ? `${channel.youtube_channel_title || channel.channel_name}` : "Setup Channel"}
-          </span>
-          {channel && <span className="text-slate-500 truncate hidden lg:inline">• {channel.niche}</span>}
-        </div>
-
-        {/* Right: Spend Gauge + Supervised Safety + Primary Action */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div
-            title={`Monthly spend $${overview ? overview.monthly_expenditure_usd.toFixed(2) : "0.00"} of $${overview ? overview.monthly_budget_usd.toFixed(2) : "10.00"}`}
-            className="hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-studio-bg border border-studio-border text-[11px] font-mono text-slate-300"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            <span>
-              ${overview ? overview.monthly_expenditure_usd.toFixed(2) : "0.00"} / $
-              {overview ? overview.monthly_budget_usd.toFixed(0) : "10"}
-            </span>
-            <div className="w-10 h-1 rounded-full bg-studio-elevated overflow-hidden">
-              <div className="h-full bg-emerald-400" style={{ width: `${budgetPct}%` }} />
-            </div>
-          </div>
-
-          <Link
-            href="/review"
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-studio-border bg-studio-elevated hover:border-violet-400/50 text-xs text-slate-200 transition-colors"
-          >
-            Review
-            {overview && overview.awaiting_approval > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/25 text-amber-200 font-mono text-[10px]">
-                {overview.awaiting_approval}
-              </span>
-            )}
-          </Link>
-
-          <Link
-            href="/?pitch=1"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition-colors"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Auto-Pitch Short
-          </Link>
-        </div>
-      </header>
-
-      {/* BODY: SLIM 72px VERTICAL ICON TOOL RAIL + FULL WORKSPACE CANVAS */}
-      <div className="flex-1 flex min-h-0">
-        {/* Desktop Slim Icon Rail (Exact NovaCut AI Chrome) */}
-        <aside className="hidden lg:flex w-[74px] shrink-0 border-r border-studio-border bg-studio-surface flex-col items-center justify-between py-2.5 px-1.5">
-          <nav className="w-full space-y-1">
-            {PRIMARY_RAIL_LINKS.map((item) => {
-              const Icon = item.icon;
-              const active = isActive(item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`relative w-full py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
-                    active
-                      ? "bg-studio-accent/20 text-violet-200 border border-studio-accent/45 shadow-inner shadow-violet-500/20"
-                      : "text-slate-400 hover:text-slate-100 hover:bg-studio-elevated/60 border border-transparent"
-                  }`}
-                >
-                  <Icon className={`h-4 w-4 ${active ? "text-violet-300" : ""}`} />
-                  <span className="text-[10px] font-medium leading-none">{item.label}</span>
-                  {item.badgeKey === "awaiting_approval" && overview && overview.awaiting_approval > 0 && (
-                    <span className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-studio-surface" />
-                  )}
-                </Link>
-              );
-            })}
-          </nav>
-
-          <div className="w-full pt-2 border-t border-studio-border/60 space-y-1">
-            <Link
-              href="/onboarding"
-              className={`w-full py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
-                pathname.startsWith("/onboarding")
-                  ? "bg-studio-accent/20 text-violet-200 border border-studio-accent/45"
-                  : "text-slate-400 hover:text-slate-100 hover:bg-studio-elevated/60"
-              }`}
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-              <span className="text-[10px] font-medium leading-none">Channel</span>
-            </Link>
-            <Link
-              href="/settings"
-              className={`w-full py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
-                pathname.startsWith("/settings")
-                  ? "bg-studio-accent/20 text-violet-200 border border-studio-accent/45"
-                  : "text-slate-400 hover:text-slate-100 hover:bg-studio-elevated/60"
-              }`}
-            >
-              <Settings className="h-4 w-4" />
-              <span className="text-[10px] font-medium leading-none">Settings</span>
-            </Link>
-            <button
-              onClick={handleSignOut}
-              title="Sign Out"
-              className="w-full py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-red-300 hover:bg-studio-elevated/60 transition-colors"
-            >
-              <LogOut className="h-4 w-4" />
-              <span className="text-[10px] font-medium leading-none">Exit</span>
-            </button>
-          </div>
+    <ToastProvider>
+      <div className="min-h-screen flex bg-studio-bg text-studio-text">
+        {/* Persistent 244px Desktop Sidebar */}
+        <aside className="hidden lg:block w-[244px] shrink-0 bg-[#0E0D17] border-r border-[#1F1D2C] p-4 sticky top-0 h-screen overflow-y-auto">
+          {sidebarContent}
         </aside>
 
-        {/* Mobile Drawer Navigation */}
+        {/* Mobile Drawer */}
         {mobileOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
-            <aside className="w-56 border-r border-studio-border bg-studio-surface p-3 flex flex-col justify-between">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-2 pb-2 border-b border-studio-border">
-                  <span className="text-xs font-semibold text-white">YTBAT Studio</span>
-                  <button type="button" onClick={() => setMobileOpen(false)} className="text-slate-400 hover:text-white">
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                {[...PRIMARY_RAIL_LINKS, { href: "/onboarding", label: "Channel & Voice", icon: SlidersHorizontal }, { href: "/settings", label: "Settings & Music", icon: Settings }].map(
-                  (item) => {
-                    const Icon = item.icon;
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium ${
-                          isActive(item.href)
-                            ? "bg-studio-accent/20 text-violet-200 border border-studio-accent/40"
-                            : "text-slate-300 hover:bg-studio-elevated"
-                        }`}
-                      >
-                        <Icon className="h-4 w-4" />
-                        {item.label}
-                      </Link>
-                    );
-                  }
-                )}
+            <aside className="w-[260px] bg-[#0E0D17] border-r border-[#1F1D2C] p-4 flex flex-col justify-between">
+              <div className="flex items-center justify-end pb-2 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="p-1.5 rounded-lg text-studio-muted hover:text-white hover:bg-studio-panel2"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                onClick={handleSignOut}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-slate-400 hover:text-white"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign Out
-              </button>
+              <div className="flex-1 overflow-y-auto">{sidebarContent}</div>
             </aside>
-            <div className="flex-1 bg-black/60" onClick={() => setMobileOpen(false)} />
+            <div className="flex-1 bg-black/70 backdrop-blur-xs" onClick={() => setMobileOpen(false)} />
           </div>
         )}
 
-        {/* MAIN WORKSPACE CANVAS */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-5">{children}</main>
+        {/* Right Main Column */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Sticky 66px Breadcrumb Topbar */}
+          <header className="sticky top-0 z-30 h-[66px] bg-[#0B0A12]/85 backdrop-blur-md border-b border-[#1E1C2C] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Open navigation menu"
+                className="lg:hidden p-2 rounded-lg border border-studio-border bg-studio-surface text-studio-muted hover:text-white"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div className="flex items-center gap-2 text-[13px] min-w-0">
+                <span className="text-studio-subtle hidden sm:inline">YTBAT Studio</span>
+                <span className="text-studio-subtle hidden sm:inline">/</span>
+                <span className="font-semibold text-studio-text truncate">{currentWorkspace}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {channel && (
+                <Link
+                  href="/settings"
+                  className="hidden md:inline-flex items-center gap-2 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-[11px] font-medium text-studio-muted hover:text-studio-text hover:border-[#3e3957] transition-colors max-w-[240px]"
+                >
+                  <span className="h-2 w-2 rounded-full bg-studio-accent shrink-0" />
+                  <span className="truncate">{channel.niche}</span>
+                </Link>
+              )}
+
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium ${
+                  engineReady
+                    ? "bg-[#142B24]/90 border-[#264C3F] text-[#83EDC3]"
+                    : "bg-[#2C2416]/90 border-[#4B3C1F] text-[#F2CA77]"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    engineReady ? "bg-[#42D6A0]" : "bg-[#F1C46B]"
+                  }`}
+                />
+                <span className="hidden sm:inline">{engineReady ? "All systems ready" : "Connecting studio"}</span>
+                <span className="sm:hidden">{engineReady ? "Ready" : "Sync"}</span>
+              </div>
+
+              {pathname !== "/" && (
+                <Link href="/?pitch=1" className="studio-btn-primary text-[11px] py-1.5 px-3">
+                  <Plus className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Pitch Short</span>
+                </Link>
+              )}
+            </div>
+          </header>
+
+          {/* Main Workspace Canvas */}
+          <main className="flex-1 min-w-0 px-4 sm:px-6 py-5 sm:py-6">{children}</main>
+        </div>
       </div>
-    </div>
+    </ToastProvider>
   );
 }

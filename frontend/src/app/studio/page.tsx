@@ -2,14 +2,17 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Clapperboard, Film, RefreshCw, RotateCcw, Search, Sparkles, XCircle } from "lucide-react";
+import { ChevronDown, Clapperboard, Film, FolderOpen, RefreshCw, RotateCcw, Search, Sparkles, XCircle } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedImage } from "@/components/media/AuthorizedMedia";
+import { useToast } from "@/components/ui/ToastProvider";
+import { formatRelativeTime, getBadgeClasses, getPlainStatus } from "@/lib/status";
 import type { Production } from "@/lib/types";
 
 type StudioFilter = "all" | "ready" | "running" | "attention";
 
 export default function ProductionStudioIndexPage() {
+  const { showToast } = useToast();
   const [productions, setProductions] = useState<Production[]>([]);
   const [jobs, setJobs] = useState<Array<Record<string, unknown>>>([]);
   const [filter, setFilter] = useState<StudioFilter>("all");
@@ -34,14 +37,16 @@ export default function ProductionStudioIndexPage() {
 
   const handleRetry = async (id: string) => {
     await apiRequest(`/api/v1/productions/${id}/retry`, { method: "POST" });
+    showToast("Retry started for this Short.", "success");
     load();
   };
 
   const handleCancel = async (id: string) => {
     await apiRequest(`/api/v1/productions/${id}/cancel`, {
       method: "POST",
-      body: JSON.stringify({ reason: "Cancelled from Production Studio list" }),
+      body: JSON.stringify({ reason: "Dismissed from Production Studio" }),
     });
+    showToast("Short archived.");
     load();
   };
 
@@ -62,194 +67,200 @@ export default function ProductionStudioIndexPage() {
       return false;
     }
     const q = search.trim().toLowerCase();
-    if (q && !`${p.title} ${p.working_topic} ${p.state}`.toLowerCase().includes(q)) return false;
+    if (q && !`${p.title} ${p.working_topic}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
   return (
-    <div className="max-w-[1600px] mx-auto space-y-4">
+    <div className="max-w-[1440px] mx-auto space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
+            Visual &amp; audio editor
+          </div>
+          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">Production Studio</h1>
+          <p className="text-[13px] text-studio-muted mt-1">
+            Open any Short to preview scenes side-by-side, swap visuals, refine captions, and tune audio before export.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link href="/library" className="studio-btn">
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>Media Vault</span>
+          </Link>
+          <button type="button" onClick={load} className="studio-btn">
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Refresh</span>
+          </button>
+          <Link href="/?pitch=1" className="studio-btn-primary">
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Pitch next Short</span>
+          </Link>
+        </div>
+      </div>
+
       {error && (
-        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-300">{error}</div>
+        <div className="rounded-[12px] border border-[#522432] bg-[#2F171F]/80 px-4 py-2.5 text-[12px] text-[#FF9AA8]">
+          {error}
+        </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* LEFT PANE: VISUAL PRODUCTION CARDS BIN (NovaCut Grid) */}
-        <section className="xl:col-span-8 rounded-2xl border border-studio-border bg-studio-surface flex flex-col overflow-hidden">
-          <div className="p-4 border-b border-studio-border/80 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h1 className="text-base font-semibold text-white">Production Studio Workbench</h1>
-                <p className="text-[11px] text-slate-400">
-                  Open any Short to inspect its filmstrip timeline, waveforms, scenes, scripts &amp; effects.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={load}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-studio-border bg-studio-bg text-xs text-slate-200 hover:border-violet-400/50"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Refresh
-                </button>
-                <Link
-                  href="/?pitch=1"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-semibold text-white shadow-md shadow-violet-500/20"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Pitch Short
-                </Link>
-              </div>
-            </div>
-
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search Shorts by title or state..."
-                className="w-full rounded-lg border border-studio-border bg-studio-bg pl-8 pr-3 py-1.5 text-xs text-white focus:border-studio-accent focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-4 text-xs border-b border-studio-border/50 pb-1.5">
-              {(
-                [
-                  { id: "all", label: "All Projects" },
-                  { id: "ready", label: "Finished / Ready" },
-                  { id: "running", label: "Auto-Producing" },
-                  { id: "attention", label: "Needs Action / Retry" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className={`pb-2 -mb-[7px] border-b-2 transition-colors ${
-                    filter === tab.id
-                      ? "border-studio-accent text-violet-300 font-semibold"
-                      : "border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+      {/* Filter & Project Grid */}
+      <section className="studio-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: "all", label: "All Shorts" },
+                { id: "ready", label: "Ready / Live" },
+                { id: "running", label: "Producing" },
+                { id: "attention", label: "Attention needed" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                  filter === tab.id
+                    ? "bg-[#211B3A] border-[#8A6CFF]/50 text-white"
+                    : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-white"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
-          <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[640px] overflow-y-auto">
-            {visibleProductions.length === 0 ? (
-              <div className="md:col-span-2 py-12 text-center text-xs text-slate-500">
-                No active productions match this filter.
-              </div>
-            ) : (
-              visibleProductions.map((p) => (
+          <div className="relative w-full sm:w-64">
+            <Search className="h-3.5 w-3.5 text-studio-subtle absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search Shorts..."
+              className="studio-input pl-8 py-1.5 text-[12px]"
+            />
+          </div>
+        </div>
+
+        {visibleProductions.length === 0 ? (
+          <div className="rounded-[12px] border border-dashed border-studio-border py-12 text-center space-y-2">
+            <Clapperboard className="h-8 w-8 text-studio-subtle mx-auto" />
+            <p className="text-[13px] font-medium text-studio-text">No Shorts match this view yet</p>
+            <p className="text-[12px] text-studio-muted">
+              Pitch a new topic in <Link href="/" className="text-[#C7B8FF] underline">Command Center</Link> to start assembling your next Short.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {visibleProductions.map((p) => {
+              const plain = getPlainStatus(p.state, { pausedReason: p.paused_reason });
+              const needsRetry = p.state === "FAILED" || p.state === "PAUSED" || p.state === "BUDGET_EXCEEDED";
+              return (
                 <div
                   key={p.id}
-                  className="rounded-xl border border-studio-border bg-studio-bg hover:border-violet-400/50 transition-all overflow-hidden flex gap-3 p-3"
+                  className="studio-subcard p-3.5 flex gap-3.5 hover:border-[#49426A] transition-all"
                 >
                   <Link
                     href={`/studio/${p.id}`}
-                    className="w-16 h-24 rounded-lg overflow-hidden bg-black border border-studio-border shrink-0"
+                    className="w-[74px] h-[126px] rounded-[12px] overflow-hidden bg-black border border-studio-border shrink-0"
                   >
                     {p.thumbnail_asset_id ? (
                       <AuthorizedImage assetId={p.thumbnail_asset_id} alt={p.title} className="w-full h-full object-cover" />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-900/50 to-studio-surface">
-                        <Film className="h-5 w-5 text-violet-300" />
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#241D44] to-[#12111D]">
+                        <Film className="h-5 w-5 text-[#C7B8FF]" />
                       </div>
                     )}
                   </Link>
 
                   <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                    <div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getBadgeClasses(plain.tone)}`}>
+                          {plain.label}
+                        </span>
+                        <span className="text-[10px] text-studio-subtle">{formatRelativeTime(p.updated_at)}</span>
+                      </div>
+
                       <Link
                         href={`/studio/${p.id}`}
-                        className="text-sm font-medium text-white hover:text-violet-300 line-clamp-1"
+                        className="block text-[14px] font-semibold text-studio-text hover:text-[#C7B8FF] line-clamp-2 leading-snug pt-0.5"
                       >
                         {p.title}
                       </Link>
-                      <div className="text-[11px] text-slate-400 line-clamp-1">{p.working_topic}</div>
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                        <span className="px-2 py-0.5 rounded bg-studio-elevated border border-studio-border text-[10px] font-mono text-violet-200">
-                          {p.state}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400">
-                          Score: {p.originality_score ?? "—"} • ${Number(p.estimated_cost_usd).toFixed(2)}
-                        </span>
-                      </div>
-                      {p.last_error && <div className="text-[10px] text-red-400 font-mono truncate mt-1">{p.last_error}</div>}
+                      <p className="text-[11px] text-studio-muted line-clamp-2">{p.working_topic}</p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Link
-                        href={`/studio/${p.id}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-studio-accent hover:bg-violet-500 text-[11px] font-medium text-white"
-                      >
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <Link href={`/studio/${p.id}`} className="studio-btn-primary text-[11px] py-1.5 px-3">
                         <Clapperboard className="h-3 w-3" />
-                        Open Timeline
+                        <span>Open editor</span>
                       </Link>
-                      {(p.state === "FAILED" || p.state === "PAUSED" || p.state === "BUDGET_EXCEEDED") && (
-                        <button
-                          onClick={() => handleRetry(p.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-600 text-[11px] text-white"
-                        >
-                          <RotateCcw className="h-3 w-3" /> Retry
+                      {needsRetry && (
+                        <button type="button" onClick={() => handleRetry(p.id)} className="studio-btn text-[11px] py-1.5 px-2.5">
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Retry</span>
                         </button>
                       )}
                       {p.state !== "PUBLISHED" && (
                         <button
+                          type="button"
                           onClick={() => handleCancel(p.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-500/30 bg-red-500/10 text-[11px] text-red-300"
+                          aria-label={`Archive ${p.title}`}
+                          className="p-1.5 rounded-lg text-studio-subtle hover:text-[#FF9AA8]"
                         >
-                          <XCircle className="h-3 w-3" /> Dismiss
+                          <XCircle className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
                   </div>
                 </div>
-              ))
-            )}
+              );
+            })}
           </div>
-        </section>
+        )}
+      </section>
 
-        {/* RIGHT PANE: BACKGROUND WORKER QUEUE MONITOR */}
-        <section className="xl:col-span-4 rounded-2xl border border-studio-border bg-[#08070E] flex flex-col overflow-hidden">
-          <div className="h-11 px-4 border-b border-studio-border/80 bg-studio-surface/70 flex items-center justify-between">
-            <span className="text-xs font-semibold text-white uppercase tracking-wider">Background Job Queue</span>
-            <span className="text-[10px] font-mono text-emerald-300">PostgreSQL SKIP LOCKED</span>
-          </div>
-          <div className="p-4 space-y-2 max-h-[640px] overflow-y-auto">
-            {jobs.length === 0 ? (
-              <p className="text-xs text-slate-500 py-8 text-center">Worker queue is idle.</p>
-            ) : (
-              jobs.map((j) => (
-                <div
-                  key={String(j.id)}
-                  className="text-xs font-mono flex items-center justify-between bg-studio-surface border border-studio-border rounded-lg px-3 py-2.5"
-                >
-                  <div>
-                    <div className="text-white">{String(j.job_type)}</div>
-                    <div className="text-[10px] text-slate-400">
-                      attempts {String(j.attempt_count)}/{String(j.max_attempts)}
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] ${
-                      j.status === "completed"
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : j.status === "failed"
-                          ? "bg-red-500/20 text-red-300"
-                          : "bg-violet-500/20 text-violet-300"
-                    }`}
-                  >
-                    {String(j.status)}
+      {/* Advanced Technical Background Queue Drawer */}
+      <details className="studio-card p-4">
+        <summary className="cursor-pointer flex items-center justify-between text-[12px] font-medium text-studio-muted hover:text-studio-text">
+          <span className="inline-flex items-center gap-1.5">
+            <ChevronDown className="h-3.5 w-3.5" />
+            <span>Advanced · Technical background tasks ({jobs.length})</span>
+          </span>
+          <span className="text-[11px] text-studio-subtle">Queue status &amp; attempts</span>
+        </summary>
+
+        <div className="mt-3 space-y-2 max-h-64 overflow-y-auto">
+          {jobs.length === 0 ? (
+            <p className="text-[12px] text-studio-subtle py-2">No background tasks queued right now.</p>
+          ) : (
+            jobs.map((j) => (
+              <div
+                key={String(j.id)}
+                className="studio-subcard px-3 py-2 flex items-center justify-between text-[11px] font-mono"
+              >
+                <div>
+                  <span className="text-studio-text">{String(j.job_type)}</span>
+                  <span className="text-studio-subtle ml-2">
+                    attempts {String(j.attempt_count)}/{String(j.max_attempts)}
                   </span>
                 </div>
-              ))
-            )}
-          </div>
-        </section>
-      </div>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses(
+                    j.status === "completed" ? "green" : j.status === "failed" ? "red" : "purple"
+                  )}`}
+                >
+                  {String(j.status)}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </details>
     </div>
   );
 }

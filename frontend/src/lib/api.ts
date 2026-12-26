@@ -60,6 +60,10 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     } catch {
       // keep default error text
     }
+    if (res.status === 401 && /bearer|token|auth/i.test(message)) {
+      message = "Sign in to access your studio workspace.";
+      code = code || "AUTH_REQUIRED";
+    }
     throw new ApiError(message, res.status, code);
   }
 

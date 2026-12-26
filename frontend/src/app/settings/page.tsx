@@ -1,27 +1,95 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
-import { Cpu, Music, RefreshCw, Save, ShieldCheck, Upload } from "lucide-react";
+import { Check, ChevronDown, Cpu, Music, RefreshCw, Save, ShieldCheck, Sparkles, Upload } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedAudio } from "@/components/media/AuthorizedMedia";
+import { SwitchToggle } from "@/components/ui/SwitchToggle";
+import { useToast } from "@/components/ui/ToastProvider";
+import { getBadgeClasses } from "@/lib/status";
+import type { ChannelProfile } from "@/lib/types";
+
+const VOICE_OPTIONS = [
+  { value: "en-US-ChristopherNeural", label: "Christopher · Deep Documentary" },
+  { value: "en-US-GuyNeural", label: "Guy · Authoritative Narrator" },
+  { value: "en-US-AriaNeural", label: "Aria · Crisp & Energetic" },
+  { value: "en-US-JennyNeural", label: "Jenny · Warm Storyteller" },
+  { value: "en-GB-RyanNeural", label: "Ryan · British Documentary" },
+  { value: "en-GB-SoniaNeural", label: "Sonia · British Clear" },
+];
 
 export default function SettingsPage() {
+  const { showToast } = useToast();
+
+  // Channel Identity & Switch Niche
+  const [channel, setChannel] = useState<ChannelProfile | null>(null);
+  const [channelName, setChannelName] = useState("");
+  const [channelHandle, setChannelHandle] = useState("");
+  const [niche, setNiche] = useState("");
+  const [targetAudience, setTargetAudience] = useState("");
+  const [editorialDirection, setEditorialDirection] = useState("");
+  const [brandVoiceTone, setBrandVoiceTone] = useState("clear, authoritative, curious");
+  const [visualStyleGuide, setVisualStyleGuide] = useState(
+    "Documentary 9:16 pacing with crisp text callouts and varied visual treatments"
+  );
+  const [voiceProvider, setVoiceProvider] = useState("edge_tts");
+  const [voiceName, setVoiceName] = useState("en-US-ChristopherNeural");
+  const [speakingRate, setSpeakingRate] = useState(1.0);
+  const [pitch, setPitch] = useState(0.0);
+  const [durationTarget, setDurationTarget] = useState(55);
+  const [requireStoryboardApproval, setRequireStoryboardApproval] = useState(true);
+  const [defaultSyntheticMedia, setDefaultSyntheticMedia] = useState(true);
+
+  const [nicheOptions, setNicheOptions] = useState<Record<string, any> | null>(null);
+  const [selectedPresetNiche, setSelectedPresetNiche] = useState("");
+  const [customSwitchNiche, setCustomSwitchNiche] = useState("");
+  const [switchingNiche, setSwitchingNiche] = useState(false);
+  const [analyzingChannel, setAnalyzingChannel] = useState(false);
+
+  // Autopilot Buffer Checkpoints
+  const [scheduleCfg, setScheduleCfg] = useState<Record<string, any> | null>(null);
+
+  // Spend Guardrails & Free AI Pool
   const [budget, setBudget] = useState<Record<string, any> | null>(null);
   const [pricing, setPricing] = useState<Array<Record<string, any>>>([]);
+  const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
+
+  // Royalty-Free Music Library
   const [music, setMusic] = useState<Array<Record<string, any>>>([]);
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [musicSourceType, setMusicSourceType] = useState("youtube_audio_library");
   const [musicLicenseName, setMusicLicenseName] = useState("YouTube Audio Library License");
   const [musicLicensor, setMusicLicensor] = useState("");
-  const [onlineQuery, setOnlineQuery] = useState("dark ambient");
+  const [onlineQuery, setOnlineQuery] = useState("ambient storytelling");
   const [onlineResults, setOnlineResults] = useState<Array<Record<string, any>>>([]);
   const [searchingMusic, setSearchingMusic] = useState(false);
-  const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const load = () => {
+  const loadAll = () => {
+    apiRequest<ChannelProfile | null>("/api/v1/channel")
+      .then((ch) => {
+        setChannel(ch);
+        if (!ch) return;
+        setChannelName(ch.channel_name);
+        setChannelHandle(ch.channel_handle || "");
+        setNiche(ch.niche);
+        setTargetAudience(ch.target_audience);
+        setEditorialDirection(ch.editorial_direction);
+        setBrandVoiceTone(ch.brand_voice_tone);
+        setVisualStyleGuide(ch.visual_style_guide);
+        setVoiceProvider(String(ch.default_voice_profile?.provider || "edge_tts"));
+        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-ChristopherNeural"));
+        setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
+        setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
+        setDurationTarget(ch.default_duration_target_sec);
+        setRequireStoryboardApproval(ch.require_storyboard_approval);
+        setDefaultSyntheticMedia(ch.default_contains_synthetic_media);
+      })
+      .catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/channel/niche-options").then(setNicheOptions).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/autopilot/schedule").then(setScheduleCfg).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/budget").then(setBudget).catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/billing/pricing").then(setPricing).catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
@@ -29,26 +97,152 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    load();
+    loadAll();
   }, []);
 
-  const handleSaveBudget = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!budget) return;
+  const saveChannelIdentity = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setErrorMsg(null);
-    const updated = await apiRequest<Record<string, any>>("/api/v1/billing/budget", {
-      method: "PUT",
-      body: JSON.stringify(budget),
-    });
-    setBudget(updated);
-    setSavedMsg("Budget and provider safety settings updated.");
+    setSaving(true);
+    try {
+      const updated = await apiRequest<ChannelProfile>("/api/v1/channel", {
+        method: "PUT",
+        body: JSON.stringify({
+          channel_name: channelName,
+          channel_handle: channelHandle || null,
+          niche,
+          target_audience: targetAudience,
+          editorial_direction: editorialDirection,
+          brand_voice_tone: brandVoiceTone,
+          visual_style_guide: visualStyleGuide,
+          default_voice_profile: {
+            provider: voiceProvider,
+            voice_name: voiceName,
+            speaking_rate: Number(speakingRate),
+            pitch: Number(pitch),
+          },
+          default_duration_target_sec: Number(durationTarget),
+          require_storyboard_approval: requireStoryboardApproval,
+          default_contains_synthetic_media: defaultSyntheticMedia,
+          default_made_for_kids: false,
+        }),
+      });
+      setChannel(updated);
+      showToast("Channel settings saved.", "success");
+    } catch (err) {
+      const m = err instanceof Error ? err.message : "Failed to save channel profile.";
+      setErrorMsg(m);
+      showToast(m, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplySwitchNiche = async (target: {
+    niche: string;
+    target_audience?: string;
+    editorial_direction?: string;
+    brand_voice_tone?: string;
+  }) => {
+    if (!target.niche.trim()) return;
+    setSwitchingNiche(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ profile: ChannelProfile; archived_draft_ideas: number }>(
+        "/api/v1/channel/switch-niche",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...target,
+            archive_stale_drafts: true,
+          }),
+        }
+      );
+      setCustomSwitchNiche("");
+      setSelectedPresetNiche("");
+      showToast("Niche updated. Your past videos and analytics are preserved.", "success");
+      setNiche(res.profile.niche);
+      loadAll();
+    } catch (err) {
+      const m = err instanceof Error ? err.message : "Failed to switch niche.";
+      setErrorMsg(m);
+      showToast(m, "error");
+    } finally {
+      setSwitchingNiche(false);
+    }
+  };
+
+  const handleAnalyzeChannel = async () => {
+    setAnalyzingChannel(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<Record<string, any>>("/api/v1/youtube/analyze-channel", { method: "POST" });
+      showToast(`Channel analyzed. Suggested niche: "${res.detected_niche}".`, "success");
+      loadAll();
+    } catch (err) {
+      const m = err instanceof Error ? err.message : "Connect your YouTube channel first in Review & Publish.";
+      setErrorMsg(m);
+      showToast(m, "error");
+    } finally {
+      setAnalyzingChannel(false);
+    }
+  };
+
+  const handleSaveBudget = async (nextBudget?: Record<string, any>) => {
+    const payload = nextBudget || budget;
+    if (!payload) return;
+    setErrorMsg(null);
+    setSaving(true);
+    try {
+      const updated = await apiRequest<Record<string, any>>("/api/v1/billing/budget", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      setBudget(updated);
+      showToast("Spend guardrails updated.", "success");
+    } catch (err) {
+      const m = err instanceof Error ? err.message : "Could not save spend guardrails.";
+      setErrorMsg(m);
+      showToast(m, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetModelPool = async () => {
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ pool: Record<string, any> }>("/api/v1/billing/llm-pool/reset-cooldowns", {
+        method: "POST",
+      });
+      setLlmPool(res.pool);
+      showToast("Free model pool refreshed. Available models are ready.", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not reset model pool.", "error");
+    }
+  };
+
+  const handleToggleBuffer = async () => {
+    if (!scheduleCfg) return;
+    try {
+      const updated = await apiRequest<Record<string, any>>("/api/v1/autopilot/schedule", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: !scheduleCfg.enabled,
+          target_script_buffer: scheduleCfg.target_script_buffer || 2,
+        }),
+      });
+      setScheduleCfg((prev) => ({ ...(prev || {}), ...updated }));
+      showToast(updated.enabled ? "Hands-Free Buffer turned on." : "Hands-Free Buffer paused.", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update buffer setting.", "error");
+    }
   };
 
   const handleUploadMusic = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!musicFile) return;
     setErrorMsg(null);
-    setSavedMsg(null);
     const fd = new FormData();
     fd.append("file", musicFile);
     fd.append("source_type", musicSourceType);
@@ -58,501 +252,745 @@ export default function SettingsPage() {
     try {
       await apiRequest("/api/v1/assets/music-library", { method: "POST", body: fd });
       setMusicFile(null);
-      setSavedMsg("Licensed music track added to library.");
-      load();
+      showToast("Licensed music track added to your library.", "success");
+      loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to upload music track.");
+      const m = err instanceof Error ? err.message : "Failed to upload track.";
+      setErrorMsg(m);
+      showToast(m, "error");
     }
   };
 
+  const freeModeActive = !budget || (!budget.allow_paid_api_calls && Number(budget.monthly_budget_usd) === 0);
+
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="max-w-[1440px] mx-auto space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-white">Studio Settings & Billing Safeguards</h1>
-          <p className="text-sm text-slate-400">
-            Configure spending caps, explicit paid-API toggles, provider pricing, and licensed music assets.
+          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
+            Your channel &amp; studio controls
+          </div>
+          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">Make the studio yours.</h1>
+          <p className="text-[13px] text-studio-muted mt-1">
+            Change your niche whenever you like, tune your approval checkpoints, and keep spending predictable.
           </p>
         </div>
-        <Link
-          href="/onboarding"
-          className="px-4 py-2 rounded-lg border border-studio-border bg-studio-surface text-xs text-white"
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium ${getBadgeClasses(
+            channel?.youtube_channel_id ? "green" : "neutral"
+          )}`}
         >
-          Edit Channel Identity
-        </Link>
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              channel?.youtube_channel_id ? "bg-[#42D6A0]" : "bg-studio-subtle"
+            }`}
+          />
+          {channel?.youtube_channel_id ? `Connected: ${channel.youtube_channel_title || "YouTube"}` : "Channel local"}
+        </span>
       </div>
 
-      {savedMsg && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
-          {savedMsg}
-        </div>
-      )}
       {errorMsg && (
-        <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+        <div className="rounded-[12px] border border-[#522432] bg-[#2F171F]/80 px-4 py-2.5 text-[12px] text-[#FF9AA8]">
           {errorMsg}
         </div>
       )}
 
-      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-200 space-y-1">
-        <div className="font-semibold uppercase tracking-wider text-emerald-300">
-          $0 Zero-Billing Mode Supported
+      {/* $0 Mode Guard Banner */}
+      <div
+        className={`rounded-[16px] border px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${
+          freeModeActive
+            ? "border-[#264C3F] bg-gradient-to-r from-[#11261F] to-[#12111D]"
+            : "border-[#3D3169] bg-gradient-to-r from-[#1D1833] to-[#12111D]"
+        }`}
+      >
+        <div className="space-y-0.5">
+          <div className="text-[14px] font-semibold text-studio-text">
+            {freeModeActive ? "$0 Free Mode Active" : "Custom Spend Guardrail Configured"}
+          </div>
+          <p className="text-[12px] text-studio-muted">
+            {freeModeActive
+              ? "No paid API usage unless you explicitly switch it on. Monthly spend cap is $0.00."
+              : `Paid API calls require explicit permission and are capped at $${Number(budget?.monthly_budget_usd || 0).toFixed(2)}/mo.`}
+          </p>
         </div>
-        <p className="text-slate-300">
-          Keep paid toggles unchecked below to run completely free with <strong>Edge Neural TTS</strong> (no card),
-          <strong> Openverse/Pexels/Pixabay + FFmpeg Motion Cards</strong> (no card), and{" "}
-          <strong>Google AI Studio Free Tier / Gemma / Groq</strong> (configured in <code className="font-mono">.env</code>).
-        </p>
+        <span className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${getBadgeClasses(freeModeActive ? "green" : "purple")}`}>
+          Spend protected
+        </span>
       </div>
 
-      {/* Zero-Cost LLM Model Pool & Multi-Provider Failover Status */}
-      {llmPool && (
-        <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 4-Card Workspace Grid matching Mockup Screen 6 */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+        {/* Card 1: Channel Identity & Niche */}
+        <section className="studio-card p-5 space-y-4">
+          <div>
+            <h2 className="text-[16px] font-semibold text-studio-text">Channel identity &amp; niche</h2>
+            <p className="text-[12px] text-studio-muted mt-0.5">
+              Your creative direction can evolve anytime without losing your video history.
+            </p>
+          </div>
+
+          <form onSubmit={saveChannelIdentity} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-studio-subtle mb-1">Channel name</label>
+                <input
+                  required
+                  value={channelName}
+                  onChange={(e) => setChannelName(e.target.value)}
+                  placeholder="Frame by Frame"
+                  className="studio-input"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-studio-subtle mb-1">YouTube handle</label>
+                <input
+                  value={channelHandle}
+                  onChange={(e) => setChannelHandle(e.target.value)}
+                  placeholder="@framebyframe"
+                  className="studio-input"
+                />
+              </div>
+            </div>
+
             <div>
-              <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-violet-400" />
-                Free AI Model Pool & Failover Headroom ($0)
-              </h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Automatically rotates across Gemini & Gemma free-tier models with cooldown caching and optional Groq/Ollama failover.
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Current niche</label>
+              <input
+                required
+                value={niche}
+                onChange={(e) => setNiche(e.target.value)}
+                placeholder="e.g. Technology Explained"
+                className="studio-input"
+              />
+            </div>
+
+            {/* Quick Niche Switcher */}
+            <div className="studio-subcard p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-studio-text">Switch niche cleanly</span>
+                {nicheOptions?.youtube_analysis?.detected_niche && (
+                  <button
+                    type="button"
+                    disabled={switchingNiche}
+                    onClick={() => handleApplySwitchNiche(nicheOptions.youtube_analysis)}
+                    className="text-[11px] text-[#83EDC3] hover:underline"
+                  >
+                    Restore YouTube match
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  aria-label="Choose niche preset"
+                  value={selectedPresetNiche}
+                  onChange={(e) => setSelectedPresetNiche(e.target.value)}
+                  className="studio-input flex-1"
+                >
+                  <option value="">Choose a preset niche...</option>
+                  {(nicheOptions?.presets || []).map((p: any) => (
+                    <option key={p.label} value={p.label}>
+                      {p.label} — {p.niche}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={switchingNiche || (!selectedPresetNiche && customSwitchNiche.trim().length < 2)}
+                  onClick={() => {
+                    if (customSwitchNiche.trim().length >= 2) {
+                      handleApplySwitchNiche({ niche: customSwitchNiche.trim() });
+                    } else if (selectedPresetNiche) {
+                      const preset = (nicheOptions?.presets || []).find((p: any) => p.label === selectedPresetNiche);
+                      if (preset) handleApplySwitchNiche(preset);
+                    }
+                  }}
+                  className="studio-btn-primary shrink-0"
+                >
+                  {switchingNiche ? "Switching..." : "Apply niche"}
+                </button>
+              </div>
+              <input
+                value={customSwitchNiche}
+                onChange={(e) => setCustomSwitchNiche(e.target.value)}
+                placeholder="Or enter any custom niche..."
+                className="studio-input text-[12px]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice narrator</label>
+                <select
+                  value={voiceName}
+                  onChange={(e) => setVoiceName(e.target.value)}
+                  className="studio-input"
+                >
+                  {VOICE_OPTIONS.map((v) => (
+                    <option key={v.value} value={v.value}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-studio-subtle mb-1">Target duration (seconds)</label>
+                <select
+                  value={durationTarget}
+                  onChange={(e) => setDurationTarget(Number(e.target.value))}
+                  className="studio-input"
+                >
+                  <option value={30}>15–30 seconds</option>
+                  <option value={55}>45–60 seconds (Default Shorts)</option>
+                  <option value={75}>60–90 seconds</option>
+                  <option value={120}>90–180 seconds</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Target audience</label>
+              <input
+                required
+                value={targetAudience}
+                onChange={(e) => setTargetAudience(e.target.value)}
+                placeholder="Curious viewers who love sharp explanations"
+                className="studio-input"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Editorial style &amp; direction</label>
+              <textarea
+                required
+                rows={2}
+                value={editorialDirection}
+                onChange={(e) => setEditorialDirection(e.target.value)}
+                placeholder="Describe your voice, originality standard, and what clichés to avoid..."
+                className="studio-input"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-studio-border/70">
+              <button
+                type="button"
+                disabled={analyzingChannel}
+                onClick={handleAnalyzeChannel}
+                className="studio-btn"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#C7B8FF]" />
+                <span>{analyzingChannel ? "Analyzing..." : "Analyze my YouTube channel"}</span>
+              </button>
+
+              <button type="submit" disabled={saving} className="studio-btn-primary">
+                <Save className="h-3.5 w-3.5" />
+                <span>{saving ? "Saving..." : "Save channel identity"}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Card 2: Free AI Engine & Spend Guardrails */}
+        <section className="studio-card p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-studio-text">Free AI engine &amp; spend guardrails</h2>
+              <p className="text-[12px] text-studio-muted mt-0.5">
+                Live model availability. Paid services stay off until you explicitly opt in.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                setErrorMsg(null);
-                try {
-                  const res = await apiRequest<{ pool: Record<string, any> }>("/api/v1/billing/llm-pool/reset-cooldowns", {
-                    method: "POST",
-                  });
-                  setLlmPool(res.pool);
-                  setSavedMsg("Reset all LLM model cooldown timers.");
-                } catch (err) {
-                  setErrorMsg(err instanceof Error ? err.message : "Failed to reset cooldowns.");
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-studio-border bg-studio-elevated hover:border-violet-400 text-xs text-slate-200"
-            >
+            <Cpu className="h-4 w-4 text-[#C7B8FF] shrink-0 mt-1" />
+          </div>
+
+          {budget && (
+            <div className="divide-y divide-studio-border">
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-studio-text">Maximum spend per month</div>
+                  <div className="text-[11px] text-studio-muted">Hard cap across all optional paid services (USD).</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={budget.monthly_budget_usd}
+                    onChange={(e) => setBudget({ ...budget, monthly_budget_usd: Number(e.target.value) })}
+                    className="studio-input w-24 text-right font-mono"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSaveBudget()}
+                    className="studio-btn text-[11px] py-1.5"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-studio-text">Allow paid AI APIs</div>
+                  <div className="text-[11px] text-studio-muted">Explicit permission required before any paid call runs.</div>
+                </div>
+                <SwitchToggle
+                  checked={Boolean(budget.allow_paid_api_calls)}
+                  disabled={saving}
+                  ariaLabel="Allow paid AI APIs"
+                  onChange={() => {
+                    const updated = { ...budget, allow_paid_api_calls: !budget.allow_paid_api_calls };
+                    setBudget(updated);
+                    handleSaveBudget(updated);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Free Model Pool Status */}
+          <div className="space-y-2.5 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle">
+                Free model rotation pool
+              </span>
+              {llmPool && (
+                <span className="text-[11px] text-[#83EDC3]">
+                  {llmPool.available_gemini_count ?? 0}/{llmPool.gemini_models?.length ?? 0} ready
+                </span>
+              )}
+            </div>
+
+            {llmPool?.gemini_models?.length ? (
+              <div className="space-y-2">
+                {llmPool.gemini_models.slice(0, 6).map((m: any) => {
+                  const ready = m.status === "available";
+                  return (
+                    <div
+                      key={m.model}
+                      className="studio-subcard px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-studio-text truncate">{m.model}</div>
+                        <div className="text-[11px] text-studio-muted">
+                          {ready ? "Ready for requests" : `Rate limit resets in ${Math.max(1, Math.ceil((m.cooldown_sec_remaining || 60) / 60))} min`}
+                        </div>
+                      </div>
+                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses(ready ? "green" : "yellow")}`}>
+                        {ready ? "Ready" : "Cooling down"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="studio-subcard px-3.5 py-3 text-[12px] text-studio-muted">
+                Checking free model pool availability...
+              </div>
+            )}
+
+            <button type="button" onClick={handleResetModelPool} className="studio-btn">
               <RefreshCw className="h-3.5 w-3.5" />
-              Reset Cooldowns
+              <span>Reset model pool</span>
             </button>
           </div>
-          <div className="flex flex-wrap gap-2 text-[11px] font-mono">
-            <span className="px-2.5 py-1 rounded bg-studio-bg border border-studio-border text-slate-300">
-              Primary: <strong className="text-white">{llmPool.primary_provider}</strong>
-            </span>
-            <span className="px-2.5 py-1 rounded bg-studio-bg border border-studio-border text-emerald-300">
-              Ready Models: {llmPool.available_gemini_count}/{llmPool.gemini_models?.length || 0}
-            </span>
-            <span
-              className={`px-2.5 py-1 rounded border ${
-                llmPool.secondary_openai_compat_configured
-                  ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
-                  : "bg-studio-bg border-studio-border text-slate-400"
-              }`}
-            >
-              Secondary Failover (Groq/Ollama): {llmPool.secondary_openai_compat_configured ? "ACTIVE" : "Optional (set OPENAI_COMPAT_API_KEY)"}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {(llmPool.gemini_models || []).map((m: any) => (
-              <div
-                key={m.model}
-                className="rounded-lg border border-studio-border bg-studio-bg px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] font-mono"
-              >
-                <span className="text-slate-200 truncate" title={m.model}>
-                  {m.model}
-                </span>
-                <span
-                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
-                    m.status === "available"
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-amber-500/20 text-amber-300"
-                  }`}
-                >
-                  {m.status === "available" ? "READY" : `${m.cooldown_sec_remaining}s`}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {budget && (
-        <form onSubmit={handleSaveBudget} className="rounded-xl border border-studio-border bg-studio-surface p-6 space-y-5">
-          <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            Cost Limits & Paid Integration Controls
-          </h2>
+          {/* Advanced Technical Pricing & Quotas Drawer */}
+          {budget && (
+            <details className="pt-2 border-t border-studio-border/70">
+              <summary className="cursor-pointer inline-flex items-center gap-1.5 text-[12px] font-medium text-studio-muted hover:text-studio-text">
+                <ChevronDown className="h-3.5 w-3.5" />
+                <span>Advanced · Provider pricing &amp; optional API toggles</span>
+              </summary>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Monthly Budget (USD)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={budget.monthly_budget_usd}
-                onChange={(e) => setBudget({ ...budget, monthly_budget_usd: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Max Per-Video Cost (USD)</label>
-              <input
-                type="number"
-                step="0.25"
-                value={budget.max_cost_per_video_usd}
-                onChange={(e) => setBudget({ ...budget, max_cost_per_video_usd: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Max Video Seconds / Prod</label>
-              <input
-                type="number"
-                value={budget.max_generated_video_seconds}
-                onChange={(e) => setBudget({ ...budget, max_generated_video_seconds: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Gemini Dev Credits ($)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={budget.gemini_developer_credits_balance_usd}
-                onChange={(e) =>
-                  setBudget({ ...budget, gemini_developer_credits_balance_usd: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Max Regens / Scene</label>
-              <input
-                type="number"
-                min={0}
-                max={10}
-                value={budget.max_regens_per_scene ?? 2}
-                onChange={(e) => setBudget({ ...budget, max_regens_per_scene: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Max Image Attempts / Prod</label>
-              <input
-                type="number"
-                min={1}
-                max={40}
-                value={budget.max_image_attempts_per_production ?? 10}
-                onChange={(e) => setBudget({ ...budget, max_image_attempts_per_production: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Max Narration Cost (USD)</label>
-              <input
-                type="number"
-                step="0.05"
-                value={budget.max_narration_cost_usd ?? 0.5}
-                onChange={(e) => setBudget({ ...budget, max_narration_cost_usd: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Flow Consumer Credits (Ref)</label>
-              <input
-                type="number"
-                value={budget.flow_consumer_credits_balance ?? 0}
-                onChange={(e) => setBudget({ ...budget, flow_consumer_credits_balance: Number(e.target.value) })}
-                className="w-full rounded-lg border border-studio-border bg-studio-bg px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-studio-border text-sm">
-            <label className="flex items-center gap-2 text-slate-200">
-              <input
-                type="checkbox"
-                checked={budget.allow_paid_api_calls}
-                onChange={(e) => setBudget({ ...budget, allow_paid_api_calls: e.target.checked })}
-              />
-              Allow paid API calls (must be enabled explicitly)
-            </label>
-            <label className="flex items-center gap-2 text-slate-200">
-              <input
-                type="checkbox"
-                checked={budget.video_generation_enabled}
-                onChange={(e) => setBudget({ ...budget, video_generation_enabled: e.target.checked })}
-              />
-              Enable Google Video Generation API
-            </label>
-            <label className="flex items-center gap-2 text-slate-200">
-              <input
-                type="checkbox"
-                checked={budget.image_generation_enabled}
-                onChange={(e) => setBudget({ ...budget, image_generation_enabled: e.target.checked })}
-              />
-              Enable Gemini Image Generation API
-            </label>
-            <label className="flex items-center gap-2 text-slate-200">
-              <input
-                type="checkbox"
-                checked={budget.tts_enabled}
-                onChange={(e) => setBudget({ ...budget, tts_enabled: e.target.checked })}
-              />
-              Enable Google Cloud Text-to-Speech
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-studio-accent hover:bg-violet-500 text-xs font-medium text-white"
-          >
-            <Save className="h-4 w-4" />
-            Save Safeguards
-          </button>
-        </form>
-      )}
-
-      {/* Configurable Provider Pricing (Editable) */}
-      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white uppercase tracking-wider">Provider Pricing Registry</h2>
-          <span className="text-[11px] text-slate-400">Edit unit rates or free monthly allowances inline & click Save</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="text-slate-400 border-b border-studio-border">
-              <tr>
-                <th className="py-2 pr-3">Provider</th>
-                <th className="py-2 pr-3">Model</th>
-                <th className="py-2 pr-3">Operation</th>
-                <th className="py-2 pr-3">Unit Price (USD)</th>
-                <th className="py-2 pr-3">Free / Month</th>
-                <th className="py-2 pr-3">Verified</th>
-                <th className="py-2">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-studio-border">
-              {pricing.map((p, idx) => (
-                <tr key={p.id}>
-                  <td className="py-2 pr-3 text-white">{p.provider}</td>
-                  <td className="py-2 pr-3 text-sky-300">{p.model}</td>
-                  <td className="py-2 pr-3 text-slate-300">{p.operation_type}</td>
-                  <td className="py-2 pr-3">
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={p.unit_price_usd}
-                        onChange={(e) => {
-                          const next = [...pricing];
-                          next[idx] = { ...p, unit_price_usd: Number(e.target.value) };
-                          setPricing(next);
-                        }}
-                        className="w-28 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-white"
-                      />
-                      <span className="text-slate-500">/{p.unit_type}</span>
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3">
+              <div className="mt-3 space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Max / Video ($)</label>
                     <input
                       type="number"
-                      step="1"
-                      value={p.free_monthly_units}
-                      onChange={(e) => {
-                        const next = [...pricing];
-                        next[idx] = { ...p, free_monthly_units: Number(e.target.value) };
-                        setPricing(next);
-                      }}
-                      className="w-24 rounded border border-studio-border bg-studio-bg px-2 py-1 text-xs text-emerald-300"
+                      step="0.25"
+                      value={budget.max_cost_per_video_usd}
+                      onChange={(e) => setBudget({ ...budget, max_cost_per_video_usd: Number(e.target.value) })}
+                      className="studio-input font-mono text-[12px]"
                     />
-                  </td>
-                  <td className="py-2 pr-3 text-slate-400">{new Date(p.last_verified_at).toLocaleDateString()}</td>
-                  <td className="py-2">
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Max Video Sec</label>
+                    <input
+                      type="number"
+                      value={budget.max_generated_video_seconds}
+                      onChange={(e) => setBudget({ ...budget, max_generated_video_seconds: Number(e.target.value) })}
+                      className="studio-input font-mono text-[12px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Max Scene Regens</label>
+                    <input
+                      type="number"
+                      value={budget.max_regens_per_scene ?? 2}
+                      onChange={(e) => setBudget({ ...budget, max_regens_per_scene: Number(e.target.value) })}
+                      className="studio-input font-mono text-[12px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Dev Credits ($)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={budget.gemini_developer_credits_balance_usd}
+                      onChange={(e) =>
+                        setBudget({ ...budget, gemini_developer_credits_balance_usd: Number(e.target.value) })
+                      }
+                      className="studio-input font-mono text-[12px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
+                  <label className="flex items-center gap-2 text-studio-muted">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(budget.video_generation_enabled)}
+                      onChange={(e) => setBudget({ ...budget, video_generation_enabled: e.target.checked })}
+                    />
+                    <span>Paid Video API</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-studio-muted">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(budget.image_generation_enabled)}
+                      onChange={(e) => setBudget({ ...budget, image_generation_enabled: e.target.checked })}
+                    />
+                    <span>Paid Image API</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-studio-muted">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(budget.tts_enabled)}
+                      onChange={(e) => setBudget({ ...budget, tts_enabled: e.target.checked })}
+                    />
+                    <span>Google Cloud TTS</span>
+                  </label>
+                </div>
+
+                <button type="button" onClick={() => handleSaveBudget()} className="studio-btn text-[11px]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#42D6A0]" />
+                  <span>Save advanced budget limits</span>
+                </button>
+
+                {pricing.length > 0 && (
+                  <div className="overflow-x-auto border border-studio-border rounded-[10px]">
+                    <table className="w-full text-left text-[11px] font-mono">
+                      <thead className="bg-studio-panel2 text-studio-subtle border-b border-studio-border">
+                        <tr>
+                          <th className="py-2 px-2.5">Provider</th>
+                          <th className="py-2 px-2.5">Model</th>
+                          <th className="py-2 px-2.5">Unit ($)</th>
+                          <th className="py-2 px-2.5">Free/Mo</th>
+                          <th className="py-2 px-2.5" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-studio-border">
+                        {pricing.map((p, idx) => (
+                          <tr key={p.id}>
+                            <td className="py-1.5 px-2.5 text-studio-text">{p.provider}</td>
+                            <td className="py-1.5 px-2.5 text-[#92C6FF]">{p.model}</td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="number"
+                                step="0.000001"
+                                value={p.unit_price_usd}
+                                onChange={(e) => {
+                                  const next = [...pricing];
+                                  next[idx] = { ...p, unit_price_usd: Number(e.target.value) };
+                                  setPricing(next);
+                                }}
+                                className="w-20 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-white"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="number"
+                                value={p.free_monthly_units}
+                                onChange={(e) => {
+                                  const next = [...pricing];
+                                  next[idx] = { ...p, free_monthly_units: Number(e.target.value) };
+                                  setPricing(next);
+                                }}
+                                className="w-16 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-[#83EDC3]"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiRequest("/api/v1/billing/pricing", {
+                                    method: "PUT",
+                                    body: JSON.stringify({
+                                      provider: p.provider,
+                                      model: p.model,
+                                      operation_type: p.operation_type,
+                                      unit_type: p.unit_type,
+                                      unit_price_usd: Number(p.unit_price_usd),
+                                      free_monthly_units: Number(p.free_monthly_units),
+                                    }),
+                                  });
+                                  showToast(`Updated pricing for ${p.model}.`, "success");
+                                }}
+                                className="text-[#C7B8FF] hover:text-white"
+                              >
+                                Save
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
+        </section>
+
+        {/* Card 3: Production Checkpoints */}
+        <section className="studio-card p-5 space-y-2">
+          <div className="pb-2">
+            <h2 className="text-[16px] font-semibold text-studio-text">Production checkpoints</h2>
+            <p className="text-[12px] text-studio-muted mt-0.5">
+              Choose which decisions always pause for your personal review.
+            </p>
+          </div>
+
+          <div className="divide-y divide-studio-border">
+            <div className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Approve every script &amp; storyboard first</div>
+                <div className="text-[11px] text-studio-muted">Recommended before scene assembly runs.</div>
+              </div>
+              <SwitchToggle
+                checked={requireStoryboardApproval}
+                ariaLabel="Approve every script and storyboard"
+                onChange={() => setRequireStoryboardApproval((v) => !v)}
+              />
+            </div>
+
+            <div className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Default AI / synthetic media disclosure</div>
+                <div className="text-[11px] text-studio-muted">Pre-checked when AI-generated visuals are used.</div>
+              </div>
+              <SwitchToggle
+                checked={defaultSyntheticMedia}
+                ariaLabel="Default synthetic media disclosure"
+                onChange={() => setDefaultSyntheticMedia((v) => !v)}
+              />
+            </div>
+
+            <div className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Approve final video before YouTube upload</div>
+                <div className="text-[11px] text-studio-muted">Stage 1 mandatory owner check before private upload.</div>
+              </div>
+              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses("green")}`}>
+                <Check className="inline h-3 w-3 mr-1" />
+                Always on
+              </span>
+            </div>
+
+            <div className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Require approval before public release</div>
+                <div className="text-[11px] text-studio-muted">Stage 2 gate keeps every upload private until you confirm.</div>
+              </div>
+              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses("green")}`}>
+                <Check className="inline h-3 w-3 mr-1" />
+                Always on
+              </span>
+            </div>
+
+            {scheduleCfg && (
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-studio-text">Hands-Free Buffer</div>
+                  <div className="text-[11px] text-studio-muted">
+                    Keep up to {scheduleCfg.target_script_buffer || 2} researched scripts ready in Command Center.
+                  </div>
+                </div>
+                <SwitchToggle
+                  checked={Boolean(scheduleCfg.enabled)}
+                  ariaLabel="Hands-Free Buffer"
+                  onChange={handleToggleBuffer}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <button type="button" disabled={saving} onClick={() => saveChannelIdentity()} className="studio-btn">
+              <Save className="h-3.5 w-3.5" />
+              <span>Save checkpoint preferences</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Card 4: Royalty-Free Music Library */}
+        <section className="studio-card p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-studio-text">Royalty-free music library</h2>
+              <p className="text-[12px] text-studio-muted mt-0.5">
+                Use safe CC0 / CC-BY soundtracks or upload tracks you own the rights to.
+              </p>
+            </div>
+            <Music className="h-4 w-4 text-[#83EDC3] shrink-0 mt-1" />
+          </div>
+
+          <div className="studio-subcard p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[13px] font-semibold text-studio-text">Studio music vault</div>
+              <div className="text-[11px] text-studio-muted">
+                {music.length} cleared {music.length === 1 ? "track" : "tracks"} · Rights metadata saved automatically
+              </div>
+            </div>
+            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses("green")}`}>
+              Licence checked
+            </span>
+          </div>
+
+          {/* Search Openverse */}
+          <div className="space-y-2.5">
+            <div className="text-[12px] font-medium text-studio-text">Search Openverse commercial-safe library</div>
+            <div className="flex gap-2">
+              <input
+                value={onlineQuery}
+                onChange={(e) => setOnlineQuery(e.target.value)}
+                placeholder="Mood or style (e.g. curious ambient, upbeat pulse)..."
+                className="studio-input flex-1"
+              />
+              <button
+                type="button"
+                disabled={searchingMusic}
+                onClick={async () => {
+                  setSearchingMusic(true);
+                  setErrorMsg(null);
+                  try {
+                    const res = await apiRequest<Array<Record<string, any>>>(
+                      `/api/v1/assets/music-library/search-online?q=${encodeURIComponent(onlineQuery)}&limit=6`
+                    );
+                    setOnlineResults(res);
+                    showToast(`Found ${res.length} cleared track option(s).`);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Music search failed.", "error");
+                  } finally {
+                    setSearchingMusic(false);
+                  }
+                }}
+                className="studio-btn shrink-0"
+              >
+                {searchingMusic ? "Searching..." : "Search music"}
+              </button>
+            </div>
+
+            {onlineResults.length > 0 && (
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                {onlineResults.map((track) => (
+                  <div
+                    key={track.id}
+                    className="studio-subcard px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-studio-text truncate">{track.title}</div>
+                      <div className="text-[11px] text-studio-muted">
+                        {track.creator} · {String(track.license || "").toUpperCase()} · Content ID risk:{" "}
+                        <span className="text-[#83EDC3]">{track.safety?.content_id_risk || "low"}</span>
+                      </div>
+                    </div>
                     <button
                       type="button"
                       onClick={async () => {
-                        setErrorMsg(null);
                         try {
-                          await apiRequest("/api/v1/billing/pricing", {
-                            method: "PUT",
-                            body: JSON.stringify({
-                              provider: p.provider,
-                              model: p.model,
-                              operation_type: p.operation_type,
-                              unit_type: p.unit_type,
-                              unit_price_usd: Number(p.unit_price_usd),
-                              free_monthly_units: Number(p.free_monthly_units),
-                              is_estimated: Boolean(p.is_estimated),
-                              source_url: p.source_url,
-                              notes: p.notes,
-                            }),
+                          await apiRequest("/api/v1/assets/music-library/fetch-online", {
+                            method: "POST",
+                            body: JSON.stringify(track),
                           });
-                          setSavedMsg(`Updated pricing for ${p.provider}/${p.model}.`);
-                          load();
+                          showToast(`Added "${track.title}" with licence record.`, "success");
+                          loadAll();
                         } catch (err) {
-                          setErrorMsg(err instanceof Error ? err.message : "Failed to save pricing.");
+                          showToast(err instanceof Error ? err.message : "Download failed.", "error");
                         }
                       }}
-                      className="px-2.5 py-1 rounded bg-studio-elevated border border-studio-border hover:border-slate-500 text-xs text-white font-sans"
+                      className="studio-btn-primary text-[11px] py-1 px-2.5"
                     >
-                      Save
+                      Download &amp; save
                     </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Licensed Music Library & Upload */}
-      <div className="rounded-xl border border-studio-border bg-studio-surface p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
-          <Music className="h-4 w-4 text-sky-400" />
-          Curated Music Library (Rights-Verified)
-        </h2>
-
-        {/* Online Royalty-Free Music Auto-Fetch (Openverse CC0 / CC-BY) */}
-        <div className="bg-studio-bg border border-studio-border rounded-lg p-4 space-y-3">
-          <div className="text-xs font-semibold text-white uppercase">
-            Auto-Fetch Online Royalty-Free Music (Openverse CC0 / CC-BY)
-          </div>
-          <p className="text-[11px] text-slate-400">
-            Searches commercial-use CC0 / CC-BY audio only (blocks NC/ND tracks). Attribution is automatically saved and appended when required.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={onlineQuery}
-              onChange={(e) => setOnlineQuery(e.target.value)}
-              placeholder="Mood or style (e.g. dark ambient suspense)"
-              className="flex-1 min-w-[220px] rounded border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-white"
-            />
-            <button
-              type="button"
-              disabled={searchingMusic}
-              onClick={async () => {
-                setErrorMsg(null);
-                setSearchingMusic(true);
-                try {
-                  const res = await apiRequest<Array<Record<string, any>>>(
-                    `/api/v1/assets/music-library/search-online?q=${encodeURIComponent(onlineQuery)}&limit=6`
-                  );
-                  setOnlineResults(res);
-                } catch (err) {
-                  setErrorMsg(err instanceof Error ? err.message : "Online music search failed.");
-                } finally {
-                  setSearchingMusic(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
-            >
-              {searchingMusic ? "Searching..." : "Search Free Tracks"}
-            </button>
-          </div>
-          {onlineResults.length > 0 && (
-            <div className="space-y-2 max-h-56 overflow-y-auto">
-              {onlineResults.map((track) => (
-                <div
-                  key={track.id}
-                  className="flex flex-wrap items-center justify-between gap-2 text-xs bg-studio-surface border border-studio-border rounded px-3 py-2"
-                >
-                  <div className="space-y-0.5">
-                    <div className="text-white font-medium">{track.title}</div>
-                    <div className="text-[11px] font-mono text-slate-400">
-                      {track.creator} • {String(track.license).toUpperCase()} {track.license_version} • Content-ID Risk:{" "}
-                      <span className={track.safety?.content_id_risk === "low" ? "text-emerald-300" : "text-amber-300"}>
-                        {track.safety?.content_id_risk || "low"}
-                      </span>
-                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setErrorMsg(null);
-                      try {
-                        await apiRequest("/api/v1/assets/music-library/fetch-online", {
-                          method: "POST",
-                          body: JSON.stringify(track),
-                        });
-                        setSavedMsg(`Downloaded "${track.title}" with verified license record.`);
-                        load();
-                      } catch (err) {
-                        setErrorMsg(err instanceof Error ? err.message : "Download failed.");
-                      }
-                    }}
-                    className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs text-white"
-                  >
-                    Download & Use
-                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Upload Owned Audio */}
+          <form onSubmit={handleUploadMusic} className="studio-subcard p-3.5 space-y-2.5">
+            <div className="text-[12px] font-medium text-studio-text">Upload music you own</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="file"
+                accept="audio/*"
+                required
+                onChange={(e) => setMusicFile(e.target.files?.[0] || null)}
+                className="text-[11px] text-studio-muted file:mr-2 file:rounded-lg file:border file:border-studio-border file:bg-studio-surface file:px-2.5 file:py-1 file:text-[11px] file:text-studio-text"
+              />
+              <select
+                value={musicSourceType}
+                onChange={(e) => setMusicSourceType(e.target.value)}
+                className="studio-input text-[12px]"
+              >
+                <option value="youtube_audio_library">YouTube Audio Library</option>
+                <option value="channel_owned">Channel Owned</option>
+                <option value="explicitly_licensed">Explicitly Licensed</option>
+                <option value="public_domain">Public Domain</option>
+              </select>
+              <input
+                required
+                value={musicLicenseName}
+                onChange={(e) => setMusicLicenseName(e.target.value)}
+                placeholder="Licence name"
+                className="studio-input text-[12px]"
+              />
+              <div className="flex gap-2">
+                <input
+                  value={musicLicensor}
+                  onChange={(e) => setMusicLicensor(e.target.value)}
+                  placeholder="Artist / Licensor"
+                  className="studio-input text-[12px] flex-1"
+                />
+                <button type="submit" className="studio-btn shrink-0">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* Saved Tracks Preview */}
+          {music.length > 0 && (
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {music.map((m) => (
+                <div key={m.id} className="studio-subcard p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-studio-text truncate">{m.storage_key}</span>
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses("green")}`}>
+                      {m.license_name}
+                    </span>
+                  </div>
+                  <AuthorizedAudio assetId={m.id} className="w-full h-8" />
                 </div>
               ))}
             </div>
           )}
-        </div>
-
-        <form onSubmit={handleUploadMusic} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-studio-bg border border-studio-border rounded-lg p-4">
-          <input
-            type="file"
-            accept="audio/*"
-            required
-            onChange={(e) => setMusicFile(e.target.files?.[0] || null)}
-            className="text-xs text-slate-300"
-          />
-          <select
-            value={musicSourceType}
-            onChange={(e) => setMusicSourceType(e.target.value)}
-            className="rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-          >
-            <option value="youtube_audio_library">YouTube Audio Library</option>
-            <option value="channel_owned">Channel Owned</option>
-            <option value="explicitly_licensed">Explicitly Licensed</option>
-            <option value="public_domain">Public Domain</option>
-          </select>
-          <input
-            required
-            value={musicLicenseName}
-            onChange={(e) => setMusicLicenseName(e.target.value)}
-            placeholder="License Name"
-            className="rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-          />
-          <div className="flex gap-2">
-            <input
-              value={musicLicensor}
-              onChange={(e) => setMusicLicensor(e.target.value)}
-              placeholder="Licensor / Artist"
-              className="flex-1 rounded border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Add
-            </button>
-          </div>
-        </form>
-
-        {music.length === 0 ? (
-          <p className="text-xs text-slate-500">No licensed music tracks uploaded yet.</p>
-        ) : (
-          <div className="space-y-2">
-            {music.map((m) => (
-              <div key={m.id} className="text-xs bg-studio-bg border border-studio-border rounded p-3 space-y-2">
-                <div className="font-mono flex flex-wrap justify-between gap-2">
-                  <span className="text-slate-200">{m.storage_key}</span>
-                  <span className="text-emerald-300">{m.source_type} • {m.license_name}</span>
-                </div>
-                <AuthorizedAudio assetId={m.id} className="w-full h-8" />
-              </div>
-            ))}
-          </div>
-        )}
+        </section>
       </div>
     </div>
   );
