@@ -176,7 +176,10 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     monkeypatch.setattr(real_free, "_try_pexels", lambda q, prefer_video=False, **_kw: None)
     monkeypatch.setattr(real_free, "_try_pixabay", lambda q, prefer_video=False, **_kw: None)
     monkeypatch.setattr(real_free, "_try_wikimedia_video", lambda q, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_nasa_video", lambda q, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_internet_archive_video", lambda q, **_kw: None)
     monkeypatch.setattr(real_free, "_try_wikimedia_commons", lambda q, **_kw: None)
+    monkeypatch.setattr(real_free, "_try_nasa_images", lambda q, **_kw: None)
     monkeypatch.setattr(real_free, "_try_openverse_images", lambda q, **_kw: None)
     offline_card = real_free.fetch_visual_for_scene("hidden signal", "data_viz", headline="TEST CARD")
     assert offline_card.provider == "ffmpeg_editorial"
@@ -214,3 +217,119 @@ def test_openai_compat_llm_provider_parses_strict_pydantic_schema(monkeypatch):
     res = provider.generate("Suggest 1 idea", response_schema=TopicSuggestionsOutput)
     assert res.provider == "openai_compat_free"
     assert res.parsed_json["ideas"][0]["title"] == "The 1954 Arctic Radio Anomaly"
+
+
+def test_zero_key_nasa_and_internet_archive_video_providers(monkeypatch):
+    """Verify NASA Image/Video Library and Internet Archive work with zero API keys and reject NC media."""
+    provider = FreeMediaProvider(settings=Settings(pexels_api_key="", pixabay_api_key=""))
+
+    class _FakeResp:
+        def __init__(self, status_code: int = 200, payload: dict | None = None, content: bytes = b"", ct: str = "video/mp4"):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.content = content
+            self.headers = {"content-type": ct}
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    def _fake_get(url: str, **kwargs):
+        if "images-api.nasa.gov/search" in url:
+            return _FakeResp(
+                payload={
+                    "collection": {
+                        "items": [
+                            {
+                                "data": [{"nasa_id": "NASA_APOLLO_01", "title": "Apollo Orbit Footage", "secondary_creator": "Copyrighted Third Party"}],
+                                "links": [{"rel": "preview", "href": "https://images-assets.nasa.gov/prev1.jpg"}],
+                            },
+                            {
+                                "data": [{"nasa_id": "NASA_SATURN_02", "title": "Saturn Rings Flyby", "secondary_creator": "NASA/JPL"}],
+                                "links": [{"rel": "preview", "href": "https://images-assets.nasa.gov/saturn.jpg"}],
+                            },
+                        ]
+                    }
+                }
+            )
+        if "images-api.nasa.gov/asset/NASA_SATURN_02" in url:
+            return _FakeResp(
+                payload={
+                    "collection": {
+                        "items": [
+                            {"href": "https://images-assets.nasa.gov/video/NASA_SATURN_02/NASA_SATURN_02~orig.mp4"},
+                            {"href": "https://images-assets.nasa.gov/video/NASA_SATURN_02/NASA_SATURN_02~medium.mp4"},
+                        ]
+                    }
+                }
+            )
+        if "NASA_SATURN_02~medium.mp4" in url:
+            return _FakeResp(content=b"\x00\x00\x00\x18ftypmp42" + b"0" * 30_000, ct="video/mp4")
+
+        if "archive.org/advancedsearch.php" in url:
+            return _FakeResp(
+                payload={
+                    "response": {
+                        "docs": [
+                            {
+                                "identifier": "nc_blocked_clip",
+                                "title": "Blocked NC Clip",
+                                "creator": "Someone",
+                                "licenseurl": "http://creativecommons.org/licenses/by-nc/4.0/",
+                            },
+                            {
+                                "identifier": "pd_rocket_1969",
+                                "title": "Historic Launch Reel",
+                                "creator": "US Gov Archive",
+                                "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+                            },
+                        ]
+                    }
+                }
+            )
+        if "archive.org/metadata/pd_rocket_1969/files" in url:
+            return _FakeResp(
+                payload={
+                    "result": [
+                        {"name": "huge_movie.mp4", "format": "MPEG4", "size": "90000000"},
+                        {"name": "short_clip.mp4", "format": "MPEG4", "size": "1500000"},
+                    ]
+                }
+            )
+        if "archive.org/download/pd_rocket_1969/short_clip.mp4" in url:
+            return _FakeResp(content=b"\x00\x00\x00\x18ftypmp42" + b"1" * 30_000, ct="video/mp4")
+        if "commons.wikimedia.org" in url:
+            return _FakeResp(payload={"query": {"pages": {}}})
+        if "openverse.org" in url:
+            return _FakeResp(payload={"results": []})
+        return _FakeResp(status_code=404)
+
+    monkeypatch.setattr("app.providers.free_media.httpx.get", _fake_get)
+
+    # 1. NASA video resolves medium clip cleanly and skips copyrighted third-party entries
+    seen: set[str] = set()
+    nasa_res = provider._try_nasa_video(["saturn orbit"], exclude_urls=seen)
+    assert nasa_res is not None
+    assert nasa_res.provider == "nasa_library"
+    assert nasa_res.asset_type == "stock_video"
+    assert nasa_res.source_type == "public_domain"
+    assert nasa_res.attribution_required is False
+    assert "NASA_SATURN_02~medium.mp4" in next(iter(seen))
+
+    # 2. Internet Archive filters out CC-BY-NC & oversize 90MB feature files cleanly
+    ia_res = provider._try_internet_archive_video(["rocket launch"])
+    assert ia_res is not None
+    assert ia_res.provider == "internet_archive"
+    assert ia_res.asset_type == "stock_video"
+    assert ia_res.source_type == "public_domain"
+
+    # 3. Studio candidate browser surfaces both NASA and Internet Archive without Pexels/Pixabay keys
+    cands = provider.search_visual_candidates("saturn rocket", visual_type="licensed_stock", limit=6)
+    providers = {c["provider"] for c in cands}
+    assert "nasa_library" in providers
+    assert "internet_archive" in providers
+    assert not any("nc_blocked_clip" in str(c.get("id")) for c in cands)
+

@@ -3,7 +3,11 @@
 Resolution chain:
   1. Pexels API (if PEXELS_API_KEY configured — free, commercial use, vertical HD MP4 + photos)
   2. Pixabay API (if PIXABAY_API_KEY configured — free, commercial use, MP4 + illustrations)
-  3. Wikimedia Commons + Openverse Image API (zero API key required — archival photos & CC0/CC-BY imagery)
+  3. Zero-key Public Domain & CC Archives:
+     - Wikimedia Commons (archival videos & photos)
+     - NASA Image & Video Library (public-domain video & imagery)
+     - Internet Archive (public-domain & CC0/CC-BY MP4 clips)
+     - Openverse Image API (CC0/CC-BY imagery)
   4. FFmpeg Documentary Editorial Card (zero-network, zero-watermark 1080x1920 fallback)
 """
 
@@ -37,6 +41,9 @@ QUERY_STOPWORDS = {
 
 WIKIMEDIA_USER_AGENT = "YouTubeAutomationStudio/0.2 (https://github.com/Constantine1-web/YTBAT; python-httpx)"
 WIKIMEDIA_COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+NASA_IMAGES_API = "https://images-api.nasa.gov"
+ARCHIVE_SEARCH_API = "https://archive.org/advancedsearch.php"
+ARCHIVE_METADATA_API = "https://archive.org/metadata"
 NONCOMMERCIAL_LICENSE_RE = re.compile(
     r"(?:^|[^a-z])(?:nc|nd|noncommercial|non-commercial|noderivs)(?:$|[^a-z])|fair use|copyrighted"
 )
@@ -602,6 +609,252 @@ class FreeMediaProvider:
             )
         return None
 
+    def _search_nasa_candidates(
+        self,
+        query: str,
+        media_type: str = "video",
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Query NASA Image and Video Library (public-domain US Gov media, zero API key)."""
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+        results: list[dict[str, Any]] = []
+        try:
+            resp = httpx.get(
+                f"{NASA_IMAGES_API}/search",
+                params={"q": query, "media_type": media_type, "page": 1},
+                headers=headers,
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+        except Exception:
+            return results
+
+        items = (resp.json().get("collection") or {}).get("items") or []
+        for item in items:
+            if len(results) >= limit:
+                break
+            data_list = item.get("data") or []
+            if not data_list:
+                continue
+            meta = data_list[0]
+            nasa_id = str(meta.get("nasa_id") or "").strip()
+            if not nasa_id:
+                continue
+            secondary = str(meta.get("secondary_creator") or "")
+            if NONCOMMERCIAL_LICENSE_RE.search(secondary.lower()):
+                continue
+
+            links = item.get("links") or []
+            preview_url = next((str(l.get("href") or "") for l in links if l.get("rel") == "preview" and l.get("href")), "")
+
+            try:
+                manifest = httpx.get(f"{NASA_IMAGES_API}/asset/{nasa_id}", headers=headers, timeout=10.0)
+                manifest.raise_for_status()
+                hrefs = [
+                    str(it.get("href") or "")
+                    for it in ((manifest.json().get("collection") or {}).get("items") or [])
+                    if it.get("href")
+                ]
+            except Exception:
+                continue
+
+            dl_url = ""
+            if media_type == "video":
+                mp4s = [h for h in hrefs if h.lower().endswith(".mp4")]
+                for suffix in ("~medium.mp4", "~small.mp4", "~mobile.mp4", ".mp4"):
+                    hit = next((h for h in mp4s if h.lower().endswith(suffix)), "")
+                    if hit:
+                        dl_url = hit
+                        break
+            else:
+                imgs = [h for h in hrefs if any(h.lower().endswith(e) for e in (".jpg", ".jpeg", ".png"))]
+                for suffix in ("~medium.jpg", "~small.jpg", "~large.jpg", ".jpg", ".png"):
+                    hit = next((h for h in imgs if h.lower().endswith(suffix)), "")
+                    if hit:
+                        dl_url = hit
+                        break
+
+            if not dl_url:
+                continue
+
+            title = str(meta.get("title") or query)[:90]
+            results.append(
+                {
+                    "id": f"nasa_{media_type[0]}_{nasa_id}",
+                    "title": title,
+                    "preview_url": preview_url or dl_url,
+                    "download_url": dl_url,
+                    "asset_type": "stock_video" if media_type == "video" else "scene_image",
+                    "mime_type": "video/mp4" if media_type == "video" else ("image/png" if dl_url.lower().endswith(".png") else "image/jpeg"),
+                    "width": 1280 if media_type == "video" else 1080,
+                    "height": 720 if media_type == "video" else 1080,
+                    "provider": "nasa_library",
+                    "source_type": "public_domain",
+                    "licensor_name": "NASA Image and Video Library",
+                    "license_name": "NASA Public Domain Media Usage",
+                    "license_url": "https://www.nasa.gov/multimedia/guidelines/index.html",
+                    "attribution_required": False,
+                    "attribution_text": f'"{title}" (Courtesy NASA)',
+                }
+            )
+        return results
+
+    def _search_internet_archive_candidates(
+        self,
+        query: str,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Query Internet Archive public-domain / CC0 / CC-BY short MP4 video clips (zero API key)."""
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+        results: list[dict[str, Any]] = []
+        safe_q = re.sub(r'["\\():]', " ", query).strip() or "documentary"
+        lucene_q = (
+            f"({safe_q}) AND mediatype:movies AND format:MPEG4 "
+            "AND licenseurl:(*publicdomain* OR *creativecommons.org/publicdomain* OR *creativecommons.org/licenses/by/*)"
+        )
+        try:
+            resp = httpx.get(
+                ARCHIVE_SEARCH_API,
+                params={
+                    "q": lucene_q,
+                    "fl[]": ["identifier", "title", "creator", "licenseurl"],
+                    "rows": 6,
+                    "page": 1,
+                    "output": "json",
+                },
+                headers=headers,
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+        except Exception:
+            return results
+
+        docs = (resp.json().get("response") or {}).get("docs") or []
+        for doc in docs:
+            if len(results) >= limit:
+                break
+            identifier = str(doc.get("identifier") or "").strip()
+            lic_url = str(doc.get("licenseurl") or "").strip()
+            lic_low = lic_url.lower()
+            if not identifier or not lic_low or NONCOMMERCIAL_LICENSE_RE.search(lic_low):
+                continue
+            is_pd = ("publicdomain" in lic_low) or ("/zero/" in lic_low)
+            is_cc_by = "/licenses/by/" in lic_low
+            if not (is_pd or is_cc_by):
+                continue
+
+            try:
+                files_resp = httpx.get(f"{ARCHIVE_METADATA_API}/{identifier}/files", headers=headers, timeout=10.0)
+                files_resp.raise_for_status()
+                file_rows = files_resp.json().get("result") or []
+            except Exception:
+                continue
+
+            chosen_name = ""
+            chosen_size = 0
+            for f in file_rows:
+                fname = str(f.get("name") or "")
+                fmt = str(f.get("format") or "").lower()
+                if not fname.lower().endswith(".mp4") and "mpeg4" not in fmt:
+                    continue
+                try:
+                    sz = int(f.get("size") or 0)
+                except (TypeError, ValueError):
+                    sz = 0
+                if sz < 40_000 or sz > 20_000_000:
+                    continue
+                if not chosen_name or sz < chosen_size:
+                    chosen_name = fname
+                    chosen_size = sz
+
+            if not chosen_name:
+                continue
+
+            dl_url = f"https://archive.org/download/{identifier}/{chosen_name}"
+            title = str(doc.get("title") or identifier)[:90]
+            creator_raw = doc.get("creator")
+            creator = str(creator_raw[0] if isinstance(creator_raw, list) and creator_raw else creator_raw or "Internet Archive Contributor")[:80]
+
+            results.append(
+                {
+                    "id": f"ia_{identifier}",
+                    "title": title,
+                    "preview_url": f"https://archive.org/services/img/{identifier}",
+                    "download_url": dl_url,
+                    "asset_type": "stock_video",
+                    "mime_type": "video/mp4",
+                    "width": 1280,
+                    "height": 720,
+                    "provider": "internet_archive",
+                    "source_type": "public_domain" if is_pd else "explicitly_licensed",
+                    "licensor_name": creator,
+                    "license_name": "Public Domain / CC0" if is_pd else "Creative Commons Attribution",
+                    "license_url": lic_url,
+                    "attribution_required": not is_pd,
+                    "attribution_text": None if is_pd else f'"{title}" by {creator} via Internet Archive',
+                }
+            )
+        return results
+
+    def _download_from_candidates(
+        self,
+        candidates: list[dict[str, Any]],
+        exclude_urls: set[str] | None = None,
+        model_label: str = "archive-api",
+    ) -> FreeVisualResult | None:
+        excluded = exclude_urls or set()
+        for cand in candidates:
+            dl_url = str(cand.get("download_url") or "")
+            if not dl_url or dl_url in excluded:
+                continue
+            try:
+                res = self.fetch_candidate_by_metadata(cand)
+            except Exception:
+                continue
+            if exclude_urls is not None:
+                exclude_urls.add(dl_url)
+            return FreeVisualResult(
+                media_bytes=res.media_bytes,
+                asset_type=res.asset_type,
+                mime_type=res.mime_type,
+                ext=res.ext,
+                width=res.width,
+                height=res.height,
+                provider=res.provider,
+                model=model_label,
+                source_type=res.source_type,
+                licensor_name=res.licensor_name,
+                license_name=res.license_name,
+                license_url=res.license_url,
+                attribution_required=res.attribution_required,
+                attribution_text=res.attribution_text,
+            )
+        return None
+
+    def _try_nasa_video(self, queries: list[str], exclude_urls: set[str] | None = None) -> FreeVisualResult | None:
+        for q in [qq.strip() for qq in queries if qq and qq.strip()][:2]:
+            cands = self._search_nasa_candidates(q, media_type="video", limit=3)
+            hit = self._download_from_candidates(cands, exclude_urls=exclude_urls, model_label="nasa-video-api")
+            if hit is not None:
+                return hit
+        return None
+
+    def _try_nasa_images(self, queries: list[str], exclude_urls: set[str] | None = None) -> FreeVisualResult | None:
+        for q in [qq.strip() for qq in queries if qq and qq.strip()][:2]:
+            cands = self._search_nasa_candidates(q, media_type="image", limit=3)
+            hit = self._download_from_candidates(cands, exclude_urls=exclude_urls, model_label="nasa-image-api")
+            if hit is not None:
+                return hit
+        return None
+
+    def _try_internet_archive_video(self, queries: list[str], exclude_urls: set[str] | None = None) -> FreeVisualResult | None:
+        for q in [qq.strip() for qq in queries if qq and qq.strip()][:2]:
+            cands = self._search_internet_archive_candidates(q, limit=3)
+            hit = self._download_from_candidates(cands, exclude_urls=exclude_urls, model_label="archive-org-movies")
+            if hit is not None:
+                return hit
+        return None
+
     def fetch_visual_for_scene(
         self,
         prompt: str,
@@ -630,10 +883,17 @@ class FreeMediaProvider:
             lambda: self._try_pixabay(query, prefer_video=prefer_video),
         ]
         if prefer_video:
-            fetchers.append(lambda: self._try_wikimedia_video(wiki_queries, exclude_urls=exclude_urls))
+            fetchers.extend(
+                [
+                    lambda: self._try_wikimedia_video(wiki_queries, exclude_urls=exclude_urls),
+                    lambda: self._try_nasa_video(wiki_queries, exclude_urls=exclude_urls),
+                    lambda: self._try_internet_archive_video(wiki_queries, exclude_urls=exclude_urls),
+                ]
+            )
         fetchers.extend(
             [
                 lambda: self._try_wikimedia_commons(wiki_queries, exclude_urls=exclude_urls),
+                lambda: self._try_nasa_images(wiki_queries, exclude_urls=exclude_urls),
                 lambda: self._try_openverse_images(query, exclude_urls=exclude_urls),
             ]
         )
@@ -830,7 +1090,28 @@ class FreeMediaProvider:
             except Exception:
                 pass
 
-        # 3) Openverse CC0 / CC-BY fallback
+        # 3) NASA Video & Image Library (zero API key public domain)
+        if len(candidates) < limit:
+            for mtype in (("video", "image") if visual_type in {"ai_video", "licensed_stock"} else ("image",)):
+                if len(candidates) >= limit:
+                    break
+                for cand in self._search_nasa_candidates(clean_q, media_type=mtype, limit=3):
+                    if len(candidates) >= limit:
+                        break
+                    if cand["download_url"] not in seen_urls:
+                        seen_urls.add(cand["download_url"])
+                        candidates.append(cand)
+
+        # 4) Internet Archive Public Domain & CC0/CC-BY short clips (zero API key)
+        if len(candidates) < limit and visual_type in {"ai_video", "licensed_stock"}:
+            for cand in self._search_internet_archive_candidates(clean_q, limit=3):
+                if len(candidates) >= limit:
+                    break
+                if cand["download_url"] not in seen_urls:
+                    seen_urls.add(cand["download_url"])
+                    candidates.append(cand)
+
+        # 5) Openverse CC0 / CC-BY fallback
         if len(candidates) < limit:
             try:
                 ov = httpx.get(

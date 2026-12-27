@@ -32,6 +32,8 @@ ZERO_BILLING_PROVIDERS = {
     "free_media",
     "wikimedia_commons",
     "openverse",
+    "nasa_library",
+    "internet_archive",
     "pexels",
     "pixabay",
     "ffmpeg_editorial",
