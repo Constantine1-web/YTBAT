@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useState } from "react";
 import Link from "next/link";
@@ -425,7 +425,7 @@ export function StageOneApprovalPanel({
                   type="checkbox"
                   checked={madeForKids}
                   onChange={(e) => onChangeField("kids", e.target.checked)}
-                  className="accent-[#9B83FF]"
+                  className="accent-[#F5F5F7]"
                 />
                 <span>Made for kids</span>
               </label>
@@ -434,7 +434,7 @@ export function StageOneApprovalPanel({
                   type="checkbox"
                   checked={sponsorship}
                   onChange={(e) => onChangeField("sponsor", e.target.checked)}
-                  className="accent-[#9B83FF]"
+                  className="accent-[#F5F5F7]"
                 />
                 <span>Paid sponsorship</span>
               </label>

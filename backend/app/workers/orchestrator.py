@@ -111,8 +111,28 @@ class ProductionOrchestrator:
     ) -> None:
         payload = job_payload or {}
         autopilot = bool(payload.get("autopilot", False))
+        # Backward-compatible: if pause_at_script is omitted, preserve legacy autopilot script pause
+        pause_at_script = bool(payload["pause_at_script"]) if "pause_at_script" in payload else autopilot
         skip_storyboard_pause = bool(payload.get("skip_storyboard_pause", False))
+        discover_topic_in_worker = bool(payload.get("discover_topic_in_worker", False))
         editorial_guidance = ""
+
+        if production.state == ProductionState.IDEA_CREATED.value and discover_topic_in_worker:
+            from app.workers.content_director import ContentDirectorWorker
+
+            suggestions = ContentDirectorWorker(self.db, use_mock=use_mock).suggest_topics(
+                owner_user_id=production.owner_user_id,
+                channel=channel,
+                seed_theme="",
+                count=1,
+            )
+            if suggestions:
+                chosen = suggestions[0]
+                chosen.status = "in_production"
+                production.idea_id = chosen.id
+                production.title = chosen.title
+                production.working_topic = chosen.topic
+                self.db.commit()
 
         if production.state == ProductionState.IDEA_CREATED.value:
             self.transition_state(production, ProductionState.RESEARCHING)
@@ -144,7 +164,7 @@ class ProductionOrchestrator:
             ScriptwriterWorker(self.db, use_mock=use_mock).generate_script(
                 production, channel, revision_notes=revision_notes
             )
-            if autopilot:
+            if pause_at_script:
                 self.transition_state(
                     production,
                     ProductionState.AWAITING_OWNER_ACTION,

@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -492,7 +492,7 @@ export default function AnalyticsPage() {
                 onClick={() => setCommentTab(b.id)}
                 className={`rounded-[6px] border px-2 py-1 text-[11px] font-medium transition-colors ${
                   commentTab === b.id
-                    ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
                     : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >

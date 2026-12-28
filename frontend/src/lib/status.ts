@@ -13,18 +13,18 @@ export interface PlainStatusInfo {
 export function getBadgeClasses(tone: PlainTone): string {
   switch (tone) {
     case "green":
-      return "bg-[#2CE5A0]/12 text-[#2CE5A0] border-[#2CE5A0]/25";
+      return "bg-[#2CE5A0]/10 text-[#2CE5A0] border-[#2CE5A0]/25";
     case "purple":
-      return "bg-[#FF5E3A]/14 text-[#FF8C70] border-[#FF5E3A]/30";
+      return "bg-[#F5F5F7]/10 text-[#F5F5F7] border-[#F5F5F7]/20";
     case "yellow":
-      return "bg-[#F7B955]/12 text-[#F7B955] border-[#F7B955]/25";
+      return "bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/25";
     case "blue":
-      return "bg-[#47B5FF]/12 text-[#47B5FF] border-[#47B5FF]/25";
+      return "bg-[#60A5FA]/10 text-[#60A5FA] border-[#60A5FA]/25";
     case "red":
-      return "bg-[#F45B69]/12 text-[#F45B69] border-[#F45B69]/30";
+      return "bg-[#EF4444]/10 text-[#EF4444] border-[#EF4444]/25";
     case "neutral":
     default:
-      return "bg-[#1E2331] text-[#A6ADBF] border-[#31384D]";
+      return "bg-[#1B1B20] text-[#A1A1AA] border-[#2C2C34]";
   }
 }
 

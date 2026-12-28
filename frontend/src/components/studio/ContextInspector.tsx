@@ -132,7 +132,7 @@ export function ContextInspector({
   };
 
   return (
-    <section className="studio-card flex flex-col overflow-hidden h-full min-h-[560px] max-h-[680px]">
+    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-[#141417]">
       {/* Contextual Switcher Header */}
       <div className="p-2 border-b border-studio-border flex items-center gap-1 bg-studio-panel2/50 shrink-0" role="tablist">
         {(

@@ -129,9 +129,19 @@ export default function OnboardingPage() {
         title="Set up your YouTube Shorts identity"
         subtitle="Define your niche, audience, and narration style. Manage spend guardrails and music anytime in Studio Settings."
         actions={
-          <Link href="/settings" className="studio-btn text-[12px]">
-            Open Studio Settings
-          </Link>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => window.dispatchEvent(new CustomEvent("ytbat:open-discovery"))}
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+            >
+              Open Discovery Q&amp;A
+            </Button>
+            <Link href="/settings" className="studio-btn text-[12px]">
+              Open Studio Settings
+            </Link>
+          </div>
         }
       />
 

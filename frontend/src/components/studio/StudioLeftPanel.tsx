@@ -123,7 +123,7 @@ export function StudioLeftPanel({
   const estWords = Object.values(scriptFields).join(" ").split(/\s+/).filter(Boolean).length;
 
   return (
-    <section className="studio-card flex flex-col overflow-hidden h-full min-h-[560px] max-h-[680px]">
+    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-[#141417]">
       {/* Tool Tabs */}
       <div className="p-2 border-b border-studio-border flex flex-wrap gap-1 bg-studio-panel2/50 shrink-0" role="tablist">
         {tabs.map((t) => {
@@ -174,7 +174,7 @@ export function StudioLeftPanel({
                   onClick={() => setMediaFilter(f.id)}
                   className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition-colors ${
                     mediaFilter === f.id
-                      ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                      ? "bg-[#F5F5F7]/12 border-[#F5F5F7]/40 text-[#F5F5F7]"
                       : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                   }`}
                 >
@@ -361,7 +361,7 @@ export function StudioLeftPanel({
             </div>
 
             {isEditorialHold && (
-              <div className="rounded-[10px] border border-[#F0BD70]/30 bg-[#F0BD70]/10 p-3.5 space-y-2.5">
+              <div className="rounded-[6px] border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3.5 space-y-2.5">
                 <div className="flex items-center gap-2 text-[12px] font-semibold text-studio-amber">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
                   <span>Editorial hold — adjust angle to continue</span>
@@ -384,7 +384,7 @@ export function StudioLeftPanel({
                     type="checkbox"
                     checked={rerunResearch}
                     onChange={(e) => setRerunResearch(e.target.checked)}
-                    className="accent-[#9B83FF]"
+                    className="accent-[#F5F5F7]"
                   />
                   <span>Gather fresh research sources</span>
                 </label>
@@ -553,7 +553,7 @@ export function StudioLeftPanel({
               </select>
 
               {selectedMusicLicense?.requiresAttribution && (
-                <div className="rounded-[6px] border border-[#F0BD70]/30 bg-[#F0BD70]/10 p-2.5 text-[11px] text-studio-amber flex items-start gap-2">
+                <div className="rounded-[6px] border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-2.5 text-[11px] text-[#F59E0B] flex items-start gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>
                     Attribution required ({selectedMusicLicense.licenseName}).

@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -138,11 +138,11 @@ export default function ContentPlannerPage() {
     setBusy(true);
     try {
       const res = await apiRequest<{ production_id: string }>(
-        `/api/v1/ideas/${ideaId}/start-production?autopilot=${autopilot}&use_mock=false`,
+        `/api/v1/ideas/${ideaId}/start-production?autopilot=${autopilot}&pause_at_script=false&use_mock=false`,
         { method: "POST" }
       );
-      showToast("Moved into production queue.", "success");
-      router.push(autopilot ? "/" : `/studio/${res.production_id}`);
+      showToast("Started auto-producing Short — opening in Editor.", "success");
+      router.push(`/studio/${res.production_id}`);
     } catch (err) {
       const m = err instanceof Error ? err.message : "Could not start production.";
       setError(m);
@@ -257,7 +257,7 @@ export default function ContentPlannerPage() {
                 onClick={() => setFilter(f.id)}
                 className={`rounded-[8px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   active
-                    ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
                     : "bg-studio-surface border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >

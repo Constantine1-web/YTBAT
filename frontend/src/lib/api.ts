@@ -13,18 +13,57 @@ export class ApiError extends Error {
   }
 }
 
+let cachedToken: string | null = null;
+let cachedExpiresAtMs = 0;
+let authListenerBound = false;
+
+function bindAuthListener(): void {
+  if (authListenerBound || typeof window === "undefined") return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  authListenerBound = true;
+  supabase.auth.onAuthStateChange((_event, session) => {
+    cachedToken = session?.access_token ?? null;
+    cachedExpiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+  });
+}
+
 async function getAccessToken(): Promise<string | null> {
+  bindAuthListener();
+  const now = Date.now();
+  if (cachedToken && (cachedExpiresAtMs === 0 || cachedExpiresAtMs - now > 60_000)) {
+    return cachedToken;
+  }
+
   const supabase = getSupabaseClient();
   if (supabase) {
     const { data } = await supabase.auth.getSession();
     if (data.session?.access_token) {
-      return data.session.access_token;
+      cachedToken = data.session.access_token;
+      cachedExpiresAtMs = data.session.expires_at ? data.session.expires_at * 1000 : 0;
+      return cachedToken;
     }
   }
   if (typeof window !== "undefined") {
-    return window.localStorage.getItem("ytbat_dev_token");
+    const devToken = window.localStorage.getItem("ytbat_dev_token");
+    if (devToken) {
+      cachedToken = devToken;
+      cachedExpiresAtMs = 0;
+      return devToken;
+    }
   }
   return null;
+}
+
+export function clearCachedAuthToken(): void {
+  cachedToken = null;
+  cachedExpiresAtMs = 0;
+}
+
+export function notifyStudioRefresh(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("ytbat:refresh"));
+  }
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -44,6 +83,9 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   });
 
   if (!res.ok) {
+    if (res.status === 401) {
+      clearCachedAuthToken();
+    }
     let message = `Request failed (${res.status})`;
     let code: string | undefined;
     try {

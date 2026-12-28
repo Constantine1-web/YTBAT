@@ -1,9 +1,33 @@
 "use client";
 
 import React from "react";
-import { Clapperboard, Eye, Pause, Play, SkipBack, SkipForward } from "lucide-react";
+import { Check, Clapperboard, Eye, Loader2, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
 import { formatShortTime } from "@/lib/status";
+
+const PIPELINE_STEPS = [
+  { key: "IDEA_CREATED", label: "Topic" },
+  { key: "RESEARCHING", label: "Research" },
+  { key: "SCRIPT_DEVELOPMENT", label: "Script" },
+  { key: "STORYBOARD_GENERATION", label: "Storyboard" },
+  { key: "MEDIA_GENERATION", label: "Visuals" },
+  { key: "AUDIO_PRODUCTION", label: "Voice & Music" },
+  { key: "VIDEO_EDITING", label: "Edit & Captions" },
+  { key: "QUALITY_ASSURANCE", label: "QA Check" },
+];
+
+const STATE_ORDER = [
+  "IDEA_CREATED",
+  "RESEARCHING",
+  "EDITORIAL_EVALUATION",
+  "SCRIPT_DEVELOPMENT",
+  "STORYBOARD_GENERATION",
+  "MEDIA_GENERATION",
+  "AUDIO_PRODUCTION",
+  "VIDEO_EDITING",
+  "QUALITY_ASSURANCE",
+  "AWAITING_PRODUCTION_APPROVAL",
+];
 
 interface PreviewMonitorProps {
   production: Record<string, any>;
@@ -52,18 +76,24 @@ export function PreviewMonitor({
   const isSceneVideo =
     selectedScene?.asset_type === "scene_video" || selectedScene?.asset_type === "stock_video";
 
+  const currentIdx = STATE_ORDER.indexOf(production.state);
+  const isActivelyBuilding = currentIdx >= 0 && currentIdx < STATE_ORDER.indexOf("AWAITING_PRODUCTION_APPROVAL");
+  const hasVisualToPlay =
+    (monitorMode === "final" && Boolean(production.final_video_asset_id)) ||
+    (monitorMode === "scene" && Boolean(selectedScene?.selected_asset_id));
+
   return (
-    <section className={`studio-card flex flex-col justify-between p-4 ${compact ? "" : "h-full min-h-[560px]"}`}>
-      {/* Top Monitor Switcher */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-0.5 rounded-[8px] border border-studio-border bg-studio-panel2 p-0.5">
+    <section className={`flex flex-col bg-[#09090B] ${compact ? "min-h-[420px]" : "h-full min-h-0"}`}>
+      {/* Top Minimal Stage Bar */}
+      <div className="h-9 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-[#1E1E24] bg-[#0E0E10]">
+        <div className="inline-flex items-center gap-0.5 rounded-[5px] bg-[#18181D] border border-[#242429] p-0.5">
           <button
             type="button"
             onClick={() => onMonitorModeChange("scene")}
-            className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`rounded-[4px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
               monitorMode === "scene"
-                ? "bg-studio-elevated text-studio-text border border-studio-borderStrong"
-                : "text-studio-muted hover:text-studio-text"
+                ? "bg-[#2A2A32] text-[#F5F5F7]"
+                : "text-[#A1A1AA] hover:text-[#F5F5F7]"
             }`}
           >
             {selectedScene ? `Scene ${String(selectedScene.scene_number).padStart(2, "0")}` : "Scene"}
@@ -71,54 +101,54 @@ export function PreviewMonitor({
           <button
             type="button"
             onClick={() => onMonitorModeChange("final")}
-            className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`rounded-[4px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
               monitorMode === "final"
-                ? "bg-studio-elevated text-studio-text border border-studio-borderStrong"
-                : "text-studio-muted hover:text-studio-text"
+                ? "bg-[#2A2A32] text-[#F5F5F7]"
+                : "text-[#A1A1AA] hover:text-[#F5F5F7]"
             }`}
           >
             Final Cut
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-studio-muted">
-          <span className="hidden sm:inline">1080 × 1920</span>
-          {selectedScene && (
-            <span className="text-studio-subtle tabular-nums">
-              {selectedScene.scene_number}/{scenesCount}
-            </span>
-          )}
+        <div className="flex items-center gap-2 text-[11px] font-mono text-[#71717A]">
+          <button
+            type="button"
+            onClick={onToggleSafeZone}
+            className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-sans text-[11px] transition-colors ${
+              showSafeZone
+                ? "border-[#F5F5F7]/40 bg-[#F5F5F7]/10 text-[#F5F5F7]"
+                : "border-[#242429] bg-[#18181D] text-[#A1A1AA] hover:text-[#F5F5F7]"
+            }`}
+          >
+            <Eye className="h-3 w-3" />
+            <span>Safe Zone</span>
+          </button>
+          <span className="hidden sm:inline">1080×1920</span>
         </div>
       </div>
 
-      {/* Dominant 9:16 Phone Bezel */}
-      <div className="flex-1 flex items-center justify-center py-4">
+      {/* Dominant 9:16 Stage Canvas */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden">
         <div
-          onClick={onTogglePlay}
-          className={`relative ${
-            compact ? "w-[220px]" : "w-[248px] xl:w-[276px]"
-          } aspect-[9/16] rounded-[24px] overflow-hidden border-[5px] border-studio-elevated bg-black shadow-2xl cursor-pointer select-none`}
+          onClick={hasVisualToPlay ? onTogglePlay : undefined}
+          className={`relative h-full max-h-[520px] aspect-[9/16] rounded-[12px] overflow-hidden border border-[#2A2A32] bg-black shadow-[0_20px_60px_rgba(0,0,0,0.75)] select-none ${
+            hasVisualToPlay ? "cursor-pointer" : ""
+          }`}
         >
-          {monitorMode === "final" ? (
-            production.final_video_asset_id ? (
-              <AuthorizedVideo
-                assetId={production.final_video_asset_id}
-                videoRef={videoRef}
-                controls={false}
-                onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget.duration || 0)}
-                onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime, e.currentTarget.duration || 0)}
-                onPlay={() => onPlayStateChange(true)}
-                onPause={() => onPlayStateChange(false)}
-                onEnded={() => onPlayStateChange(false)}
-                className="w-full h-full object-contain bg-black"
-              />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center text-[12px] text-studio-subtle gap-2">
-                <Clapperboard className="h-6 w-6" />
-                <span>Final Short renders here once assembled.</span>
-              </div>
-            )
-          ) : selectedScene?.selected_asset_id ? (
+          {monitorMode === "final" && production.final_video_asset_id ? (
+            <AuthorizedVideo
+              assetId={production.final_video_asset_id}
+              videoRef={videoRef}
+              controls={false}
+              onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget.duration || 0)}
+              onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime, e.currentTarget.duration || 0)}
+              onPlay={() => onPlayStateChange(true)}
+              onPause={() => onPlayStateChange(false)}
+              onEnded={() => onPlayStateChange(false)}
+              className="w-full h-full object-contain bg-black"
+            />
+          ) : monitorMode === "scene" && selectedScene?.selected_asset_id ? (
             isSceneVideo ? (
               <AuthorizedVideo
                 assetId={selectedScene.selected_asset_id}
@@ -136,16 +166,57 @@ export function PreviewMonitor({
                 className="w-full h-full object-cover"
               />
             )
+          ) : isActivelyBuilding ? (
+            <div className="w-full h-full bg-[#111114] p-5 flex flex-col justify-center gap-3">
+              <div className="flex items-center gap-2 text-[12px] font-semibold text-[#F5F5F7]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2CE5A0]" />
+                <span>Producing Short...</span>
+              </div>
+              <div className="space-y-1.5">
+                {PIPELINE_STEPS.map((st) => {
+                  const stIdx = STATE_ORDER.indexOf(st.key);
+                  const done = currentIdx > stIdx;
+                  const active = currentIdx === stIdx || (st.key === "RESEARCHING" && production.state === "EDITORIAL_EVALUATION");
+                  return (
+                    <div
+                      key={st.key}
+                      className={`flex items-center gap-2 text-[11px] px-2 py-1 rounded-[5px] ${
+                        active
+                          ? "bg-[#1F1F26] text-[#F5F5F7] font-medium"
+                          : done
+                            ? "text-[#2CE5A0]"
+                            : "text-[#71717A]"
+                      }`}
+                    >
+                      {done ? (
+                        <Check className="h-3 w-3 shrink-0" />
+                      ) : active ? (
+                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                      ) : (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#34343D] mx-0.5 shrink-0" />
+                      )}
+                      <span>{st.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-[#71717A] leading-relaxed">
+                Runs straight through to Final Video Review so you can watch and approve before YouTube.
+              </p>
+            </div>
           ) : (
-            <div className="w-full h-full flex items-center justify-center p-5 text-center text-[12px] text-studio-subtle">
-              {selectedScene ? `Scene ${selectedScene.scene_number} visual is queued.` : "Select a scene."}
+            <div className="w-full h-full bg-[#111114] flex flex-col items-center justify-center p-5 text-center gap-2 text-[#71717A]">
+              <Clapperboard className="h-6 w-6 text-[#52525B]" />
+              <span className="text-[12px] text-[#A1A1AA]">
+                {monitorMode === "final" ? "Final cut will appear here after render." : "Scene preview pending."}
+              </span>
             </div>
           )}
 
-          {/* Live Caption Preview Line (in Scene mode or paused preview) */}
+          {/* Live Caption Overlay in Scene mode */}
           {monitorMode === "scene" && activeCaptionText && (
             <div className="pointer-events-none absolute inset-x-3 bottom-[24%] flex justify-center">
-              <div className="rounded-[6px] bg-black/75 border border-white/15 px-2.5 py-1 text-center text-[12px] font-semibold text-white leading-snug shadow-lg">
+              <div className="rounded-[4px] bg-black/80 px-2.5 py-1 text-center text-[11px] font-semibold text-white leading-snug">
                 {activeCaptionText}
               </div>
             </div>
@@ -153,15 +224,15 @@ export function PreviewMonitor({
 
           {/* YouTube Shorts Safe-Zone Overlay */}
           {showSafeZone && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-2.5 text-[9px] font-medium text-white/85">
-              <div className="rounded-[4px] bg-[#76B9F5]/20 border border-dashed border-[#76B9F5]/70 px-2 py-1 text-center text-[#76B9F5]">
-                Top Header Safe Margin
+            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-2 text-[9px] font-medium">
+              <div className="rounded-[3px] bg-white/10 border border-dashed border-white/50 px-2 py-1 text-center text-white/80">
+                Top Safe Margin
               </div>
-              <div className="flex items-end justify-between gap-2 pb-1">
-                <div className="flex-1 rounded-[4px] bg-[#F17E8F]/20 border border-dashed border-[#F17E8F]/75 px-2 py-2.5 text-center text-[#F17E8F]">
-                  Channel &amp; Title Overlay Zone
+              <div className="flex items-end justify-between gap-1.5 pb-1">
+                <div className="flex-1 rounded-[3px] bg-[#EF4444]/15 border border-dashed border-[#EF4444]/70 px-1.5 py-2.5 text-center text-[#FCA5A5]">
+                  Title &amp; Handle Zone
                 </div>
-                <div className="w-9 rounded-[4px] bg-[#F0BD70]/20 border border-dashed border-[#F0BD70]/75 py-4 text-center text-[#F0BD70] leading-tight">
+                <div className="w-8 rounded-[3px] bg-[#F59E0B]/15 border border-dashed border-[#F59E0B]/70 py-3 text-center text-[#FCD34D] leading-tight">
                   Like<br />Chat<br />Share
                 </div>
               </div>
@@ -170,8 +241,40 @@ export function PreviewMonitor({
         </div>
       </div>
 
-      {/* Transport & Scrubber */}
-      <div className="space-y-2.5 pt-2.5 border-t border-studio-border">
+      {/* Integrated CapCut Transport Bar */}
+      <div className="h-11 shrink-0 bg-[#141417] border-t border-[#242429] px-3 flex items-center gap-3">
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onStepScene(-1)}
+            aria-label="Previous scene"
+            className="h-7 w-7 rounded-[5px] flex items-center justify-center text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#23232A]"
+          >
+            <SkipBack className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label={isPlaying ? "Pause" : "Play"}
+            className="h-7 w-7 rounded-full bg-[#F5F5F7] text-[#0E0E10] hover:bg-white flex items-center justify-center"
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onStepScene(1)}
+            aria-label="Next scene"
+            className="h-7 w-7 rounded-[5px] flex items-center justify-center text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#23232A]"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <span className="text-[11px] font-mono text-[#F5F5F7] tabular-nums whitespace-nowrap shrink-0">
+          {formatShortTime(playheadSec)} <span className="text-[#71717A]">/ {formatShortTime(effectiveDurationSec)}</span>
+        </span>
+
+        {/* Thin Scrub Track */}
         <div
           role="slider"
           aria-label="Playback position"
@@ -184,63 +287,20 @@ export function PreviewMonitor({
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             onSeek(ratio * effectiveDurationSec);
           }}
-          className="relative h-1.5 rounded-full bg-studio-panel2 cursor-pointer"
+          className="relative flex-1 h-1 rounded-full bg-[#2A2A32] cursor-pointer"
         >
-          <div className="h-full rounded-full bg-studio-accent" style={{ width: `${playheadPct}%` }} />
+          <div className="h-full rounded-full bg-[#F5F5F7]" style={{ width: `${playheadPct}%` }} />
           <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3 w-3 rounded-full bg-white shadow"
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-2.5 w-2.5 rounded-full bg-[#EF4444] shadow"
             style={{ left: `${playheadPct}%` }}
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onStepScene(-1)}
-              aria-label="Previous scene"
-              className="p-1.5 rounded-[6px] text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
-            >
-              <SkipBack className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              aria-label={isPlaying ? "Pause preview" : "Play preview"}
-              className="h-8 w-8 rounded-full bg-studio-text text-studio-bg hover:opacity-90 flex items-center justify-center"
-            >
-              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => onStepScene(1)}
-              aria-label="Next scene"
-              className="p-1.5 rounded-[6px] text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
-            >
-              <SkipForward className="h-4 w-4" />
-            </button>
-          </div>
-
-          <span className="text-[11px] font-mono text-studio-muted tabular-nums">
-            {formatShortTime(playheadSec)} / {formatShortTime(effectiveDurationSec)}
+        {selectedScene && (
+          <span className="hidden sm:inline text-[11px] font-mono text-[#71717A] shrink-0">
+            S{String(selectedScene.scene_number).padStart(2, "0")}/{scenesCount}
           </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <button
-            type="button"
-            onClick={onToggleSafeZone}
-            className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-1 font-medium transition-colors ${
-              showSafeZone
-                ? "border-studio-accent/50 bg-[#9B83FF]/12 text-studio-accent"
-                : "border-studio-border bg-studio-panel2 text-studio-muted hover:text-studio-text"
-            }`}
-          >
-            <Eye className="h-3 w-3" />
-            <span>{showSafeZone ? "Hide Safe Zone" : "YouTube Safe Zone"}</span>
-          </button>
-          <span className="text-studio-subtle hidden sm:inline">Space to play</span>
-        </div>
+        )}
       </div>
     </section>
   );

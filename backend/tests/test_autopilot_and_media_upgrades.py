@@ -155,8 +155,12 @@ def test_two_step_autopilot_pitch_and_approve_script_skips_storyboard_pause(
     db_session.add(idea)
     db_session.commit()
 
-    # 1) Autopilot pitch enqueues job with autopilot=True
-    p_resp = client.post("/api/v1/autopilot/pitch", headers=owner_headers, json={"use_mock": True})
+    # 1) Autopilot pitch enqueues job with autopilot=True and optional pause_at_script=True
+    p_resp = client.post(
+        "/api/v1/autopilot/pitch",
+        headers=owner_headers,
+        json={"use_mock": True, "pause_at_script": True},
+    )
     assert p_resp.status_code == 201
     prod_id = UUID(p_resp.json()["production_id"])
     job_id = UUID(p_resp.json()["job_id"])

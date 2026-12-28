@@ -4,70 +4,62 @@
 
 :root {
   color-scheme: dark;
-  --bg: #08090c;
-  --sidebar: #0b0d12;
-  --surface: #11141c;
-  --surface-2: #171b26;
-  --elevated: #1e2331;
-  --border: #232838;
-  --border-strong: #31384d;
-  --text: #f7f8fa;
-  --text-secondary: #a6adbf;
-  --text-muted: #70788f;
-  --accent: #ff5e3a;
-  --accent-hover: #ff7857;
+  --stage: #09090b;
+  --bg: #0e0e10;
+  --sidebar: #111114;
+  --surface: #141417;
+  --surface-2: #1b1b20;
+  --elevated: #23232a;
+  --border: #242429;
+  --border-strong: #34343d;
+  --text: #f5f5f7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent: #f5f5f7;
+  --accent-ink: #0e0e10;
   --success: #2ce5a0;
-  --warning: #f7b955;
-  --danger: #f45b69;
-  --info: #47b5ff;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --info: #60a5fa;
 }
 
 html,
 body {
   background-color: var(--bg);
-  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-  background-size: 24px 24px;
   color: var(--text);
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-h1,
-h2,
-h3,
-.font-display {
-  font-family: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-}
-
 @layer base {
   *:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px rgba(255, 94, 58, 0.55);
+    box-shadow: 0 0 0 2px rgba(245, 245, 247, 0.35);
   }
 }
 
 @layer components {
   .studio-card {
-    @apply rounded-[12px] border border-studio-border bg-studio-surface/95 shadow-[0_8px_24px_rgba(0,0,0,0.35)];
+    @apply rounded-[8px] border border-studio-border bg-studio-surface;
   }
   .studio-subcard {
-    @apply rounded-[10px] border border-studio-border bg-studio-panel2;
+    @apply rounded-[6px] border border-studio-border bg-studio-panel2;
   }
   .studio-input {
-    @apply w-full rounded-[8px] border border-studio-borderStrong bg-studio-bg px-3 py-2 text-[13px] text-studio-text placeholder:text-studio-subtle focus:border-studio-accent focus:outline-none focus:ring-1 focus:ring-studio-accent/40 transition-colors;
+    @apply w-full rounded-[6px] border border-studio-borderStrong bg-studio-stage px-3 py-2 text-[13px] text-studio-text placeholder:text-studio-subtle focus:border-studio-text/60 focus:outline-none transition-colors;
   }
   .studio-btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-[8px] border border-studio-borderStrong bg-studio-panel2 px-3.5 py-2 text-[13px] font-medium text-studio-text hover:bg-studio-elevated hover:border-[#434d68] transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-studio-borderStrong bg-studio-panel2 px-3 py-1.5 text-[12px] font-medium text-studio-text hover:bg-studio-elevated hover:border-[#464652] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap;
   }
   .studio-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-[8px] border border-[#ff7c5e]/50 bg-studio-accent px-4 py-2 text-[13px] font-semibold text-white hover:bg-studio-accentHover active:brightness-95 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shadow-[0_4px_16px_rgba(255,94,58,0.28)];
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-white/10 bg-[#F5F5F7] px-3.5 py-1.5 text-[12px] font-semibold text-[#0E0E10] hover:bg-white active:bg-[#E4E4E7] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap;
   }
   .studio-btn-quiet {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-studio-muted hover:text-studio-text hover:bg-studio-panel2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[12px] font-medium text-studio-muted hover:text-studio-text hover:bg-studio-panel2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap;
   }
   .studio-btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#F45B69]/30 bg-[#F45B69]/10 px-3 py-2 text-[13px] font-medium text-[#F45B69] hover:bg-[#F45B69]/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-1.5 text-[12px] font-medium text-[#EF4444] hover:bg-[#EF4444]/20 transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap;
   }
 }
 
@@ -81,10 +73,10 @@ h3,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #282e40;
+  background: #2c2c34;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d4661;
+  background: #40404c;
 }

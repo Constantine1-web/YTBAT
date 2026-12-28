@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -307,7 +307,7 @@ export default function SettingsPage() {
           freeModeVerified
             ? "border-[#65D9AF]/30 bg-[#65D9AF]/10"
             : budget
-              ? "border-[#9B83FF]/30 bg-[#9B83FF]/10"
+              ? "border-[#F5F5F7]/30 bg-[#F5F5F7]/10"
               : "border-studio-border bg-studio-surface"
         }`}
       >
@@ -524,7 +524,7 @@ export default function SettingsPage() {
                 step={0.05}
                 value={speakingRate}
                 onChange={(e) => setSpeakingRate(Number(e.target.value))}
-                className="w-full accent-[#9B83FF]"
+                className="w-full accent-[#F5F5F7]"
               />
             </div>
             <div>

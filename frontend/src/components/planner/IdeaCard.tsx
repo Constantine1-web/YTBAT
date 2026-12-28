@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React from "react";
 import { Bookmark, BookmarkCheck, Clapperboard, Play, XCircle } from "lucide-react";
@@ -103,7 +103,7 @@ export function IdeaCard({
                 title={saved ? "Saved" : "Save Idea"}
                 className={`p-1.5 rounded-[6px] transition-colors ${
                   saved
-                    ? "text-studio-accent bg-[#9B83FF]/12"
+                    ? "text-studio-accent bg-[#F5F5F7]/12"
                     : "text-studio-subtle hover:text-studio-text hover:bg-studio-elevated"
                 }`}
               >

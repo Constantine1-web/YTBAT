@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import shutil
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -13,7 +13,6 @@ from app.cost.engine import CostEngine
 from app.db.models import AuditLog, Production, ProductionJob
 from app.db.session import get_db
 from app.schemas.common import HealthResponse, JobOut, OverviewStats
-from sqlalchemy import func, select
 
 router = APIRouter(tags=["system"])
 
@@ -45,47 +44,61 @@ def get_overview(
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> OverviewStats:
-    total_productions = db.scalar(
-        select(func.count(Production.id)).where(Production.owner_user_id == owner.user_id)
-    ) or 0
-    completed_videos = db.scalar(
-        select(func.count(Production.id)).where(
-            Production.owner_user_id == owner.user_id,
-            Production.final_video_asset_id.is_not(None),
-        )
-    ) or 0
-    published_shorts = db.scalar(
-        select(func.count(Production.id)).where(
-            Production.owner_user_id == owner.user_id,
-            Production.state == "PUBLISHED",
-        )
-    ) or 0
-    awaiting_approval = db.scalar(
-        select(func.count(Production.id)).where(
-            Production.owner_user_id == owner.user_id,
-            Production.state.in_(
-                ["AWAITING_OWNER_ACTION", "AWAITING_PRODUCTION_APPROVAL", "AWAITING_PUBLICATION_APPROVAL"]
+    row = db.execute(
+        select(
+            func.count(Production.id),
+            func.coalesce(func.sum(case((Production.final_video_asset_id.is_not(None), 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Production.state == "PUBLISHED", 1), else_=0)), 0),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Production.state.in_(
+                                [
+                                    "AWAITING_OWNER_ACTION",
+                                    "AWAITING_PRODUCTION_APPROVAL",
+                                    "AWAITING_PUBLICATION_APPROVAL",
+                                ]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
             ),
-        )
-    ) or 0
-    active_productions = db.scalar(
-        select(func.count(Production.id)).where(
-            Production.owner_user_id == owner.user_id,
-            Production.state.in_(
-                [
-                    "RESEARCHING",
-                    "EDITORIAL_EVALUATION",
-                    "SCRIPT_DEVELOPMENT",
-                    "STORYBOARD_GENERATION",
-                    "MEDIA_GENERATION",
-                    "AUDIO_PRODUCTION",
-                    "VIDEO_EDITING",
-                    "QUALITY_ASSURANCE",
-                    "YOUTUBE_PROCESSING",
-                ]
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Production.state.in_(
+                                [
+                                    "RESEARCHING",
+                                    "EDITORIAL_EVALUATION",
+                                    "SCRIPT_DEVELOPMENT",
+                                    "STORYBOARD_GENERATION",
+                                    "MEDIA_GENERATION",
+                                    "AUDIO_PRODUCTION",
+                                    "VIDEO_EDITING",
+                                    "QUALITY_ASSURANCE",
+                                    "YOUTUBE_PROCESSING",
+                                ]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
             ),
-        )
-    ) or 0
+        ).where(Production.owner_user_id == owner.user_id)
+    ).one()
+
+    total_productions = int(row[0] or 0)
+    completed_videos = int(row[1] or 0)
+    published_shorts = int(row[2] or 0)
+    awaiting_approval = int(row[3] or 0)
+    active_productions = int(row[4] or 0)
     failed_jobs = db.scalar(
         select(func.count(ProductionJob.id)).where(
             ProductionJob.owner_user_id == owner.user_id,

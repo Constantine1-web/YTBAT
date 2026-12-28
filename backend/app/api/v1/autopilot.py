@@ -19,7 +19,6 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
-from app.workers.content_director import ContentDirectorWorker
 
 router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 
@@ -38,66 +37,91 @@ ACTIVE_RUN_STATES = {
 
 class AutopilotPitchRequest(BaseModel):
     seed_theme: str = Field(default="", max_length=300)
+    pause_at_script: bool = False
     use_mock: bool = False
 
 
-def _serialize_pitch_card(db: Session, prod: Production) -> dict[str, Any]:
-    script = db.scalar(
+def _serialize_pitch_cards_batch(db: Session, prods: list[Production]) -> dict[str, dict[str, Any]]:
+    """Serialize productions using 3 batched IN queries instead of 3*N sequential round-trips."""
+    if not prods:
+        return {}
+    prod_ids = [p.id for p in prods]
+
+    scripts_by_prod: dict[Any, ScriptVersion] = {}
+    for s in db.scalars(
         select(ScriptVersion)
-        .where(ScriptVersion.production_id == prod.id, ScriptVersion.is_active.is_(True))
+        .where(ScriptVersion.production_id.in_(prod_ids), ScriptVersion.is_active.is_(True))
         .order_by(ScriptVersion.version_number.desc())
-    )
-    sources = list(db.scalars(select(ResearchSource).where(ResearchSource.production_id == prod.id)))
-    sb = db.scalar(
+    ):
+        if s.production_id not in scripts_by_prod:
+            scripts_by_prod[s.production_id] = s
+
+    sources_by_prod: dict[Any, list[ResearchSource]] = {}
+    for src in db.scalars(select(ResearchSource).where(ResearchSource.production_id.in_(prod_ids))):
+        bucket = sources_by_prod.setdefault(src.production_id, [])
+        if len(bucket) < 5:
+            bucket.append(src)
+
+    sb_by_prod: dict[Any, Storyboard] = {}
+    for sb in db.scalars(
         select(Storyboard)
-        .where(Storyboard.production_id == prod.id)
+        .where(Storyboard.production_id.in_(prod_ids))
         .order_by(Storyboard.version_number.desc())
-    )
-    return {
-        "id": str(prod.id),
-        "title": prod.title,
-        "working_topic": prod.working_topic,
-        "state": prod.state,
-        "paused_reason": prod.paused_reason,
-        "originality_score": float(prod.originality_score) if prod.originality_score is not None else None,
-        "editorial_verdict": prod.editorial_verdict,
-        "proposed_youtube_title": prod.proposed_youtube_title or prod.title,
-        "estimated_cost_usd": float(prod.estimated_cost_usd),
-        "actual_duration_sec": float(prod.actual_duration_sec) if prod.actual_duration_sec is not None else None,
-        "final_video_asset_id": str(prod.final_video_asset_id) if prod.final_video_asset_id else None,
-        "thumbnail_asset_id": str(prod.thumbnail_asset_id) if prod.thumbnail_asset_id else None,
-        "music_asset_id": str(prod.music_asset_id) if prod.music_asset_id else None,
-        "has_storyboard": sb is not None,
-        "has_script": script is not None,
-        "last_error": prod.last_error,
-        "published_url": prod.published_url,
-        "updated_at": prod.updated_at.isoformat(),
-        "script": (
-            {
-                "id": str(script.id),
-                "version_number": script.version_number,
-                "hook": script.hook,
-                "context": script.context,
-                "development": script.development,
-                "supporting_facts": script.supporting_facts,
-                "conclusion": script.conclusion,
-                "full_narration": script.full_narration,
-                "estimated_duration_sec": float(script.estimated_duration_sec),
-            }
-            if script is not None
-            else None
-        ),
-        "sources": [
-            {
-                "id": str(s.id),
-                "title": s.title,
-                "url": s.url,
-                "source_tier": s.source_tier,
-                "credibility_score": float(s.credibility_score),
-            }
-            for s in sources[:5]
-        ],
-    }
+    ):
+        if sb.production_id not in sb_by_prod:
+            sb_by_prod[sb.production_id] = sb
+
+    result: dict[str, dict[str, Any]] = {}
+    for prod in prods:
+        script = scripts_by_prod.get(prod.id)
+        sources = sources_by_prod.get(prod.id, [])
+        sb = sb_by_prod.get(prod.id)
+        result[str(prod.id)] = {
+            "id": str(prod.id),
+            "title": prod.title,
+            "working_topic": prod.working_topic,
+            "state": prod.state,
+            "paused_reason": prod.paused_reason,
+            "originality_score": float(prod.originality_score) if prod.originality_score is not None else None,
+            "editorial_verdict": prod.editorial_verdict,
+            "proposed_youtube_title": prod.proposed_youtube_title or prod.title,
+            "estimated_cost_usd": float(prod.estimated_cost_usd),
+            "actual_duration_sec": float(prod.actual_duration_sec) if prod.actual_duration_sec is not None else None,
+            "final_video_asset_id": str(prod.final_video_asset_id) if prod.final_video_asset_id else None,
+            "thumbnail_asset_id": str(prod.thumbnail_asset_id) if prod.thumbnail_asset_id else None,
+            "music_asset_id": str(prod.music_asset_id) if prod.music_asset_id else None,
+            "has_storyboard": sb is not None,
+            "has_script": script is not None,
+            "last_error": prod.last_error,
+            "published_url": prod.published_url,
+            "updated_at": prod.updated_at.isoformat(),
+            "script": (
+                {
+                    "id": str(script.id),
+                    "version_number": script.version_number,
+                    "hook": script.hook,
+                    "context": script.context,
+                    "development": script.development,
+                    "supporting_facts": script.supporting_facts,
+                    "conclusion": script.conclusion,
+                    "full_narration": script.full_narration,
+                    "estimated_duration_sec": float(script.estimated_duration_sec),
+                }
+                if script is not None
+                else None
+            ),
+            "sources": [
+                {
+                    "id": str(s.id),
+                    "title": s.title,
+                    "url": s.url,
+                    "source_tier": s.source_tier,
+                    "credibility_score": float(s.credibility_score),
+                }
+                for s in sources
+            ],
+        }
+    return result
 
 
 @router.get("/inbox")
@@ -124,16 +148,17 @@ def get_autopilot_inbox(
         )
     )
 
+    visible_prods = [p for p in productions if p.state != "CANCELLED"]
+    cards_by_id = _serialize_pitch_cards_batch(db, visible_prods)
+
     scripts_to_approve: list[dict[str, Any]] = []
     ready_for_upload: list[dict[str, Any]] = []
     youtube_review: list[dict[str, Any]] = []
     active_pipelines: list[dict[str, Any]] = []
     attention_needed: list[dict[str, Any]] = []
 
-    for prod in productions:
-        if prod.state == "CANCELLED":
-            continue
-        card = _serialize_pitch_card(db, prod)
+    for prod in visible_prods:
+        card = cards_by_id[str(prod.id)]
         if prod.state == "AWAITING_OWNER_ACTION" and card["has_script"] and not card["has_storyboard"]:
             scripts_to_approve.append(card)
         elif prod.state == "AWAITING_PRODUCTION_APPROVAL":
@@ -182,7 +207,7 @@ def pitch_next_short(
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Autonomously select or generate a niche topic, research it, write the script, and park it for owner script approval."""
+    """Immediately create a Short production and enqueue autonomous research/script/media/render work."""
     req = payload or AutopilotPitchRequest()
     channel = db.scalar(select(ChannelProfile).where(ChannelProfile.owner_user_id == owner.user_id))
     if channel is None:
@@ -191,32 +216,34 @@ def pitch_next_short(
             detail="Configure your YouTube channel profile in Onboarding before pitching Shorts.",
         )
 
+    seed = req.seed_theme.strip()
     idea: ContentIdea | None = None
-    if not req.seed_theme.strip():
+    discover_in_worker = False
+
+    if seed:
+        title = seed[:120]
+        working_topic = seed
+    else:
         idea = db.scalar(
             select(ContentIdea)
             .where(ContentIdea.owner_user_id == owner.user_id, ContentIdea.status == "draft")
             .order_by(ContentIdea.audience_interest_score.desc().nullslast(), ContentIdea.created_at.desc())
         )
+        if idea is not None:
+            idea.status = "in_production"
+            title = idea.title
+            working_topic = idea.topic
+        else:
+            title = f"Pitching {channel.niche} Short..."[:120]
+            working_topic = f"Trending {channel.niche} Short"
+            discover_in_worker = True
 
-    if idea is None:
-        created_ideas = ContentDirectorWorker(db, use_mock=req.use_mock).suggest_topics(
-            owner_user_id=owner.user_id,
-            channel=channel,
-            seed_theme=req.seed_theme.strip(),
-            count=2,
-        )
-        if not created_ideas:
-            raise HTTPException(status_code=500, detail="Content Director failed to suggest a topic.")
-        idea = created_ideas[0]
-
-    idea.status = "in_production"
     production = Production(
         owner_user_id=owner.user_id,
         channel_id=channel.id,
-        idea_id=idea.id,
-        title=idea.title,
-        working_topic=idea.topic,
+        idea_id=idea.id if idea is not None else None,
+        title=title,
+        working_topic=working_topic,
         state="IDEA_CREATED",
         target_duration_sec=channel.default_duration_target_sec,
         contains_synthetic_media=channel.default_contains_synthetic_media,
@@ -232,7 +259,12 @@ def pitch_next_short(
             action="autopilot_pitch_started",
             resource_type="production",
             resource_id=str(production.id),
-            details={"idea_id": str(idea.id), "title": production.title},
+            details={
+                "idea_id": str(idea.id) if idea is not None else None,
+                "title": production.title,
+                "pause_at_script": req.pause_at_script,
+                "discover_topic_in_worker": discover_in_worker,
+            },
         )
     )
     db.commit()
@@ -241,15 +273,23 @@ def pitch_next_short(
         owner_user_id=owner.user_id,
         production_id=production.id,
         job_type="run_pipeline",
-        payload={"use_mock": req.use_mock, "autopilot": True},
+        payload={
+            "use_mock": req.use_mock,
+            "autopilot": True,
+            "pause_at_script": req.pause_at_script,
+            "skip_storyboard_pause": not req.pause_at_script,
+            "discover_topic_in_worker": discover_in_worker,
+        },
         idempotency_key=f"autopilot:{production.id}",
     )
     return {
         "production_id": str(production.id),
-        "idea_id": str(idea.id),
+        "idea_id": str(idea.id) if idea is not None else None,
         "title": production.title,
         "job_id": str(job.id),
         "state": production.state,
+        "pause_at_script": req.pause_at_script,
+        "discover_topic_in_worker": discover_in_worker,
     }
 
 

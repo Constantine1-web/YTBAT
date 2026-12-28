@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -136,7 +136,7 @@ export default function VideoLibraryPage() {
                     onClick={() => setFilter(t.id)}
                     className={`rounded-[8px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       filter === t.id
-                        ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                        ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
                         : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                     }`}
                   >

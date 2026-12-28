@@ -17,14 +17,21 @@ def build_engine(settings: Settings | None = None):
     cfg = settings or get_settings()
     url = cfg.database_url
     connect_args: dict = {}
+    engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
         # Ensure parent directory exists for SQLite file
         if ":///" in url and ":memory:" not in url:
             db_file = Path(url.split(":///", 1)[1])
             db_file.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        engine_kwargs.update(
+            pool_size=10,
+            max_overflow=20,
+            pool_recycle=300,
+        )
 
-    engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True, future=True)
+    engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")

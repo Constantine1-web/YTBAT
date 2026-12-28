@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useMemo, useState } from "react";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, ExternalLink, Sparkles } from "lucide-react";
@@ -124,7 +124,7 @@ export function PublishingCalendar({ calendar, onSchedulePrivateItem }: Publishi
   const renderChip = (it: CalendarItem) => {
     const cls =
       it.kind === "scheduled"
-        ? "bg-[#9B83FF]/15 border-[#9B83FF]/35 text-[#D1C6FF]"
+        ? "bg-[#F5F5F7]/15 border-[#F5F5F7]/35 text-[#D1C6FF]"
         : it.kind === "published"
           ? "bg-[#65D9AF]/12 border-[#65D9AF]/30 text-[#65D9AF]"
           : "bg-[#76B9F5]/12 border-[#76B9F5]/25 text-[#76B9F5]";

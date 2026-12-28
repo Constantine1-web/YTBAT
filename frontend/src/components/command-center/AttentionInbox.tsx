@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React from "react";
 import Link from "next/link";
@@ -90,7 +90,7 @@ export function AttentionInbox({
                 onClick={() => onTabChange(t.id)}
                 className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
                   active
-                    ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
                     : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >
