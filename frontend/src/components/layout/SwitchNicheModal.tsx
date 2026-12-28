@@ -205,7 +205,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
                   handleAnalyzeCustom();
                 }
               }}
-              placeholder="e.g. 3D Voxel Medieval Battles, Dark True Crime, Finance..."
+              placeholder="e.g. Vox Animation Explainers, Geopolitics, Dark True Crime, Finance..."
               className="studio-input flex-1"
             />
             <Button

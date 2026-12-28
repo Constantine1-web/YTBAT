@@ -235,6 +235,94 @@ def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
         return False
 
 
+def build_vox_callout_filter(headline: str, font_file: str, y_top: int = 235) -> str:
+    """Animated left-to-right Vox yellow (#FACC15) highlighter wipe behind bold journalistic headline."""
+    clean_callout = textwrap.shorten(headline.strip().upper(), width=30, placeholder="...")
+    f_esc = font_file.replace(":", "\\:")
+    t_esc = _escape_drawtext(clean_callout)
+    return (
+        f",drawbox=x=90:y={y_top}:w='min(900,max(24,900*min(1,t/0.35)))':h=92:color=#FACC15@0.96:t=fill"
+        f",drawbox=x=90:y={y_top}:w=10:h=92:color=#111111@0.95:t=fill"
+        f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=#111111:"
+        f"fontsize=38:x=(w-text_w)/2:y={y_top + 27}:alpha='min(1,max(0,(t-0.08)/0.20))'"
+    )
+
+
+def build_vox_paper_cutout_command(
+    ffmpeg_bin: str,
+    src_path: Path,
+    clip_out: Path,
+    dur: float,
+    frames: int,
+    preset: str,
+    zoom_intensity: float,
+    headline: str = "",
+    font_file: str | None = None,
+    warm_paper: bool = True,
+) -> list[str]:
+    """Build authentic Vox-style editorial graph-paper canvas with animated framed archival cutout."""
+    bg_hex = "#EFECE4" if warm_paper else "#14161B"
+    grid_color = "black@0.055" if warm_paper else "white@0.055"
+    shadow_color = "black@0.22" if warm_paper else "black@0.48"
+    border_color = "#18181B@0.88" if warm_paper else "#FACC15@0.75"
+    label_bg = "#FACC15@0.96"
+
+    zi = max(0.05, min(0.18, float(zoom_intensity)))
+    max_z = round(1.0 + zi, 3)
+    denom = max(1, int(frames) - 1)
+    if preset == "zoom_out":
+        zp = f"z='max({max_z}-{zi:.3f}*on/{denom},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    elif preset == "pan_right":
+        zp = f"z='{max_z}':x='min(max((iw-iw/zoom)*on/{denom},0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+    elif preset == "pan_left":
+        zp = f"z='{max_z}':x='min(max((iw-iw/zoom)*(1-on/{denom}),0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+    else:
+        zp = f"z='min(1.0+{zi:.3f}*on/{denom},{max_z})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+
+    # Framed cutout sits cleanly at center (x=80, y=420, size 920x980) clearing top UI & bottom Shorts captions
+    fg_parts = [
+        f"[0:v]drawgrid=w=64:h=64:t=1:c={grid_color}"
+        f",drawbox=x=94:y=434:w=920:h=980:color={shadow_color}:t=fill"
+        f",drawbox=x=74:y=414:w=932:h=992:color={border_color}:t=fill"
+        f",drawbox=x=80:y=420:w=920:h=10:color={label_bg}:t=fill[bg]",
+        f"[1:v]scale=1040:1100:force_original_aspect_ratio=increase,crop=1040:1100,"
+        f"zoompan={zp}:d={max(1, frames)}:s=920x980:fps=30,format=yuv420p[cut]",
+        "[bg][cut]overlay=x=80:y=420:shortest=1[comp]",
+    ]
+    post_filter = "[comp]format=yuv420p"
+    if headline and headline.strip() and font_file:
+        post_filter += build_vox_callout_filter(headline, font_file, y_top=245)
+    post_filter += "[vout]"
+    fg_parts.append(post_filter)
+
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.3f}",
+        "-i",
+        str(src_path),
+        "-filter_complex",
+        ";".join(fg_parts),
+        "-map",
+        "[vout]",
+        "-t",
+        f"{dur:.3f}",
+        "-r",
+        "30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        str(clip_out),
+    ]
+
+
 def resolve_scene_sfx_cue(
     next_scene: ProductionScene,
     cut_index: int,
@@ -244,6 +332,10 @@ def resolve_scene_sfx_cue(
     vtype = (next_scene.visual_type or "").lower()
     tr = (next_scene.transition or "").lower()
     prompt_desc = f"{next_scene.generation_prompt or ''} {next_scene.visual_description or ''}".lower()
+    if sfx_palette == "vox_editorial":
+        if (next_scene.on_screen_text or "").strip():
+            return "chime" if cut_index % 2 == 0 else "shutter"
+        return "shutter" if cut_index % 2 == 0 else "whoosh"
     if sfx_palette == "voxel_pop" or "voxel" in prompt_desc:
         if (next_scene.on_screen_text or "").strip():
             return "chime"
@@ -412,8 +504,10 @@ class EditingWorker:
         target_duration_sec: float,
         scene_index: int,
         zoom_intensity: float = 0.12,
+        vox_mode: bool = False,
+        fallback_real_assets: list[tuple[MediaAsset, Path]] | None = None,
     ) -> tuple[Path, float]:
-        """Normalize each scene asset into a 1080x1920 30fps H.264 clip with varied Ken Burns motion."""
+        """Normalize each scene asset into a 1080x1920 30fps H.264 clip with Vox/Ken Burns motion & zero blank frames."""
         clip_out = work_dir / f"norm_scene_{scene.scene_number:02d}.mp4"
         frames = max(36, int(round(max(1.2, target_duration_sec) * 30)))
         dur = frames / 30.0
@@ -430,14 +524,25 @@ class EditingWorker:
             and not src_path.read_bytes()[:16].startswith(b"MOCK_MP4")
         )
 
+        # Zero-blank-scene rescue: reuse a valid sibling real asset with alternate framing if this scene is missing/invalid
+        if (not is_image and not is_valid_video) or src_path is None or not src_path.exists():
+            if fallback_real_assets:
+                fb_asset, fb_path = fallback_real_assets[scene_index % len(fallback_real_assets)]
+                asset = fb_asset
+                src_path = fb_path
+                is_image = fb_asset.asset_type == "scene_image"
+                is_valid_video = fb_asset.asset_type in {"scene_video", "stock_video"}
+
         vf_vertical = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p"
 
-        # Optional subtle upper-third documentary callout on real photo/video scenes (clear of top UI & bottom captions)
+        # Callout badge: animated Vox yellow highlighter in Vox mode, else documentary callout bar
         callout_filter = ""
+        font_file = _find_bold_font()
         is_fallback_card = asset is not None and asset.provider == "ffmpeg_editorial"
-        if not is_fallback_card and scene.on_screen_text and scene.on_screen_text.strip():
-            font_file = _find_bold_font()
-            if font_file:
+        if not is_fallback_card and scene.on_screen_text and scene.on_screen_text.strip() and font_file:
+            if vox_mode:
+                callout_filter = build_vox_callout_filter(scene.on_screen_text, font_file, y_top=245)
+            else:
                 clean_callout = textwrap.shorten(scene.on_screen_text.strip().upper(), width=34, placeholder="...")
                 f_esc = font_file.replace(":", "\\:")
                 t_esc = _escape_drawtext(clean_callout)
@@ -450,6 +555,27 @@ class EditingWorker:
 
         if is_image and src_path and src_path.exists():
             preset = resolve_motion_preset(scene.camera_direction, scene_index)
+            # In Vox mode, alternate warm/dark graph-paper archival cutouts (even scenes) with full-bleed motion (odd scenes)
+            if vox_mode and not is_fallback_card and scene_index % 2 == 0:
+                cmd = build_vox_paper_cutout_command(
+                    ffmpeg_bin=ffmpeg,
+                    src_path=src_path,
+                    clip_out=clip_out,
+                    dur=dur,
+                    frames=frames,
+                    preset=preset,
+                    zoom_intensity=zoom_intensity,
+                    headline=(scene.on_screen_text or "").strip(),
+                    font_file=font_file,
+                    warm_paper=(scene_index % 4 == 0),
+                )
+                try:
+                    subprocess.run(cmd, check=True, capture_output=True, text=True)
+                    return clip_out, self._safe_probe_duration(clip_out, dur)
+                except Exception:
+                    # Graceful fallback to full-bleed Ken Burns with yellow highlighter if overlay fails
+                    pass
+
             vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=zoom_intensity) + callout_filter
             cmd = [
                 ffmpeg,
@@ -504,8 +630,8 @@ class EditingWorker:
             actual_dur = self._safe_probe_duration(clip_out, dur)
             return clip_out, actual_dur
 
-        # Fallback procedural slate card with subtle scene-specific tint (for offline/mock video bytes)
-        palette = ("#0f172a", "#111827", "#172033", "#1e1b2e", "#0c1f24")
+        # Styled editorial graph-paper fallback (only reached if zero real assets exist anywhere on disk)
+        palette = ("#161513", "#13171F", "#1A1816", "#14191D", "#191714")
         bg_hex = palette[scene_index % len(palette)]
         cmd = [
             ffmpeg,
@@ -514,6 +640,8 @@ class EditingWorker:
             "lavfi",
             "-i",
             f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.3f}",
+            "-vf",
+            "drawgrid=w=64:h=64:t=1:c=white@0.05,drawbox=x=90:y=940:w='min(900,max(24,900*min(1,t/0.45)))':h=16:color=#FACC15@0.9:t=fill",
             "-c:v",
             "libx264",
             "-preset",
@@ -711,6 +839,20 @@ class EditingWorker:
             niche_sfx_palette = str(niche_audio.get("sfx_palette") or "")
             niche_color_grade = str(niche_visual.get("color_grade_ffmpeg") or "eq=contrast=1.06:saturation=1.07:brightness=-0.015,vignette=PI/6")
             niche_progress_hex = str(niche_visual.get("progress_bar_hex") or "#F5F5F7")
+            niche_is_vox = bool(niche_visual.get("is_vox"))
+
+            # Pre-collect valid real scene assets so no scene ever renders blank or text-only
+            fallback_real_assets: list[tuple[MediaAsset, Path]] = []
+            for sc in scenes:
+                sc_asset = self.db.get(MediaAsset, sc.selected_asset_id) if sc.selected_asset_id else None
+                if sc_asset is None or sc_asset.provider == "ffmpeg_editorial":
+                    continue
+                sc_path = Path(self.storage.get_local_path(sc_asset.storage_key))
+                if not sc_path.exists() or sc_path.stat().st_size < 256:
+                    continue
+                if sc_asset.asset_type in {"scene_video", "stock_video"} and sc_path.read_bytes()[:16].startswith(b"MOCK_MP4"):
+                    continue
+                fallback_real_assets.append((sc_asset, sc_path))
 
             audio_path = Path(self.storage.get_local_path(audio_asset.storage_key))
             actual_audio_dur = self._safe_probe_duration(
@@ -738,6 +880,8 @@ class EditingWorker:
                         target_duration_sec=target_dur,
                         scene_index=idx,
                         zoom_intensity=niche_zoom,
+                        vox_mode=niche_is_vox,
+                        fallback_real_assets=fallback_real_assets,
                     )
                     clips.append(clip_path)
                     actual_clip_durations.append(clip_dur)

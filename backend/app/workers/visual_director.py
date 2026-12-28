@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+import re
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -32,8 +33,18 @@ VOXEL_STYLE_SUFFIX = (
 )
 
 
+def is_vox_channel(channel: ChannelProfile) -> bool:
+    """Detect Vox-style investigative editorial animation (strictly excluding 3D voxel blocks)."""
+    combined = f"{channel.niche or ''} {channel.visual_style_guide or ''} {channel.editorial_direction or ''}".lower()
+    has_vox = bool(re.search(r"\bvox\b", combined)) or any(
+        tok in combined for tok in ("visual journalism", "explainer journalism", "investigative explainer", "map explainer")
+    )
+    has_voxel = any(tok in combined for tok in ("voxel", "3d block", "magicavoxel"))
+    return has_vox and not has_voxel
+
+
 def is_voxel_channel(channel: ChannelProfile) -> bool:
-    """Detect whether the configured channel uses voxel animation / 3D block art."""
+    """Detect whether the configured channel uses 3D voxel block art."""
     combined = f"{channel.niche or ''} {channel.visual_style_guide or ''} {channel.editorial_direction or ''}".lower()
     return any(tok in combined for tok in ("voxel", "3d block", "minecraft-style", "isometric block"))
 
@@ -96,14 +107,27 @@ class VisualDirectorWorker:
 
             target_dur = int(production.target_duration_sec or 55)
             target_scenes = max(4, min(16, round(target_dur / max(2.6, avg_scene_sec))))
-            voxel_mode = is_voxel_channel(channel) or bool(blueprint["visual_style"].get("is_voxel"))
-            visual_directive = (
-                "3. VOXEL ANIMATION MODE: This channel produces 3D VOXEL ANIMATED Shorts. "
-                "Set visual_type='ai_image' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
-                "(crisp cubic blocks, stylized miniature lighting, expressive voxel characters/props, center-framed 9:16 composition, no text, no watermarks)."
-                if voxel_mode
-                else f"3. VISUAL DIVERSITY: Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style."
-            )
+            vox_mode = is_vox_channel(channel) or bool(blueprint["visual_style"].get("is_vox"))
+            voxel_mode = (not vox_mode) and (is_voxel_channel(channel) or bool(blueprint["visual_style"].get("is_voxel")))
+            if vox_mode:
+                visual_directive = (
+                    "3. VOX INVESTIGATIVE EXPLAINER MODE: Every scene MUST specify a concrete, photographable real-world visual "
+                    "(specific landmark, historical map, archival photo, instrument, building, document, city street, or person at work — "
+                    "NEVER leave a scene abstract or text-only!). Mix visual_type across ['licensed_stock', 'historical_illustration', "
+                    "'animated_map', 'data_viz', 'motion_graphic']. Include a punchy 2-5 word journalistic on_screen_text callout "
+                    "on key beats (our FFmpeg engine animates it as a Vox yellow highlighter strip over the real visual cutout)."
+                )
+            elif voxel_mode:
+                visual_directive = (
+                    "3. VOXEL ANIMATION MODE: This channel produces 3D VOXEL ANIMATED Shorts. "
+                    "Set visual_type='ai_image' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
+                    "(crisp cubic blocks, stylized miniature lighting, expressive voxel characters/props, center-framed 9:16 composition, no text, no watermarks)."
+                )
+            else:
+                visual_directive = (
+                    f"3. VISUAL DIVERSITY: Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style, "
+                    "and ensure EVERY generation_prompt names concrete photographable subjects so stock/archive search always finds a real visual."
+                )
 
             prompt = (
                 f"TASK: storyboard scenes\n"

@@ -37,7 +37,25 @@ QUERY_STOPWORDS = {
     "margins", "theme", "aesthetic", "moody", "vintage", "shadow", "shadows",
     "slate", "navy", "crimson", "accent", "rich", "sharp", "focus", "focused",
     "primary", "subject", "core", "positioned", "framed", "carefully", "section",
+    # Style/format jargon that ruins stock & archive search results
+    "voxel", "vox", "isometric", "diorama", "cubic", "blocks", "miniature",
+    "vibrant", "infographic", "cutout", "collage", "journalism", "explainer",
+    "stylized", "illustration", "animated", "animation", "footage", "clip",
+    "camera", "pan", "zoom", "angle", "yellow", "highlighter", "paper",
+    "texture", "documentary", "investigative", "composition", "framing",
+    "graphics", "visuals", "magicavoxel", "minecraft", "photograph", "image",
 }
+
+EVERGREEN_VISUAL_ANCHORS: tuple[str, ...] = (
+    "vintage world map",
+    "city skyline aerial",
+    "historic library archive",
+    "earth space satellite",
+    "newspaper printing press",
+    "suspension bridge architecture",
+    "science laboratory research",
+    "ocean waves aerial",
+)
 
 WIKIMEDIA_USER_AGENT = "YouTubeAutomationStudio/0.2 (https://github.com/Constantine1-web/YTBAT; python-httpx)"
 WIKIMEDIA_COMMONS_API = "https://commons.wikimedia.org/w/api.php"
@@ -100,6 +118,62 @@ def extract_visual_keywords(prompt: str, fallback_topic: str = "") -> str:
     return " ".join(picked) if picked else "history archive"
 
 
+def build_escalating_queries(
+    prompt: str,
+    narration_segment: str = "",
+    fallback_topic: str = "",
+    entity_queries: list[str] | None = None,
+    scene_index: int = 0,
+) -> list[str]:
+    """Build multi-tier concrete queries from specific scene nouns -> narration -> topic -> evergreen anchor."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(q: str) -> None:
+        clean = re.sub(r"\s+", " ", (q or "")).strip()
+        if not clean or len(clean) < 3:
+            return
+        key = clean.lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(clean)
+
+    # Tier 1: Primary distilled keywords from prompt + rotated verified research entities
+    t1 = extract_visual_keywords(prompt, "")
+    if t1 and t1 != "history archive":
+        _add(t1)
+    if entity_queries:
+        rotated = (
+            entity_queries[scene_index % len(entity_queries) :]
+            + entity_queries[: scene_index % len(entity_queries)]
+        )
+        for eq in rotated[:3]:
+            _add(extract_visual_keywords(eq, ""))
+
+    # Tier 2: Concrete keywords from spoken narration + topic
+    if narration_segment:
+        narr_kw = extract_visual_keywords(narration_segment, "")
+        if narr_kw and narr_kw != "history archive":
+            _add(" ".join(narr_kw.split()[:3]))
+    if fallback_topic:
+        topic_kw = extract_visual_keywords(fallback_topic, "")
+        if topic_kw and topic_kw != "history archive":
+            _add(" ".join(topic_kw.split()[:3]))
+
+    # Tier 3: Single strongest concrete noun (len >= 4)
+    for tok in re.findall(r"[A-Za-z]{4,}", f"{prompt} {narration_segment} {fallback_topic}"):
+        if tok.lower() not in QUERY_STOPWORDS:
+            _add(tok)
+            if len(ordered) >= 8:
+                break
+
+    # Tier 4: Evergreen visual-journalism anchors so a real visual is ALWAYS found when online
+    for offset in range(2):
+        _add(EVERGREEN_VISUAL_ANCHORS[(scene_index + offset) % len(EVERGREEN_VISUAL_ANCHORS)])
+
+    return ordered
+
+
 def _escape_drawtext(value: str) -> str:
     return (
         value.replace("\\", "\\\\")
@@ -119,9 +193,9 @@ def render_editorial_card_png(
     if shutil.which(ffmpeg_bin) is None:
         return build_minimal_png(1080, 1920)
 
-    palettes = ("#090d16", "#0f172a", "#141021", "#0c1821", "#161210")
+    palettes = ("#161513", "#13171F", "#1A1816", "#14191D", "#191714")
     bg = palettes[palette_idx % len(palettes)]
-    title_text = (headline or "DECLASSIFIED BRIEF").strip().upper()[:64]
+    title_text = (headline or "DOCUMENTED RECORD").strip().upper()[:64]
     lines = textwrap.wrap(title_text, width=18)[:3] or ["EVIDENCE"]
 
     font_candidates = (
@@ -131,10 +205,12 @@ def render_editorial_card_png(
     font_file = next((f for f in font_candidates if Path(f).exists()), None)
 
     vf_parts = [
-        "vignette=PI/4",
-        "drawgrid=w=90:h=90:t=1:c=white@0.04",
-        "drawbox=x=90:y=660:w=900:h=520:color=#1e293b@0.55:t=fill",
-        "drawbox=x=90:y=660:w=10:h=520:color=#ef4444@0.90:t=fill",
+        "vignette=PI/5",
+        "drawgrid=w=64:h=64:t=1:c=white@0.05",
+        "drawbox=x=90:y=630:w=900:h=580:color=#20222A@0.72:t=fill",
+        "drawbox=x=90:y=630:w=900:h=14:color=#FACC15@0.95:t=fill",
+        "drawbox=x=120:y=1140:w=360:h=18:color=#FACC15@0.45:t=fill",
+        "drawbox=x=120:y=1170:w=220:h=12:color=white@0.18:t=fill",
     ]
     if font_file:
         f_esc = font_file.replace(":", "\\:")
@@ -864,37 +940,39 @@ class FreeMediaProvider:
         scene_index: int = 0,
         entity_queries: list[str] | None = None,
         exclude_urls: set[str] | None = None,
+        narration_segment: str = "",
     ) -> FreeVisualResult:
-        """Resolve real commercial-use media at $0 cost: Pexels -> Pixabay -> Wikimedia Commons -> Curated Openverse -> Clean Card."""
-        query = extract_visual_keywords(prompt, fallback_topic)
+        """Resolve real commercial-use media at $0 with 4-tier query escalation so scenes never stay blank."""
+        queries = build_escalating_queries(
+            prompt=prompt,
+            narration_segment=narration_segment,
+            fallback_topic=fallback_topic,
+            entity_queries=entity_queries,
+            scene_index=scene_index,
+        )
+        primary_query = queries[0] if queries else "history archive"
         prefer_video = visual_type in {"ai_video", "licensed_stock"} or (scene_index % 2 == 0)
 
-        # Build prioritized archival queries blending scene keywords with verified research entities
-        wiki_queries: list[str] = [query]
-        if entity_queries:
-            # Rotate primary entity by scene index so consecutive scenes pull distinct archival subjects
-            rotated = entity_queries[scene_index % len(entity_queries) :] + entity_queries[: scene_index % len(entity_queries)]
-            for eq in rotated:
-                if eq and eq.lower() not in {wq.lower() for wq in wiki_queries}:
-                    wiki_queries.append(eq)
-
         fetchers = [
-            lambda: self._try_pexels(query, prefer_video=prefer_video),
-            lambda: self._try_pixabay(query, prefer_video=prefer_video),
+            lambda: self._try_pexels(primary_query, prefer_video=prefer_video),
+            lambda: self._try_pixabay(primary_query, prefer_video=prefer_video),
         ]
         if prefer_video:
             fetchers.extend(
                 [
-                    lambda: self._try_wikimedia_video(wiki_queries, exclude_urls=exclude_urls),
-                    lambda: self._try_nasa_video(wiki_queries, exclude_urls=exclude_urls),
-                    lambda: self._try_internet_archive_video(wiki_queries, exclude_urls=exclude_urls),
+                    lambda: self._try_wikimedia_video(queries[:4], exclude_urls=exclude_urls),
+                    lambda: self._try_nasa_video(queries[:3], exclude_urls=exclude_urls),
+                    lambda: self._try_internet_archive_video(queries[:3], exclude_urls=exclude_urls),
                 ]
             )
         fetchers.extend(
             [
-                lambda: self._try_wikimedia_commons(wiki_queries, exclude_urls=exclude_urls),
-                lambda: self._try_nasa_images(wiki_queries, exclude_urls=exclude_urls),
-                lambda: self._try_openverse_images(query, exclude_urls=exclude_urls),
+                lambda: self._try_wikimedia_commons(queries[:5], exclude_urls=exclude_urls),
+                lambda: self._try_nasa_images(queries[:4], exclude_urls=exclude_urls),
+                lambda: self._try_openverse_images(primary_query, exclude_urls=exclude_urls),
+                # Final online escalation tier: evergreen visual-journalism anchors so scene is never text-only
+                lambda: self._try_wikimedia_commons(queries[-2:], exclude_urls=exclude_urls),
+                lambda: self._try_openverse_images(queries[-1], exclude_urls=exclude_urls),
             ]
         )
 
@@ -906,10 +984,10 @@ class FreeMediaProvider:
             except Exception:
                 continue
 
-        # Guaranteed watermark-free 1080x1920 documentary card fallback (never leaks internal LLM directives)
+        # Offline-only absolute last resort: styled editorial grid card (never leaks internal LLM directives)
         card_png = render_editorial_card_png(
             ffmpeg_bin=self.settings.ffmpeg_bin,
-            headline=headline or query.upper(),
+            headline=headline or primary_query.upper(),
             subtitle=fallback_topic,
             palette_idx=scene_index,
         )

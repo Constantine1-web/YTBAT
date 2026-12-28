@@ -205,6 +205,7 @@ export interface NicheBlueprint {
     color_grade_ffmpeg: string;
     progress_bar_hex: string;
     is_voxel: boolean;
+    is_vox?: boolean;
   };
   audio_and_sfx: {
     music_mood_query: string;

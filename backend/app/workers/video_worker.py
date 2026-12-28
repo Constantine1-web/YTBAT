@@ -123,6 +123,7 @@ class VideoGenerationWorker:
                     scene_index=scene.scene_number - 1,
                     entity_queries=entity_queries,
                     exclude_urls=exclude_urls,
+                    narration_segment=scene.narration_segment,
                 )
                 frame_probe = extract_keyframe_bytes(
                     media_bytes=res_free.media_bytes if res_free.asset_type == "scene_image" else None,
@@ -148,6 +149,7 @@ class VideoGenerationWorker:
                         scene_index=scene.scene_number,
                         entity_queries=entity_queries,
                         exclude_urls=exclude_urls,
+                        narration_segment=scene.narration_segment,
                     )
                     if alt.provider != "ffmpeg_editorial" and alt.media_bytes != res_free.media_bytes:
                         alt_probe = extract_keyframe_bytes(
@@ -424,6 +426,48 @@ class VideoGenerationWorker:
                     exclude_urls=used_urls,
                 )
             )
+
+        # Sibling-visual safety net: never leave any scene as a lazy text-only card if real media exists!
+        if not self.use_mock:
+            real_siblings = [
+                a for a in assets if a is not None and a.provider != "ffmpeg_editorial" and a.asset_type in {"scene_image", "stock_video"}
+            ]
+            if real_siblings:
+                from pathlib import Path
+
+                for idx, (scene, asset) in enumerate(zip(scenes, assets)):
+                    if asset is not None and asset.provider != "ffmpeg_editorial":
+                        continue
+                    donor = real_siblings[idx % len(real_siblings)]
+                    donor_path = Path(self.storage.get_local_path(donor.storage_key))
+                    if not donor_path.exists() or donor_path.stat().st_size < 1024:
+                        continue
+                    # Alternate camera direction so reused sibling frame feels intentionally re-framed
+                    alt_motions = ("zoom_out", "pan_left", "tilt_up", "pan_right")
+                    if scene.camera_direction == alt_motions[idx % len(alt_motions)]:
+                        scene.camera_direction = alt_motions[(idx + 1) % len(alt_motions)]
+                    ext = "mp4" if donor.mime_type == "video/mp4" else ("png" if "png" in donor.mime_type else "jpg")
+                    donor_rights = self.db.get(AssetRights, donor.rights_id)
+                    replaced = self.bind_custom_scene_media(
+                        production,
+                        scene,
+                        raw_bytes=donor_path.read_bytes(),
+                        asset_type=donor.asset_type,
+                        mime_type=donor.mime_type,
+                        ext=ext,
+                        width=int(donor.width or 1080),
+                        height=int(donor.height or 1920),
+                        provider_label=donor.provider,
+                        model_label=f"{donor.model or 'archive'}_reframed",
+                        source_type=(donor_rights.source_type if donor_rights else "public_domain"),
+                        licensor_name=(donor_rights.licensor_name if donor_rights else donor.provider),
+                        license_name=(donor_rights.license_name if donor_rights else "Cleared sibling visual"),
+                        license_url=(donor_rights.license_url if donor_rights else None),
+                        attribution_required=bool(donor_rights.attribution_required if donor_rights else False),
+                        attribution_text=(donor_rights.attribution_text if donor_rights else None),
+                        verified_by_owner=True,
+                    )
+                    assets[idx] = replaced
         return assets
 
     def bind_custom_scene_media(

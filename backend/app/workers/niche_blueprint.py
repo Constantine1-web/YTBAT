@@ -16,10 +16,11 @@ logger = logging.getLogger("ytbat.niche_blueprint")
 VALID_TRANSITIONS = frozenset({"cut", "crossfade", "fade", "slide_left", "slide_right", "wipe_left", "fade_black"})
 VALID_MOTIONS = frozenset({"zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "static"})
 VALID_CUT_STYLES = frozenset({"snappy_hard_cuts", "kinetic_slides", "smooth_dissolves", "dramatic_fades"})
-VALID_SFX_PALETTES = frozenset({"voxel_pop", "cinematic_riser", "sharp_whoosh", "subtle_click"})
+VALID_SFX_PALETTES = frozenset({"voxel_pop", "vox_editorial", "cinematic_riser", "sharp_whoosh", "subtle_click"})
 
 # Strict FFmpeg color-grade allowlist so LLM output can never inject unsafe filter syntax
 SAFE_COLOR_GRADES: dict[str, str] = {
+    "vox_editorial": "eq=contrast=1.08:saturation=1.04:brightness=0.005,vignette=PI/7",
     "voxel_vibrant": "eq=contrast=1.10:saturation=1.22:brightness=0.01,vignette=PI/7",
     "mystery_noir": "eq=contrast=1.16:saturation=0.82:brightness=-0.035,vignette=PI/4.5",
     "crime_desaturated": "eq=contrast=1.18:saturation=0.72:brightness=-0.04,vignette=PI/4",
@@ -34,6 +35,47 @@ SAFE_COLOR_GRADES: dict[str, str] = {
 }
 
 ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
+    "vox_editorial": {
+        "detected_category": "Vox-Style Investigative Animation",
+        "style_summary": "Journalistic Vox-style motion graphics pairing real archival cutouts, animated yellow highlighter callouts, graph-paper editorial frames, crisp 3.6s cuts, and tactile shutter/paper SFX.",
+        "target_audience": "Curious viewers who love Vox-style visual journalism, deep explainers, and clever investigative storytelling",
+        "editorial_direction": "Explain the hidden system behind every story using verified primary records, maps, archival photos, and sharp visual comparisons. Open with a surprising premise in under 3 seconds.",
+        "hook_formula": "Open with an intriguing real-world puzzle or surprising pattern, then promise to break down how it actually works visually.",
+        "pacing_profile": {
+            "avg_scene_duration_sec": 3.6,
+            "target_duration_sec": 52,
+            "cut_style": "kinetic_slides",
+            "xfade_duration_sec": 0.16,
+            "preferred_transitions": ["slide_left", "wipe_left", "cut", "crossfade"],
+            "preferred_motions": ["zoom_in", "pan_right", "zoom_out", "pan_left"],
+            "zoom_intensity": 0.13,
+        },
+        "voice_profile": {
+            "provider": "edge_tts",
+            "voice_name": "en-US-AndrewMultilingualNeural",
+            "speaking_rate": 1.03,
+            "pitch": 0.0,
+            "tone_keywords": "curious, journalistic, crisp, engaging",
+        },
+        "visual_style": {
+            "visual_style_guide": "Vox-style investigative journalism visual: real archival photograph, historical map, documentary scene, or clear real-world subject with uncluttered center framing, no text, no watermarks",
+            "color_grade_key": "vox_editorial",
+            "color_grade_ffmpeg": SAFE_COLOR_GRADES["vox_editorial"],
+            "progress_bar_hex": "#FACC15",
+            "is_voxel": False,
+            "is_vox": True,
+        },
+        "audio_and_sfx": {
+            "music_mood_query": "minimal electronic",
+            "sfx_palette": "vox_editorial",
+            "music_volume": 0.30,
+        },
+        "caption_style": {
+            "highlight_color_bgr": "&H0015CCFA&",
+            "words_per_beat": 3,
+            "uppercase": True,
+        },
+    },
     "voxel_3d": {
         "detected_category": "3D Voxel Animated Storytelling",
         "style_summary": "Crisp isometric 3D voxel worlds paired with bouncy pop transitions, energetic pacing, and playful sound design that stops the Shorts scroll.",
@@ -477,6 +519,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
 }
 
 ARCHETYPE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("vox_editorial", ("vox animation", "vox style", "vox-style", "vox", "visual journalism", "explainer journalism", "investigative explainer", "map explainer", "visual essay", "editorial motion graphics")),
     ("voxel_3d", ("voxel", "3d block", "isometric block", "minecraft", "magicavoxel", "cubic animation")),
     ("true_crime_forensic", ("true crime", "murder", "forensic", "cold case", "serial", "detective", "court", "heist", "investigation")),
     ("mystery_thriller", ("conspiracy", "mystery", "mysteries", "unexplained", "secret", "covert", "declassified", "paranormal", "ghost", "horror", "eerie", "creepy", "thriller")),
@@ -509,12 +552,20 @@ class NicheRefinementOutput(BaseModel):
 def detect_niche_archetype(niche: str, description: str = "", visual_hint: str = "") -> str:
     """Classify any free-text niche string into the closest production archetype."""
     text = f"{niche} {description} {visual_hint}".lower()
-    if any(tok in text for tok in ("voxel", "magicavoxel", "isometric block", "3d block")):
+    # Check word-bounded 'vox' carefully so 'voxel' NEVER collides with 'vox'
+    has_vox = bool(re.search(r"\bvox\b", text)) or any(
+        tok in text
+        for tok in ("visual journalism", "explainer journalism", "investigative explainer", "map explainer", "visual essay", "editorial motion graphics")
+    )
+    has_voxel = any(tok in text for tok in ("voxel", "magicavoxel", "isometric block", "3d block"))
+    if has_vox and not has_voxel:
+        return "vox_editorial"
+    if has_voxel:
         return "voxel_3d"
     best_arch = "custom_editorial"
     best_score = 0
     for arch, keywords in ARCHETYPE_KEYWORDS:
-        hits = sum(1 for kw in keywords if re.search(rf"\b{re.escape(kw)}", text))
+        hits = sum(1 for kw in keywords if re.search(rf"\b{re.escape(kw)}\b", text))
         if hits > best_score:
             best_score = hits
             best_arch = arch
@@ -530,11 +581,14 @@ def build_deterministic_blueprint(
     arch = detect_niche_archetype(niche, description, visual_hint)
     base = copy.deepcopy(ARCHETYPE_BLUEPRINTS[arch])
     clean_niche = (niche or "Modern Shorts").strip()
-    is_voxel = arch == "voxel_3d" or "voxel" in f"{clean_niche} {description} {visual_hint}".lower()
+    low_all = f"{clean_niche} {description} {visual_hint}".lower()
+    is_vox = arch == "vox_editorial" or bool(re.search(r"\bvox\b", low_all))
+    is_voxel = (arch == "voxel_3d" or "voxel" in low_all) and not is_vox
     base["niche"] = clean_niche
     base["archetype"] = arch
     base["analysis_source"] = "archetype_engine"
     base["visual_style"]["is_voxel"] = is_voxel
+    base["visual_style"]["is_vox"] = is_vox
     if is_voxel and "voxel" not in base["visual_style"]["visual_style_guide"].lower():
         base["visual_style"]["visual_style_guide"] = (
             "3D isometric voxel art diorama, crisp cubic blocks, vibrant miniature lighting, "
@@ -602,6 +656,10 @@ def _sanitize_blueprint(raw: dict[str, Any], fallback_niche: str) -> dict[str, A
         vs_out["progress_bar_hex"] = vs_in["progress_bar_hex"]
     if isinstance(vs_in.get("is_voxel"), bool):
         vs_out["is_voxel"] = vs_in["is_voxel"]
+    if isinstance(vs_in.get("is_vox"), bool):
+        vs_out["is_vox"] = vs_in["is_vox"]
+    else:
+        vs_out.setdefault("is_vox", merged.get("archetype") == "vox_editorial")
 
     a_in = raw.get("audio_and_sfx") if isinstance(raw.get("audio_and_sfx"), dict) else {}
     a_out = merged["audio_and_sfx"]

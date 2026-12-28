@@ -12,6 +12,7 @@ const CUT_LABELS: Record<string, string> = {
 };
 
 const SFX_LABELS: Record<string, string> = {
+  vox_editorial: "Shutter & paper clicks",
   voxel_pop: "Voxel pop SFX",
   cinematic_riser: "Cinematic risers",
   sharp_whoosh: "Sharp whooshes",
@@ -76,7 +77,11 @@ export function NicheBlueprintCard({ blueprint }: { blueprint: NicheBlueprint })
           <div className="min-w-0">
             <div className="text-[#71717A]">Visual Look</div>
             <div className="text-[#F5F5F7] font-medium truncate">
-              {blueprint.visual_style.is_voxel ? "3D Voxel Diorama" : (blueprint.visual_style.color_grade_key || "Editorial").replace(/_/g, " ")}
+              {blueprint.visual_style.is_vox
+                ? "Vox Editorial Cutouts"
+                : blueprint.visual_style.is_voxel
+                  ? "3D Voxel Diorama"
+                  : (blueprint.visual_style.color_grade_key || "Editorial").replace(/_/g, " ")}
             </div>
           </div>
         </div>

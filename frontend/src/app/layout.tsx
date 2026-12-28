@@ -3,8 +3,8 @@ import "./globals.css";
 import { StudioShell } from "@/components/layout/StudioShell";
 
 export const metadata: Metadata = {
-  title: "YTBAT Studio — AI Voxel & Shorts Production",
-  description: "Autonomous 9:16 voxel animation and YouTube Shorts production studio with human-supervised publishing.",
+  title: "YTBAT Studio — AI Shorts & Vox-Style Production",
+  description: "Autonomous 9:16 Vox-style investigative explainers and YouTube Shorts production studio with human-supervised publishing.",
 };
 
 export default function RootLayout({

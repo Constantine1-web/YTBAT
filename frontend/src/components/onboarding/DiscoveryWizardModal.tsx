@@ -30,50 +30,50 @@ interface DiscoveryWizardModalProps {
 
 const CHANNEL_TEMPLATES = [
   {
-    id: "voxel-stories",
-    label: "3D Voxel Animated Stories",
-    niche: "3D Voxel Animated Stories & Mini-Documentaries",
-    description: "Short, punchy stories told with chunky isometric 3D voxel scenes, snappy captions, and crisp pop SFX.",
-    audience: "Gen Z and millennial Shorts viewers who love stylized 3D storytelling",
-    style: "voxel",
-    tone: "energetic, curious, punchy",
+    id: "vox-explainers",
+    label: "Vox Investigative Explainers",
+    niche: "Vox-style investigative animation, visual journalism & deep-dive explainers",
+    description: "Real archival photo cutouts on graph-paper frames, animated yellow highlighter callouts, snappy 3.6s cuts & sharp narration.",
+    audience: "Curious viewers who love Vox-style visual journalism and clever explainers",
+    style: "vox",
+    tone: "curious, journalistic, crisp, engaging",
   },
   {
-    id: "voxel-history",
-    label: "3D Voxel History & Mysteries",
-    niche: "3D Voxel History, Unexplained Events & World Mysteries",
-    description: "Reconstruct real historical turning points and strange mysteries in 3D voxel worlds.",
-    audience: "Curious adults who enjoy fast-paced mystery and history Shorts",
-    style: "voxel",
-    tone: "clear, atmospheric, authoritative",
+    id: "vox-history",
+    label: "Vox History & Geopolitics",
+    niche: "Vox-style history, borders, maps & geopolitical explainers",
+    description: "Break down real maps, borders, and historical turning points with editorial motion graphics and primary records.",
+    audience: "Curious adults who enjoy visual history, maps, and geopolitics",
+    style: "vox",
+    tone: "authoritative, curious, lucid, rhythmic",
   },
   {
-    id: "voxel-tech",
-    label: "3D Voxel Tech & Science",
-    niche: "3D Voxel Science, Space & Tech Explainers",
-    description: "Explain complex tech, physics, and future concepts visually using clean voxel dioramas.",
-    audience: "Tech-curious viewers looking for crisp visual explanations under 60s",
-    style: "voxel",
-    tone: "sharp, modern, inquisitive",
+    id: "vox-science",
+    label: "Vox Science & Tech",
+    niche: "Vox-style science, engineering & how-things-work explainers",
+    description: "Explain complex machines, science paradoxes, and systems visually with crisp cuts and zero blank frames.",
+    audience: "Tech-curious viewers looking for smart visual explainers under 60s",
+    style: "vox",
+    tone: "clear, sharp, inquisitive, grounded",
   },
   {
-    id: "documentary",
-    label: "Cinematic Documentary",
-    niche: "Real-World Documentary & Deep-Dive Explainers",
-    description: "Fast-paced factual mini-documentaries grounded in verified primary sources and stock footage.",
-    audience: "Adults who prefer smart, well-sourced short storytelling",
+    id: "dark-mystery",
+    label: "Dark Mysteries & True Crime",
+    niche: "Dark investigative mysteries, unexplained history & true crime",
+    description: "Atmospheric noir documentary pacing with deep narration, high-contrast archival visuals, and tense riser SFX.",
+    audience: "Adults drawn to late-night mysteries and primary-source investigations",
     style: "documentary",
-    tone: "clear, authoritative, engaging",
+    tone: "ominous, calm, forensic, gripping",
   },
 ];
 
 const VISUAL_STYLES = [
   {
-    id: "voxel",
-    title: "3D Voxel Animation",
-    desc: "Isometric chunky voxel scenes, bold lighting, subtle floating camera motion, and procedural voxel pop SFX.",
+    id: "vox",
+    title: "Vox-Style Investigative Animation",
+    desc: "Archival photo cutouts on graph-paper frames, animated yellow highlighter callouts, snappy editorial cuts & shutter/paper SFX.",
     guide:
-      "3D voxel art diorama, isometric chunky voxel cubes, crisp studio lighting, MagicaVoxel aesthetic, vibrant contrast, vertical 9:16 composition, procedural voxel_pop SFX.",
+      "Vox-style investigative journalism visual: real archival photograph, map, documentary scene, or clear real-world subject with uncluttered center framing, no text, no watermarks",
     icon: Box,
     recommended: true,
   },
@@ -124,7 +124,7 @@ export function DiscoveryWizardModal({
   const [niche, setNiche] = useState("");
   const [editorialDirection, setEditorialDirection] = useState("");
   const [targetAudience, setTargetAudience] = useState("");
-  const [visualStyleId, setVisualStyleId] = useState("voxel");
+  const [visualStyleId, setVisualStyleId] = useState("vox");
   const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
   const [voiceTone, setVoiceTone] = useState("clear, engaging, punchy");
   const [durationSec, setDurationSec] = useState(55);
@@ -152,7 +152,7 @@ export function DiscoveryWizardModal({
       setVoiceTone(existingChannel.brand_voice_tone || "clear, engaging, punchy");
       setDurationSec(existingChannel.default_duration_target_sec || 55);
       const guide = (existingChannel.visual_style_guide || "").toLowerCase();
-      if (guide.includes("voxel")) setVisualStyleId("voxel");
+      if (/\bvox\b/.test(guide) || /\bvox\b/.test((existingChannel.niche || "").toLowerCase())) setVisualStyleId("vox");
       else if (guide.includes("illustrat")) setVisualStyleId("illustrated");
       else if (guide.includes("stock")) setVisualStyleId("stock");
       else setVisualStyleId("documentary");
@@ -169,7 +169,7 @@ export function DiscoveryWizardModal({
     setVisualStyleId(tpl.style);
     setVoiceTone(tpl.tone);
     if (!channelName.trim()) {
-      setChannelName(tpl.label.replace(/^3D Voxel /, "Voxel "));
+      setChannelName(tpl.label.replace(/^Vox /, "Vox Explain · "));
     }
   };
 
@@ -177,7 +177,7 @@ export function DiscoveryWizardModal({
 
   const applyBlueprintFields = (bp: NicheBlueprint) => {
     setBlueprint(bp);
-    if (bp.visual_style.is_voxel) setVisualStyleId("voxel");
+    if (bp.visual_style.is_vox) setVisualStyleId("vox");
     else if (bp.archetype === "history_documentary" || bp.archetype === "mystery_thriller" || bp.archetype === "true_crime_forensic") {
       setVisualStyleId("documentary");
     }
@@ -197,7 +197,7 @@ export function DiscoveryWizardModal({
         body: JSON.stringify({
           niche: niche.trim(),
           description: editorialDirection.trim(),
-          visual_style_hint: visualStyleId === "voxel" ? "voxel" : "",
+          visual_style_hint: visualStyleId === "vox" ? "vox animation" : "",
         }),
       });
       applyBlueprintFields(res.blueprint);
@@ -241,7 +241,7 @@ export function DiscoveryWizardModal({
           },
           default_duration_target_sec: durationSec,
           require_storyboard_approval: pauseAtScript,
-          default_contains_synthetic_media: visualStyleId === "voxel" || visualStyleId === "illustrated",
+          default_contains_synthetic_media: visualStyleId === "illustrated",
           default_made_for_kids: false,
         }),
       });
@@ -406,7 +406,7 @@ export function DiscoveryWizardModal({
                   setNiche(e.target.value);
                   setBlueprint(null);
                 }}
-                placeholder="e.g. 3D voxel animated stories about strange history and space"
+                placeholder="e.g. Vox-style investigative explainers about borders, tech & history"
                 className="studio-input"
               />
             </div>
