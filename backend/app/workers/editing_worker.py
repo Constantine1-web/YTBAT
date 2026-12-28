@@ -168,10 +168,14 @@ def build_xfade_filtergraph(
 
 def _escape_drawtext(value: str) -> str:
     return (
-        value.replace("\\", "\\\\")
+        value.replace("'", "\u2019")
+        .replace("\\", "\\\\")
         .replace(":", "\\:")
-        .replace("'", "\\'")
         .replace("%", "\\%")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
     )
 
 

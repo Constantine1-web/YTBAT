@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 
-from app.providers.free_media import build_escalating_queries, extract_visual_keywords
+from app.providers.free_media import build_escalating_queries, extract_visual_keywords, render_editorial_card_png
 from app.providers.mocks import build_minimal_png
 from app.workers.editing_worker import (
     EditingWorker,
@@ -130,3 +130,39 @@ def test_vox_sfx_palette_and_real_ffmpeg_paper_cutout_render(db_session, test_se
         assert int(v_stream["width"]) == 1080
         assert int(v_stream["height"]) == 1920
         assert v_stream["codec_name"] == "h264"
+
+
+def test_drawtext_handles_apostrophes_and_punctuation_without_ffmpeg_crash(db_session, test_settings):
+    """Titles like 'Rome's 100% Secret: 1914's Key, Explained' must never trigger FFmpeg exit 234."""
+    ffmpeg_bin = test_settings.ffmpeg_bin
+    if shutil.which(ffmpeg_bin) is None:
+        return
+
+    tricky = "Rome's 100% Secret: 1914's Key, Explained"
+    card_bytes = render_editorial_card_png(
+        ffmpeg_bin=ffmpeg_bin,
+        headline=tricky,
+        subtitle="CIA's 1953 File: Monument's Design",
+        palette_idx=0,
+    )
+    assert len(card_bytes) > 2048
+
+    font_file = _find_bold_font()
+    with tempfile.TemporaryDirectory(prefix="ytbat_esc_test_") as tmp:
+        src_img = Path(tmp) / "src.png"
+        src_img.write_bytes(build_minimal_png(1080, 1080))
+        out_mp4 = Path(tmp) / "vox_tricky.mp4"
+        cmd = build_vox_paper_cutout_command(
+            ffmpeg_bin=ffmpeg_bin,
+            src_path=src_img,
+            clip_out=out_mp4,
+            dur=1.2,
+            frames=36,
+            preset="zoom_in",
+            zoom_intensity=0.12,
+            headline=tricky,
+            font_file=font_file,
+            warm_paper=False,
+        )
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        assert out_mp4.exists() and out_mp4.stat().st_size > 2048

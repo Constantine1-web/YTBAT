@@ -108,9 +108,37 @@ class EdgeTTSProvider:
             mp3_path = tmp_dir / "voice.mp3"
             wav_path = tmp_dir / "voice.wav"
 
-            self._run_coro(self._synthesize_mp3(spoken_text, resolved, rate_str, pitch_str, mp3_path))
-            if not mp3_path.exists() or mp3_path.stat().st_size == 0:
-                raise RuntimeError("Edge TTS returned empty audio.")
+            candidate_voices: list[str] = []
+            for v in (
+                resolved,
+                "en-US-ChristopherNeural",
+                "en-US-GuyNeural",
+                "en-GB-RyanNeural",
+                "en-US-AvaMultilingualNeural",
+                "en-US-AriaNeural",
+            ):
+                if v and v not in candidate_voices:
+                    candidate_voices.append(v)
+
+            last_exc: Exception | None = None
+            for idx, voice_try in enumerate(candidate_voices[:4]):
+                try:
+                    self._run_coro(self._synthesize_mp3(spoken_text, voice_try, rate_str, pitch_str, mp3_path))
+                    if mp3_path.exists() and mp3_path.stat().st_size > 0:
+                        resolved = voice_try
+                        self.model_name = voice_try
+                        last_exc = None
+                        break
+                    last_exc = RuntimeError(f"Edge TTS returned empty audio for voice '{voice_try}'.")
+                except Exception as exc:
+                    last_exc = exc
+                    if mp3_path.exists():
+                        mp3_path.unlink(missing_ok=True)
+                    import time
+                    time.sleep(1.2 * (idx + 1))
+
+            if last_exc is not None or not mp3_path.exists() or mp3_path.stat().st_size == 0:
+                raise last_exc or RuntimeError("Edge TTS returned empty audio across all fallback voices.")
 
             if shutil.which(self.settings.ffmpeg_bin):
                 subprocess.run(
