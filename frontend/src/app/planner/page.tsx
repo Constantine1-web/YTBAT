@@ -1,34 +1,51 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Play, Plus, RefreshCw, Search, Sparkles, XCircle } from "lucide-react";
+import { ChevronDown, Compass, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { WorkspaceHeader } from "@/components/ui/WorkspaceHeader";
+import { SearchInput } from "@/components/ui/SearchInput";
+import { Button } from "@/components/ui/Button";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { SurfaceCard } from "@/components/ui/Card";
+import { Modal } from "@/components/ui/Modal";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
+import { CardSkeleton } from "@/components/ui/Skeleton";
+import { IdeaCard } from "@/components/planner/IdeaCard";
 import { useToast } from "@/components/ui/ToastProvider";
-import { getBadgeClasses, getIdeaSourcePlain } from "@/lib/status";
+import { getIdeaSourcePlain } from "@/lib/status";
 import type { ContentIdea } from "@/lib/types";
 
-const ART_GRADIENTS = [
-  "from-[#221A40] via-[#18152C] to-[#12111D]",
-  "from-[#162C34] via-[#151D2C] to-[#12111D]",
-  "from-[#2C1A33] via-[#1C1427] to-[#12111D]",
-];
+type PlannerFilter = "all" | "trending" | "evergreen" | "audience" | "saved" | "dismissed";
 
 export default function ContentPlannerPage() {
   const router = useRouter();
   const { showToast } = useToast();
 
   const [ideas, setIdeas] = useState<ContentIdea[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [seedTheme, setSeedTheme] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<PlannerFilter>("all");
+  const [manualOpen, setManualOpen] = useState(false);
+
   const [title, setTitle] = useState("");
   const [topic, setTopic] = useState("");
   const [angle, setAngle] = useState("");
-  const [seedTheme, setSeedTheme] = useState("");
-  const [search, setSearch] = useState("");
-  const [filterTab, setFilterTab] = useState<"active" | "all" | "archived">("active");
-  const [customFormOpen, setCustomFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("ytbat_saved_ideas");
+      if (raw) setSavedIds(JSON.parse(raw));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadIdeas = () => {
     apiRequest<ContentIdea[]>("/api/v1/ideas")
@@ -36,30 +53,53 @@ export default function ContentPlannerPage() {
         setIdeas(rows);
         setError(null);
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err instanceof Error ? err.message : "Could not load topics."))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     loadIdeas();
   }, []);
 
+  const toggleSaveIdea = (ideaId: string) => {
+    setSavedIds((prev) => {
+      const next = prev.includes(ideaId) ? prev.filter((id) => id !== ideaId) : [...prev, ideaId];
+      try {
+        window.localStorage.setItem("ytbat_saved_ideas", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      showToast(next.includes(ideaId) ? "Idea saved to Saved Ideas." : "Removed from Saved Ideas.");
+      return next;
+    });
+  };
+
   const handleCreateIdea = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await apiRequest<ContentIdea>("/api/v1/ideas", {
+      const created = await apiRequest<ContentIdea>("/api/v1/ideas", {
         method: "POST",
         body: JSON.stringify({ title, topic, editorial_angle: angle || null }),
       });
       setTitle("");
       setTopic("");
       setAngle("");
-      setCustomFormOpen(false);
-      showToast("Custom topic added to your planner.", "success");
+      setManualOpen(false);
+      setSavedIds((prev) => {
+        const next = [...prev, created.id];
+        try {
+          window.localStorage.setItem("ytbat_saved_ideas", JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      showToast("Custom topic saved to your planner.", "success");
       loadIdeas();
     } catch (err) {
-      const m = err instanceof Error ? err.message : "Failed to save topic idea.";
+      const m = err instanceof Error ? err.message : "Failed to save topic.";
       setError(m);
       showToast(m, "error");
     } finally {
@@ -77,11 +117,12 @@ export default function ContentPlannerPage() {
       });
       showToast(
         seedTheme.trim()
-          ? `Fresh niche angles ready for "${seedTheme.trim()}".`
-          : "Generated fresh topic recommendations from live trends and channel insights.",
+          ? `Suggested niche topics for "${seedTheme.trim()}".`
+          : "Generated 3 fresh niche-aligned topics.",
         "success"
       );
       setSeedTheme("");
+      setFilter("all");
       loadIdeas();
     } catch (err) {
       const m = err instanceof Error ? err.message : "Topic suggestion failed.";
@@ -92,7 +133,7 @@ export default function ContentPlannerPage() {
     }
   };
 
-  const handleStartProduction = async (ideaId: string, autopilot = true) => {
+  const handleStartProduction = async (ideaId: string, autopilot: boolean) => {
     setError(null);
     setBusy(true);
     try {
@@ -110,7 +151,7 @@ export default function ContentPlannerPage() {
     }
   };
 
-  const handleReject = async (ideaId: string) => {
+  const handleDismiss = async (ideaId: string) => {
     try {
       await apiRequest(`/api/v1/ideas/${ideaId}/reject`, { method: "POST" });
       showToast("Idea dismissed.");
@@ -120,269 +161,217 @@ export default function ContentPlannerPage() {
     }
   };
 
-  const visibleIdeas = ideas.filter((i) => {
-    if (filterTab === "active" && i.status === "rejected") return false;
-    if (filterTab === "archived" && i.status !== "rejected") return false;
-    const q = search.trim().toLowerCase();
+  const q = search.trim().toLowerCase();
+  const visibleIdeas = ideas.filter((idea) => {
+    const meta = getIdeaSourcePlain(idea.source_type);
+    const isSaved = savedIds.includes(idea.id) || idea.source_type === "manual";
+    if (filter === "dismissed") {
+      if (idea.status !== "rejected") return false;
+    } else {
+      if (idea.status === "rejected") return false;
+      if (filter === "trending" && meta.bucket !== "trending") return false;
+      if (filter === "evergreen" && meta.bucket !== "evergreen") return false;
+      if (filter === "audience" && meta.bucket !== "audience") return false;
+      if (filter === "saved" && !isSaved) return false;
+    }
     if (!q) return true;
-    return `${i.title} ${i.topic} ${i.editorial_angle || ""}`.toLowerCase().includes(q);
+    return `${idea.title} ${idea.topic} ${idea.editorial_angle || ""}`.toLowerCase().includes(q);
   });
+
+  const filters: Array<{ id: PlannerFilter; label: string }> = [
+    { id: "all", label: "All Active" },
+    { id: "trending", label: "Trending" },
+    { id: "evergreen", label: "Evergreen" },
+    { id: "audience", label: "Audience Questions" },
+    { id: "saved", label: "Saved Ideas" },
+    { id: "dismissed", label: "Dismissed" },
+  ];
 
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
-            Research &amp; ideation studio
+      <WorkspaceHeader
+        eyebrow="Discover Topics"
+        title="Find your next great angle"
+        subtitle="Explore timely signals, evergreen explainers, and sequel ideas sparked by your audience."
+        actions={
+          <>
+            <StatusBadge tone="green" dot size="sm">
+              Channel-fit ranking ready
+            </StatusBadge>
+            <Button onClick={() => setManualOpen(true)} icon={<Plus className="h-4 w-4" />}>
+              Add Manual Topic
+            </Button>
+          </>
+        }
+      />
+
+      {error && <ErrorBanner message={error} onRetry={loadIdeas} onDismiss={() => setError(null)} />}
+
+      {/* Prominent Topic Suggestion Composer */}
+      <SurfaceCard padded className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[14px] font-semibold text-studio-text">Generate niche topics</h2>
+            <p className="text-[12px] text-studio-muted mt-0.5">
+              Enter a theme or keyword to steer ideation, or leave blank for automatic discovery tailored to your channel.
+            </p>
           </div>
-          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">
-            Find your next great angle.
-          </h1>
-          <p className="text-[13px] text-studio-muted mt-1">
-            Explore timely stories, evergreen explainers, and questions your audience is already asking.
-          </p>
+          <Button size="sm" variant="ghost" onClick={loadIdeas} icon={<RefreshCw className="h-3.5 w-3.5" />}>
+            Refresh
+          </Button>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium ${getBadgeClasses("green")}`}>
-            <span className="h-1.5 w-1.5 rounded-full bg-[#42D6A0]" />
-            Live trend scan ready
-          </span>
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            value={seedTheme}
+            onChange={(e) => setSeedTheme(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !busy) handleSuggest();
+            }}
+            placeholder="Optional topic, question, or keyword..."
+            aria-label="Seed topic for suggestions"
+            className="studio-input flex-1"
+          />
+          <Button
+            variant="primary"
+            loading={busy}
+            onClick={handleSuggest}
+            icon={<Sparkles className="h-4 w-4" />}
+            className="shrink-0"
+          >
+            {busy ? "Generating..." : "Suggest Niche Topics"}
+          </Button>
         </div>
+      </SurfaceCard>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Topic category filters">
+          {filters.map((f) => {
+            const active = filter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(f.id)}
+                className={`rounded-[8px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                  active
+                    ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                    : "bg-studio-surface border-studio-border text-studio-muted hover:text-studio-text"
+                }`}
+              >
+                {f.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search topics..."
+          ariaLabel="Search topic ideas"
+          compact
+          className="w-full md:w-64"
+        />
       </div>
 
-      {error && (
-        <div className="rounded-[12px] border border-[#522432] bg-[#2F171F]/80 px-4 py-2.5 text-[12px] text-[#FF9AA8]">
-          {error}
+      {/* Editorial Cards Grid */}
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <CardSkeleton lines={4} />
+          <CardSkeleton lines={4} />
+          <CardSkeleton lines={4} />
+        </div>
+      ) : visibleIdeas.length === 0 ? (
+        <EmptyState
+          icon={<Compass className="h-5 w-5" />}
+          title={filter === "saved" ? "No saved ideas yet" : "No ideas match this filter"}
+          description="Click Suggest Niche Topics above to discover fresh Short angles or add your own custom concept."
+          action={
+            <Button variant="primary" onClick={handleSuggest} loading={busy} icon={<Sparkles className="h-4 w-4" />}>
+              Suggest Niche Topics
+            </Button>
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {visibleIdeas.map((idea) => (
+            <IdeaCard
+              key={idea.id}
+              idea={idea}
+              saved={savedIds.includes(idea.id) || idea.source_type === "manual"}
+              busy={busy}
+              onStart={handleStartProduction}
+              onToggleSave={toggleSaveIdea}
+              onDismiss={handleDismiss}
+            />
+          ))}
         </div>
       )}
 
-      {/* Search & Pitch Card */}
-      <section className="studio-card p-5 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-[15px] font-semibold text-studio-text">What should we explore?</h2>
-            <p className="text-[12px] text-studio-muted">
-              Give the studio a direction or let it discover strong topics tailored to your niche.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setCustomFormOpen((v) => !v)}
-            className="studio-btn text-[12px]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{customFormOpen ? "Hide custom idea form" : "Add custom topic"}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-col md:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <Search className="h-4 w-4 text-studio-subtle absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              value={seedTheme}
-              onChange={(e) => setSeedTheme(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !busy) handleSuggest();
-              }}
-              placeholder="Enter a topic, question, or keyword (optional)..."
-              className="studio-input pl-10"
-            />
-          </div>
-          <button type="button" disabled={busy} onClick={handleSuggest} className="studio-btn-primary shrink-0">
-            <Sparkles className="h-4 w-4" />
-            <span>{busy ? "Generating..." : "Suggest niche topics"}</span>
-          </button>
-          <button type="button" onClick={loadIdeas} className="studio-btn shrink-0">
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>Refresh ideas</span>
-          </button>
-        </div>
-
-        <p className="text-[11px] text-studio-subtle">
-          Idea discovery combines current news, primary research signals, your channel history, and audience feedback.
+      {/* Optional Advanced Research Notes */}
+      <details className="studio-card px-5 py-3.5">
+        <summary className="cursor-pointer inline-flex items-center gap-2 text-[12px] font-medium text-studio-muted hover:text-studio-text">
+          <ChevronDown className="h-3.5 w-3.5" />
+          <span>How topic fit and originality are evaluated</span>
+        </summary>
+        <p className="mt-2.5 text-[12px] text-studio-muted leading-relaxed max-w-3xl">
+          Suggestions combine your active channel niche, prior published titles, viewer comment signals (available after YouTube sync), and current trend feeds so you avoid repetitive topics. Every idea is checked against credible primary sources after you click Start Production.
         </p>
+      </details>
 
-        {/* Optional Manual Topic Drawer */}
-        {customFormOpen && (
-          <form onSubmit={handleCreateIdea} className="studio-subcard p-4 space-y-3 mt-2">
-            <div className="text-[12px] font-semibold text-studio-text">Add your own Short concept</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <input
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Working title (e.g. Why airplane windows have a tiny hole)"
-                className="studio-input"
-              />
-              <input
-                value={angle}
-                onChange={(e) => setAngle(e.target.value)}
-                placeholder="Specific editorial angle (optional)"
-                className="studio-input"
-              />
-            </div>
-            <textarea
+      {/* Manual Topic Modal */}
+      <Modal
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        title="Add a Manual Topic"
+        subtitle="Save your own Short idea directly into the editorial planner."
+      >
+        <form onSubmit={handleCreateIdea} className="space-y-4">
+          <div>
+            <label className="block text-[12px] font-medium text-studio-text mb-1.5">Working title</label>
+            <input
               required
-              rows={2}
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              placeholder="Briefly describe the key question or story you want the Short to answer..."
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Why airplane windows have a tiny hole"
               className="studio-input"
             />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setCustomFormOpen(false)} className="studio-btn-quiet">
-                Cancel
-              </button>
-              <button type="submit" disabled={busy} className="studio-btn-primary">
-                Save topic idea
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
-
-      {/* Recommended Idea Grid */}
-      <section className="studio-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+          </div>
           <div>
-            <h2 className="text-[15px] font-semibold text-studio-text">Recommended for your channel</h2>
-            <p className="text-[12px] text-studio-muted">
-              Ranked by audience fit, freshness, and how distinct the angle feels.
-            </p>
+            <label className="block text-[12px] font-medium text-studio-text mb-1.5">Why this topic matters</label>
+            <textarea
+              required
+              rows={3}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="Describe the core question, conflict, or takeaway for viewers..."
+              className="studio-input resize-y"
+            />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-52">
-              <Search className="h-3.5 w-3.5 text-studio-subtle absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search saved ideas..."
-                className="studio-input pl-8 py-1.5 text-[12px]"
-              />
-            </div>
-            <div className="flex items-center gap-1 rounded-[10px] border border-studio-border bg-studio-panel2 p-1">
-              {(
-                [
-                  { id: "active", label: "Active" },
-                  { id: "all", label: "All" },
-                  { id: "archived", label: "Dismissed" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilterTab(tab.id)}
-                  className={`rounded-[7px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    filterTab === tab.id ? "bg-[#211B3A] text-white" : "text-studio-muted hover:text-white"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+          <div>
+            <label className="block text-[12px] font-medium text-studio-text mb-1.5">
+              Recommended editorial angle (optional)
+            </label>
+            <input
+              value={angle}
+              onChange={(e) => setAngle(e.target.value)}
+              placeholder="What makes this take sharper or different?"
+              className="studio-input"
+            />
           </div>
-        </div>
-
-        {visibleIdeas.length === 0 ? (
-          <div className="rounded-[12px] border border-dashed border-studio-border py-12 text-center space-y-2">
-            <p className="text-[13px] font-medium text-studio-text">No ideas match right now</p>
-            <p className="text-[12px] text-studio-muted">
-              Click <strong className="text-studio-text">Suggest niche topics</strong> above to generate 3 fresh Short pitches.
-            </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="ghost" onClick={() => setManualOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={busy}>
+              Save Topic Idea
+            </Button>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {visibleIdeas.map((idea, index) => {
-              const sourceMeta = getIdeaSourcePlain(idea.source_type);
-              const artGrad = ART_GRADIENTS[index % ART_GRADIENTS.length];
-              const isRejected = idea.status === "rejected";
-              const isProduced = idea.status === "in_production" || idea.status === "produced";
-              return (
-                <article
-                  key={idea.id}
-                  className="rounded-[16px] border border-studio-border bg-studio-panel2 overflow-hidden flex flex-col justify-between transition-all hover:border-[#49426A]"
-                >
-                  <div>
-                    <div className={`h-24 bg-gradient-to-br ${artGrad} border-b border-studio-border/60 p-4 flex items-end justify-between`}>
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses(sourceMeta.tone)}`}>
-                        {sourceMeta.label}
-                      </span>
-                      {idea.audience_interest_score != null && (
-                        <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses("green")}`}>
-                          {Math.round(idea.audience_interest_score)}% niche fit
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="p-4 space-y-2">
-                      <h3 className="text-[15px] font-semibold text-studio-text leading-snug">{idea.title}</h3>
-                      <p className="text-[12px] text-studio-muted leading-relaxed line-clamp-3">{idea.topic}</p>
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {idea.editorial_angle && (
-                          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses("neutral")}`}>
-                            {idea.editorial_angle}
-                          </span>
-                        )}
-                        {idea.originality_score != null && (
-                          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses("green")}`}>
-                            {Math.round(idea.originality_score)}% originality
-                          </span>
-                        )}
-                        {isProduced && (
-                          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses("purple")}`}>
-                            In production
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="px-4 py-3 border-t border-studio-border/70 flex items-center justify-between gap-2 bg-studio-surface/50">
-                    {!isRejected ? (
-                      <>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleStartProduction(idea.id, true)}
-                            className="studio-btn-primary text-[11px] py-1.5 px-3"
-                          >
-                            <Play className="h-3 w-3" />
-                            <span>Start production</span>
-                          </button>
-                          <Link
-                            href={`/studio`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              handleStartProduction(idea.id, false);
-                            }}
-                            className="studio-btn-quiet text-[11px]"
-                            title="Open manually in Production Studio"
-                          >
-                            Studio
-                          </Link>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleReject(idea.id)}
-                          aria-label={`Dismiss ${idea.title}`}
-                          className="p-1.5 rounded-lg text-studio-subtle hover:text-[#FF9AA8] hover:bg-studio-panel2 transition-colors"
-                        >
-                          <XCircle className="h-4 w-4" />
-                        </button>
-                      </>
-                    ) : (
-                      <span className="text-[11px] text-studio-subtle">Dismissed</span>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
+        </form>
+      </Modal>
     </div>
   );
 }

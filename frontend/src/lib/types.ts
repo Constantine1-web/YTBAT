@@ -14,6 +14,7 @@ export type ProductionState =
   | "YOUTUBE_PROCESSING"
   | "AWAITING_PUBLICATION_APPROVAL"
   | "PUBLICATION_APPROVED"
+  | "SCHEDULED"
   | "PUBLISHED"
   | "CANCELLED"
   | "FAILED"
@@ -139,6 +140,7 @@ export interface Production {
   final_video_asset_id: string | null;
   thumbnail_asset_id: string | null;
   captions_asset_id: string | null;
+  music_asset_id?: string | null;
   published_youtube_id: string | null;
   published_url: string | null;
   published_at: string | null;
@@ -165,9 +167,15 @@ export interface ScriptVersion {
   created_at: string;
 }
 
+export interface VisualAlignment {
+  aligned?: boolean;
+  match_score?: number;
+  reason?: string;
+}
+
 export interface ProductionScene {
   id: string;
-  storyboard_id: string;
+  storyboard_id?: string;
   scene_number: number;
   duration_sec: number;
   narrative_purpose: string;
@@ -183,6 +191,12 @@ export interface ProductionScene {
   status: string;
   regen_count: number;
   selected_asset_id: string | null;
+  visual_source_tier?: string;
+  asset_type?: string | null;
+  asset_provider?: string | null;
+  asset_model?: string | null;
+  asset_mime_type?: string | null;
+  visual_alignment?: VisualAlignment | null;
   last_error: string | null;
 }
 
@@ -214,6 +228,7 @@ export interface QualityReport {
 
 export interface BudgetSettings {
   monthly_budget_usd: number;
+  monthly_spend_usd?: number;
   max_cost_per_video_usd: number;
   max_generated_video_seconds: number;
   max_regens_per_scene: number;
@@ -226,4 +241,152 @@ export interface BudgetSettings {
   image_generation_enabled: boolean;
   flow_consumer_credits_balance: number;
   gemini_developer_credits_balance_usd: number;
+}
+
+export interface InboxCard {
+  id: string;
+  title: string;
+  working_topic: string;
+  state: ProductionState | string;
+  paused_reason?: string | null;
+  originality_score?: number | null;
+  editorial_verdict?: string | null;
+  proposed_youtube_title?: string | null;
+  estimated_cost_usd: number;
+  actual_cost_usd?: number | null;
+  actual_duration_sec?: number | null;
+  final_video_asset_id?: string | null;
+  thumbnail_asset_id?: string | null;
+  music_asset_id?: string | null;
+  has_storyboard: boolean;
+  has_script: boolean;
+  last_error?: string | null;
+  published_url?: string | null;
+  updated_at: string;
+  script?: {
+    id: string;
+    version_number: number;
+    hook: string;
+    context: string;
+    development: string;
+    supporting_facts: string;
+    conclusion: string;
+    full_narration: string;
+    estimated_duration_sec: number;
+  } | null;
+  sources: Array<{
+    id: string;
+    title: string;
+    url: string;
+    source_tier: string;
+    credibility_score: number;
+  }>;
+}
+
+export interface SuggestedIdeaItem {
+  id: string;
+  title: string;
+  topic: string;
+  editorial_angle?: string | null;
+  source_type: string;
+  audience_interest_score?: number | null;
+}
+
+export interface AutopilotInbox {
+  channel: {
+    id: string;
+    channel_name: string;
+    niche: string;
+    youtube_channel_title?: string | null;
+    default_duration_target_sec: number;
+  } | null;
+  scripts_to_approve: InboxCard[];
+  ready_for_upload: InboxCard[];
+  youtube_review: InboxCard[];
+  active_pipelines: InboxCard[];
+  attention_needed: InboxCard[];
+  suggested_ideas: SuggestedIdeaItem[];
+}
+
+export interface MusicTrackItem {
+  id: string;
+  storage_key: string;
+  mime_type: string;
+  file_size_bytes: number;
+  source_type?: string | null;
+  license_name?: string | null;
+  licensor_name?: string | null;
+  commercial_use_allowed?: boolean;
+  attribution_required?: boolean;
+  attribution_text?: string | null;
+  rights?: {
+    source_type?: string | null;
+    license_name?: string | null;
+    licensor_name?: string | null;
+    commercial_use_allowed?: boolean;
+    attribution_required?: boolean;
+    attribution_text?: string | null;
+  } | null;
+}
+
+export interface PeakSlot {
+  datetime_local_input?: string;
+  publish_at?: string;
+  label: string;
+  score: number | string;
+  reason: string;
+}
+
+export interface CalendarEntry {
+  id: string;
+  production_id: string;
+  title: string;
+  youtube_video_id?: string | null;
+  youtube_url?: string | null;
+  privacy_status: string;
+  processing_status: string;
+  scheduled_publish_at?: string | null;
+  published_at?: string | null;
+}
+
+export interface CalendarData {
+  scheduled: CalendarEntry[];
+  private_ready: CalendarEntry[];
+  published: CalendarEntry[];
+  recommended_peak_slots: PeakSlot[];
+  dna_summary?: string | null;
+}
+
+export interface AnalyticsVideoRow {
+  production_id: string;
+  title: string;
+  state: ProductionState | string;
+  originality_score: number | null;
+  cost_usd: number;
+  views: number;
+  likes: number;
+  comments: number;
+  avg_view_percentage: number | null;
+  youtube_url: string | null;
+}
+
+export interface AlgorithmProfileResponse {
+  dna: {
+    has_channel_history: boolean;
+    published_count: number;
+    winning_duration_bucket: string;
+    recommended_target_duration_sec: number;
+    winning_hook_style: string;
+    ideal_title_length_chars: number;
+    top_viewer_countries: Array<{
+      country: string;
+      views: number;
+      avg_view_percentage: number;
+    }>;
+    posting_style_tone: string;
+    top_videos: Array<Record<string, unknown>>;
+    hour_performance: Record<string, number>;
+    summary: string;
+  };
+  peak_slots: PeakSlot[];
 }

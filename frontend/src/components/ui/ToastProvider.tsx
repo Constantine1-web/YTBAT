@@ -1,9 +1,18 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+
+type ToastTone = "default" | "success" | "error";
+
+interface ToastItem {
+  id: number;
+  message: string;
+  tone: ToastTone;
+}
 
 interface ToastContextValue {
-  showToast: (message: string, tone?: "default" | "success" | "error") => void;
+  showToast: (message: string, tone?: ToastTone) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
@@ -11,31 +20,62 @@ const ToastContext = createContext<ToastContextValue>({
 });
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const [toast, setToast] = useState<{ message: string; tone: "default" | "success" | "error" } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const nextIdRef = useRef(1);
 
-  const showToast = useCallback((message: string, tone: "default" | "success" | "error" = "default") => {
-    setToast({ message, tone });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 3400);
+  const dismiss = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const showToast = useCallback(
+    (message: string, tone: ToastTone = "default") => {
+      const id = nextIdRef.current++;
+      setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    []
+  );
 
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      {toast && (
+      {toasts.length > 0 && (
         <div
-          role="status"
+          className="fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-[60] flex flex-col gap-2 max-w-[calc(100vw-2rem)] sm:max-w-sm"
           aria-live="polite"
-          className={`fixed bottom-5 right-5 z-50 rounded-full border px-4 py-2 text-[12px] font-medium shadow-[0_14px_34px_rgba(0,0,0,0.45)] backdrop-blur-md transition-all ${
-            toast.tone === "error"
-              ? "border-[#522432] bg-[#211218]/95 text-[#FF9AA8]"
-              : toast.tone === "success"
-                ? "border-[#264C3F] bg-[#11241E]/95 text-[#83EDC3]"
-                : "border-[#38334E] bg-[#181623]/95 text-[#F4F2FB]"
-          }`}
+          role="status"
         >
-          {toast.message}
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`flex items-start gap-2.5 rounded-[10px] border px-3.5 py-2.5 text-[12px] font-medium shadow-xl ${
+                t.tone === "error"
+                  ? "border-[#F17E8F]/35 bg-[#1E1419] text-[#F17E8F]"
+                  : t.tone === "success"
+                    ? "border-[#65D9AF]/35 bg-[#121D1A] text-[#65D9AF]"
+                    : "border-studio-borderStrong bg-studio-elevated text-studio-text"
+              }`}
+            >
+              {t.tone === "error" ? (
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : t.tone === "success" ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : (
+                <Info className="h-4 w-4 shrink-0 mt-0.5 text-studio-info" />
+              )}
+              <span className="flex-1 leading-relaxed">{t.message}</span>
+              <button
+                type="button"
+                onClick={() => dismiss(t.id)}
+                aria-label="Dismiss notification"
+                className="opacity-70 hover:opacity-100 shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </ToastContext.Provider>

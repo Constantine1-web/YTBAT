@@ -1,13 +1,31 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, Cpu, Music, RefreshCw, Save, ShieldCheck, Sparkles, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Cpu,
+  Music,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedAudio } from "@/components/media/AuthorizedMedia";
+import { WorkspaceHeader } from "@/components/ui/WorkspaceHeader";
+import { SearchInput } from "@/components/ui/SearchInput";
+import { Button } from "@/components/ui/Button";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SwitchToggle } from "@/components/ui/SwitchToggle";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { useToast } from "@/components/ui/ToastProvider";
-import { getBadgeClasses } from "@/lib/status";
-import type { ChannelProfile } from "@/lib/types";
+import { getMusicLicenseInfo } from "@/lib/status";
+import type { ChannelProfile, MusicTrackItem } from "@/lib/types";
+
+type SettingsSection = "identity" | "creative" | "checkpoints" | "freemode" | "music";
 
 const VOICE_OPTIONS = [
   { value: "en-US-AndrewMultilingualNeural", label: "Andrew · Warm Storyteller (Expressive)" },
@@ -24,8 +42,8 @@ const VOICE_OPTIONS = [
 
 export default function SettingsPage() {
   const { showToast } = useToast();
+  const [section, setSection] = useState<SettingsSection>("identity");
 
-  // Channel Identity & Switch Niche
   const [channel, setChannel] = useState<ChannelProfile | null>(null);
   const [channelName, setChannelName] = useState("");
   const [channelHandle, setChannelHandle] = useState("");
@@ -37,7 +55,7 @@ export default function SettingsPage() {
     "Documentary 9:16 pacing with crisp text callouts and varied visual treatments"
   );
   const [voiceProvider, setVoiceProvider] = useState("edge_tts");
-  const [voiceName, setVoiceName] = useState("en-US-ChristopherNeural");
+  const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
   const [speakingRate, setSpeakingRate] = useState(1.0);
   const [pitch, setPitch] = useState(0.0);
   const [durationTarget, setDurationTarget] = useState(55);
@@ -50,16 +68,13 @@ export default function SettingsPage() {
   const [switchingNiche, setSwitchingNiche] = useState(false);
   const [analyzingChannel, setAnalyzingChannel] = useState(false);
 
-  // Autopilot Buffer Checkpoints
   const [scheduleCfg, setScheduleCfg] = useState<Record<string, any> | null>(null);
-
-  // Spend Guardrails & Free AI Pool
   const [budget, setBudget] = useState<Record<string, any> | null>(null);
   const [pricing, setPricing] = useState<Array<Record<string, any>>>([]);
   const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
 
-  // Royalty-Free Music Library
-  const [music, setMusic] = useState<Array<Record<string, any>>>([]);
+  const [music, setMusic] = useState<MusicTrackItem[]>([]);
+  const [musicSearch, setMusicSearch] = useState("");
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [musicSourceType, setMusicSourceType] = useState("youtube_audio_library");
   const [musicLicenseName, setMusicLicenseName] = useState("YouTube Audio Library License");
@@ -84,7 +99,7 @@ export default function SettingsPage() {
         setBrandVoiceTone(ch.brand_voice_tone);
         setVisualStyleGuide(ch.visual_style_guide);
         setVoiceProvider(String(ch.default_voice_profile?.provider || "edge_tts"));
-        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-ChristopherNeural"));
+        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-AndrewMultilingualNeural"));
         setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
         setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
         setDurationTarget(ch.default_duration_target_sec);
@@ -96,7 +111,7 @@ export default function SettingsPage() {
     apiRequest<Record<string, any>>("/api/v1/autopilot/schedule").then(setScheduleCfg).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/budget").then(setBudget).catch(() => null);
     apiRequest<Array<Record<string, any>>>("/api/v1/billing/pricing").then(setPricing).catch(() => null);
-    apiRequest<Array<Record<string, any>>>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
+    apiRequest<MusicTrackItem[]>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/llm-pool").then(setLlmPool).catch(() => null);
   };
 
@@ -132,7 +147,7 @@ export default function SettingsPage() {
         }),
       });
       setChannel(updated);
-      showToast("Channel settings saved.", "success");
+      showToast("Studio settings saved.", "success");
     } catch (err) {
       const m = err instanceof Error ? err.message : "Failed to save channel profile.";
       setErrorMsg(m);
@@ -152,20 +167,14 @@ export default function SettingsPage() {
     setSwitchingNiche(true);
     setErrorMsg(null);
     try {
-      const res = await apiRequest<{ profile: ChannelProfile; archived_draft_ideas: number }>(
-        "/api/v1/channel/switch-niche",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            ...target,
-            archive_stale_drafts: true,
-          }),
-        }
-      );
+      const res = await apiRequest<{ profile: ChannelProfile }>("/api/v1/channel/switch-niche", {
+        method: "POST",
+        body: JSON.stringify({ ...target, archive_stale_drafts: true }),
+      });
       setCustomSwitchNiche("");
       setSelectedPresetNiche("");
-      showToast("Niche updated. Your past videos and analytics are preserved.", "success");
       setNiche(res.profile.niche);
+      showToast(`Switched niche to "${res.profile.niche}". History preserved.`, "success");
       loadAll();
     } catch (err) {
       const m = err instanceof Error ? err.message : "Failed to switch niche.";
@@ -184,7 +193,7 @@ export default function SettingsPage() {
       showToast(`Channel analyzed. Suggested niche: "${res.detected_niche}".`, "success");
       loadAll();
     } catch (err) {
-      const m = err instanceof Error ? err.message : "Connect your YouTube channel first in Review & Publish.";
+      const m = err instanceof Error ? err.message : "Connect YouTube first in Review Queue.";
       setErrorMsg(m);
       showToast(m, "error");
     } finally {
@@ -195,8 +204,8 @@ export default function SettingsPage() {
   const handleSaveBudget = async (nextBudget?: Record<string, any>) => {
     const payload = nextBudget || budget;
     if (!payload) return;
-    setErrorMsg(null);
     setSaving(true);
+    setErrorMsg(null);
     try {
       const updated = await apiRequest<Record<string, any>>("/api/v1/billing/budget", {
         method: "PUT",
@@ -214,15 +223,14 @@ export default function SettingsPage() {
   };
 
   const handleResetModelPool = async () => {
-    setErrorMsg(null);
     try {
       const res = await apiRequest<{ pool: Record<string, any> }>("/api/v1/billing/llm-pool/reset-cooldowns", {
         method: "POST",
       });
       setLlmPool(res.pool);
-      showToast("Free model pool refreshed. Available models are ready.", "success");
+      showToast("Free model pool reset.", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not reset model pool.", "error");
+      showToast(err instanceof Error ? err.message : "Reset failed.", "error");
     }
   };
 
@@ -237,16 +245,15 @@ export default function SettingsPage() {
         }),
       });
       setScheduleCfg((prev) => ({ ...(prev || {}), ...updated }));
-      showToast(updated.enabled ? "Hands-Free Buffer turned on." : "Hands-Free Buffer paused.", "success");
+      showToast(updated.enabled ? "Hands-Free Buffer turned ON." : "Hands-Free Buffer paused.", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed to update buffer setting.", "error");
+      showToast(err instanceof Error ? err.message : "Update failed.", "error");
     }
   };
 
   const handleUploadMusic = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!musicFile) return;
-    setErrorMsg(null);
     const fd = new FormData();
     fd.append("file", musicFile);
     fd.append("source_type", musicSourceType);
@@ -256,93 +263,116 @@ export default function SettingsPage() {
     try {
       await apiRequest("/api/v1/assets/music-library", { method: "POST", body: fd });
       setMusicFile(null);
-      showToast("Licensed music track added to your library.", "success");
+      showToast("Music track added with license record.", "success");
       loadAll();
     } catch (err) {
-      const m = err instanceof Error ? err.message : "Failed to upload track.";
-      setErrorMsg(m);
-      showToast(m, "error");
+      showToast(err instanceof Error ? err.message : "Upload failed.", "error");
     }
   };
 
-  const freeModeActive = !budget || (!budget.allow_paid_api_calls && Number(budget.monthly_budget_usd) === 0);
+  const freeModeVerified = Boolean(budget) && !budget?.allow_paid_api_calls && Number(budget?.monthly_budget_usd) === 0;
+  const filteredMusic = music.filter((m) => {
+    const q = musicSearch.trim().toLowerCase();
+    if (!q) return true;
+    const info = getMusicLicenseInfo(m);
+    return `${m.storage_key} ${info.licenseName} ${info.licensorName}`.toLowerCase().includes(q);
+  });
+
+  const navItems: Array<{ id: SettingsSection; label: string }> = [
+    { id: "identity", label: "Channel Identity" },
+    { id: "creative", label: "Creative Defaults" },
+    { id: "checkpoints", label: "Production Checkpoints" },
+    { id: "freemode", label: "Free Mode & AI Engine" },
+    { id: "music", label: "Music Library" },
+  ];
 
   return (
-    <div className="max-w-[1440px] mx-auto space-y-5">
-      {/* Page Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
-            Your channel &amp; studio controls
-          </div>
-          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">Make the studio yours.</h1>
-          <p className="text-[13px] text-studio-muted mt-1">
-            Change your niche whenever you like, tune your approval checkpoints, and keep spending predictable.
-          </p>
-        </div>
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium ${getBadgeClasses(
-            channel?.youtube_channel_id ? "green" : "neutral"
-          )}`}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              channel?.youtube_channel_id ? "bg-[#42D6A0]" : "bg-studio-subtle"
-            }`}
-          />
-          {channel?.youtube_channel_id ? `Connected: ${channel.youtube_channel_title || "YouTube"}` : "Channel local"}
-        </span>
-      </div>
+    <div className="max-w-[1280px] mx-auto space-y-5">
+      <WorkspaceHeader
+        eyebrow="Studio Settings"
+        title="Configure your studio"
+        subtitle="Manage channel identity, narrator defaults, mandatory checkpoints, free-mode guardrails, and cleared music."
+        actions={
+          <StatusBadge tone={channel?.youtube_channel_id ? "green" : "neutral"} dot size="sm">
+            {channel?.youtube_channel_id ? `YouTube: ${channel.youtube_channel_title || "Connected"}` : "Local studio"}
+          </StatusBadge>
+        }
+      />
 
-      {errorMsg && (
-        <div className="rounded-[12px] border border-[#522432] bg-[#2F171F]/80 px-4 py-2.5 text-[12px] text-[#FF9AA8]">
-          {errorMsg}
-        </div>
-      )}
+      {errorMsg && <ErrorBanner message={errorMsg} onDismiss={() => setErrorMsg(null)} />}
 
-      {/* $0 Mode Guard Banner */}
+      {/* Unmistakable Free Mode Banner */}
       <div
-        className={`rounded-[16px] border px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${
-          freeModeActive
-            ? "border-[#264C3F] bg-gradient-to-r from-[#11261F] to-[#12111D]"
-            : "border-[#3D3169] bg-gradient-to-r from-[#1D1833] to-[#12111D]"
+        className={`rounded-[12px] border px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${
+          freeModeVerified
+            ? "border-[#65D9AF]/30 bg-[#65D9AF]/10"
+            : budget
+              ? "border-[#9B83FF]/30 bg-[#9B83FF]/10"
+              : "border-studio-border bg-studio-surface"
         }`}
       >
         <div className="space-y-0.5">
-          <div className="text-[14px] font-semibold text-studio-text">
-            {freeModeActive ? "$0 Free Mode Active" : "Custom Spend Guardrail Configured"}
+          <div className={`text-[14px] font-semibold ${freeModeVerified ? "text-studio-emerald" : "text-studio-text"}`}>
+            {freeModeVerified
+              ? "FREE MODE ACTIVE"
+              : budget
+                ? `Custom Spend Cap · $${Number(budget.monthly_budget_usd).toFixed(2)}/mo`
+                : "Checking spend settings..."}
           </div>
           <p className="text-[12px] text-studio-muted">
-            {freeModeActive
-              ? "No paid API usage unless you explicitly switch it on. Monthly spend cap is $0.00."
-              : `Paid API calls require explicit permission and are capped at $${Number(budget?.monthly_budget_usd || 0).toFixed(2)}/mo.`}
+            {freeModeVerified
+              ? "Paid API calls are turned OFF. Current monthly cap is $0.00."
+              : budget
+                ? `Current spend: $${Number(budget.monthly_spend_usd || 0).toFixed(2)} · Paid APIs ${budget.allow_paid_api_calls ? "enabled (opt-in)" : "disabled"}.`
+                : "Loading verified billing configuration from backend."}
           </p>
         </div>
-        <span className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${getBadgeClasses(freeModeActive ? "green" : "purple")}`}>
-          Spend protected
-        </span>
+        <StatusBadge tone={freeModeVerified ? "green" : "purple"} dot size="sm">
+          {freeModeVerified ? "Protected ($0.00 cap)" : "Guarded"}
+        </StatusBadge>
       </div>
 
-      {/* 4-Card Workspace Grid matching Mockup Screen 6 */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
-        {/* Card 1: Channel Identity & Niche */}
-        <section className="studio-card p-5 space-y-4">
+      {/* Section Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-studio-border pb-3" role="tablist">
+        {navItems.map((item) => {
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSection(item.id)}
+              className={`rounded-[8px] border px-3.5 py-2 text-[12px] font-medium transition-colors ${
+                active
+                  ? "bg-studio-elevated border-studio-borderStrong text-studio-text"
+                  : "border-transparent text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. CHANNEL IDENTITY */}
+      {section === "identity" && (
+        <section className="studio-card p-6 space-y-5 max-w-3xl">
           <div>
-            <h2 className="text-[16px] font-semibold text-studio-text">Channel identity &amp; niche</h2>
+            <h2 className="text-[16px] font-semibold text-studio-text">Channel Identity &amp; Niche</h2>
             <p className="text-[12px] text-studio-muted mt-0.5">
-              Your creative direction can evolve anytime without losing your video history.
+              Switching niches never deletes previous Shorts or historical analytics.
             </p>
           </div>
 
-          <form onSubmit={saveChannelIdentity} className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <form onSubmit={saveChannelIdentity} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-[11px] font-medium text-studio-subtle mb-1">Channel name</label>
                 <input
                   required
                   value={channelName}
                   onChange={(e) => setChannelName(e.target.value)}
-                  placeholder="Frame by Frame"
                   className="studio-input"
                 />
               </div>
@@ -351,7 +381,7 @@ export default function SettingsPage() {
                 <input
                   value={channelHandle}
                   onChange={(e) => setChannelHandle(e.target.value)}
-                  placeholder="@framebyframe"
+                  placeholder="@yourhandle"
                   className="studio-input"
                 />
               </div>
@@ -359,34 +389,26 @@ export default function SettingsPage() {
 
             <div>
               <label className="block text-[11px] font-medium text-studio-subtle mb-1">Current niche</label>
-              <input
-                required
-                value={niche}
-                onChange={(e) => setNiche(e.target.value)}
-                placeholder="e.g. Technology Explained"
-                className="studio-input"
-              />
+              <input required value={niche} onChange={(e) => setNiche(e.target.value)} className="studio-input" />
             </div>
 
-            {/* Quick Niche Switcher */}
-            <div className="studio-subcard p-3.5 space-y-2.5">
+            <div className="studio-subcard p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-studio-text">Switch niche cleanly</span>
+                <span className="text-[12px] font-semibold text-studio-text">Switch Niche</span>
                 {nicheOptions?.youtube_analysis?.detected_niche && (
                   <button
                     type="button"
                     disabled={switchingNiche}
                     onClick={() => handleApplySwitchNiche(nicheOptions.youtube_analysis)}
-                    className="text-[11px] text-[#83EDC3] hover:underline"
+                    className="text-[11px] text-studio-emerald hover:underline"
                   >
-                    Restore YouTube match
+                    Restore YouTube-matched niche ({nicheOptions.youtube_analysis.detected_niche})
                   </button>
                 )}
               </div>
-
               <div className="flex flex-col sm:flex-row gap-2">
                 <select
-                  aria-label="Choose niche preset"
+                  aria-label="Preset niche"
                   value={selectedPresetNiche}
                   onChange={(e) => setSelectedPresetNiche(e.target.value)}
                   className="studio-input flex-1"
@@ -398,9 +420,10 @@ export default function SettingsPage() {
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
-                  disabled={switchingNiche || (!selectedPresetNiche && customSwitchNiche.trim().length < 2)}
+                <Button
+                  variant="primary"
+                  loading={switchingNiche}
+                  disabled={!selectedPresetNiche && customSwitchNiche.trim().length < 2}
                   onClick={() => {
                     if (customSwitchNiche.trim().length >= 2) {
                       handleApplySwitchNiche({ niche: customSwitchNiche.trim() });
@@ -409,47 +432,16 @@ export default function SettingsPage() {
                       if (preset) handleApplySwitchNiche(preset);
                     }
                   }}
-                  className="studio-btn-primary shrink-0"
                 >
-                  {switchingNiche ? "Switching..." : "Apply niche"}
-                </button>
+                  Apply Niche
+                </Button>
               </div>
               <input
                 value={customSwitchNiche}
                 onChange={(e) => setCustomSwitchNiche(e.target.value)}
-                placeholder="Or enter any custom niche..."
-                className="studio-input text-[12px]"
+                placeholder="Or enter a custom niche..."
+                className="studio-input !text-[12px]"
               />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice narrator</label>
-                <select
-                  value={voiceName}
-                  onChange={(e) => setVoiceName(e.target.value)}
-                  className="studio-input"
-                >
-                  {VOICE_OPTIONS.map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-studio-subtle mb-1">Target duration (seconds)</label>
-                <select
-                  value={durationTarget}
-                  onChange={(e) => setDurationTarget(Number(e.target.value))}
-                  className="studio-input"
-                >
-                  <option value={30}>15–30 seconds</option>
-                  <option value={55}>45–60 seconds (Default Shorts)</option>
-                  <option value={75}>60–90 seconds</option>
-                  <option value={120}>90–180 seconds</option>
-                </select>
-              </div>
             </div>
 
             <div>
@@ -458,60 +450,234 @@ export default function SettingsPage() {
                 required
                 value={targetAudience}
                 onChange={(e) => setTargetAudience(e.target.value)}
-                placeholder="Curious viewers who love sharp explanations"
                 className="studio-input"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Editorial style &amp; direction</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Editorial direction</label>
               <textarea
                 required
-                rows={2}
+                rows={3}
                 value={editorialDirection}
                 onChange={(e) => setEditorialDirection(e.target.value)}
-                placeholder="Describe your voice, originality standard, and what clichés to avoid..."
                 className="studio-input"
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-studio-border/70">
-              <button
-                type="button"
-                disabled={analyzingChannel}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-studio-border">
+              <Button
+                loading={analyzingChannel}
                 onClick={handleAnalyzeChannel}
-                className="studio-btn"
+                icon={<Sparkles className="h-3.5 w-3.5 text-studio-accent" />}
               >
-                <Sparkles className="h-3.5 w-3.5 text-[#C7B8FF]" />
-                <span>{analyzingChannel ? "Analyzing..." : "Analyze my YouTube channel"}</span>
-              </button>
-
-              <button type="submit" disabled={saving} className="studio-btn-primary">
-                <Save className="h-3.5 w-3.5" />
-                <span>{saving ? "Saving..." : "Save channel identity"}</span>
-              </button>
+                Analyze YouTube Channel
+              </Button>
+              <Button type="submit" variant="primary" loading={saving} icon={<Save className="h-3.5 w-3.5" />}>
+                Save Identity
+              </Button>
             </div>
           </form>
         </section>
+      )}
 
-        {/* Card 2: Free AI Engine & Spend Guardrails */}
-        <section className="studio-card p-5 space-y-4">
+      {/* 2. CREATIVE DEFAULTS */}
+      {section === "creative" && (
+        <section className="studio-card p-6 space-y-5 max-w-3xl">
+          <div>
+            <h2 className="text-[16px] font-semibold text-studio-text">Creative Defaults</h2>
+            <p className="text-[12px] text-studio-muted mt-0.5">
+              Voice, duration, and visual defaults used for every new Short.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice provider</label>
+              <select
+                value={voiceProvider}
+                onChange={(e) => setVoiceProvider(e.target.value)}
+                className="studio-input"
+              >
+                <option value="edge_tts">Edge Neural TTS (Free)</option>
+                <option value="google_cloud_tts">Google Cloud TTS (Opt-in)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Narrator voice</label>
+              <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="studio-input">
+                {VOICE_OPTIONS.map((v) => (
+                  <option key={v.value} value={v.value}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">
+                Speaking rate ({speakingRate.toFixed(2)}×)
+              </label>
+              <input
+                type="range"
+                min={0.8}
+                max={1.25}
+                step={0.05}
+                value={speakingRate}
+                onChange={(e) => setSpeakingRate(Number(e.target.value))}
+                className="w-full accent-[#9B83FF]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">
+                Default duration ({durationTarget}s · 15–180s)
+              </label>
+              <input
+                type="number"
+                min={15}
+                max={180}
+                value={durationTarget}
+                onChange={(e) => setDurationTarget(Number(e.target.value))}
+                className="studio-input font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-studio-subtle mb-1">Brand voice tone</label>
+            <input
+              value={brandVoiceTone}
+              onChange={(e) => setBrandVoiceTone(e.target.value)}
+              className="studio-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-studio-subtle mb-1">Visual style guide</label>
+            <textarea
+              rows={3}
+              value={visualStyleGuide}
+              onChange={(e) => setVisualStyleGuide(e.target.value)}
+              className="studio-input"
+            />
+          </div>
+
+          <div className="studio-subcard p-3.5 text-[12px] text-studio-muted">
+            Caption styling (bold word-pop highlight, high contrast outline, bottom Shorts safe-zone framing) and sidechain audio ducking are managed automatically by the FFmpeg pipeline.
+          </div>
+
+          <div className="flex justify-end">
+            <Button variant="primary" loading={saving} onClick={() => saveChannelIdentity()} icon={<Save className="h-3.5 w-3.5" />}>
+              Save Creative Defaults
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {/* 3. PRODUCTION CHECKPOINTS */}
+      {section === "checkpoints" && (
+        <section className="studio-card p-6 space-y-4 max-w-3xl">
+          <div>
+            <h2 className="text-[16px] font-semibold text-studio-text">Production Checkpoints</h2>
+            <p className="text-[12px] text-studio-muted mt-0.5">
+              Understand exactly where the studio pauses for your input. Public publishing always requires human approval.
+            </p>
+          </div>
+
+          <div className="divide-y divide-studio-border">
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Pause for script &amp; storyboard review</div>
+                <div className="text-[12px] text-studio-muted">
+                  Lets you inspect planned visuals and sources before media assembly runs.
+                </div>
+              </div>
+              <SwitchToggle
+                checked={requireStoryboardApproval}
+                ariaLabel="Pause for script and storyboard review"
+                onChange={() => setRequireStoryboardApproval((v) => !v)}
+              />
+            </div>
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Default synthetic / AI media disclosure</div>
+                <div className="text-[12px] text-studio-muted">
+                  Pre-selects YouTube&apos;s altered/synthetic media flag during Stage 1 review.
+                </div>
+              </div>
+              <SwitchToggle
+                checked={defaultSyntheticMedia}
+                ariaLabel="Default synthetic media disclosure"
+                onChange={() => setDefaultSyntheticMedia((v) => !v)}
+              />
+            </div>
+
+            {scheduleCfg && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-studio-text">Hands-Free Buffer</div>
+                  <div className="text-[12px] text-studio-muted">
+                    Keeps up to {scheduleCfg.target_script_buffer || 2} vetted scripts ready in your Command Center inbox.
+                  </div>
+                </div>
+                <SwitchToggle
+                  checked={Boolean(scheduleCfg.enabled)}
+                  ariaLabel="Hands-Free Buffer"
+                  onChange={handleToggleBuffer}
+                />
+              </div>
+            )}
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Stage 1 · Approve before private upload</div>
+                <div className="text-[12px] text-studio-muted">Mandatory server-enforced human gate.</div>
+              </div>
+              <StatusBadge tone="green">
+                <Check className="h-3 w-3" /> Always on
+              </StatusBadge>
+            </div>
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-studio-text">Stage 2 · Approve before public release</div>
+                <div className="text-[12px] text-studio-muted">Mandatory human gate after YouTube processing finishes.</div>
+              </div>
+              <StatusBadge tone="green">
+                <Check className="h-3 w-3" /> Always on
+              </StatusBadge>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-2">
+            <Button variant="primary" loading={saving} onClick={() => saveChannelIdentity()} icon={<Save className="h-3.5 w-3.5" />}>
+              Save Checkpoints
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {/* 4. FREE MODE & AI ENGINE */}
+      {section === "freemode" && (
+        <section className="studio-card p-6 space-y-5 max-w-3xl">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-[16px] font-semibold text-studio-text">Free AI engine &amp; spend guardrails</h2>
+              <h2 className="text-[16px] font-semibold text-studio-text">Free Mode &amp; AI Engine</h2>
               <p className="text-[12px] text-studio-muted mt-0.5">
-                Live model availability. Paid services stay off until you explicitly opt in.
+                Monitor free-tier model rotation and keep paid services turned off by default.
               </p>
             </div>
-            <Cpu className="h-4 w-4 text-[#C7B8FF] shrink-0 mt-1" />
+            <Cpu className="h-5 w-5 text-studio-accent shrink-0" />
           </div>
 
           {budget && (
             <div className="divide-y divide-studio-border">
-              <div className="py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-[13px] font-medium text-studio-text">Maximum spend per month</div>
-                  <div className="text-[11px] text-studio-muted">Hard cap across all optional paid services (USD).</div>
+                  <div className="text-[13px] font-medium text-studio-text">Monthly spend cap (USD)</div>
+                  <div className="text-[11px] text-studio-muted">
+                    Current spend: ${Number(budget.monthly_spend_usd || 0).toFixed(4)}
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <input
@@ -522,44 +688,39 @@ export default function SettingsPage() {
                     onChange={(e) => setBudget({ ...budget, monthly_budget_usd: Number(e.target.value) })}
                     className="studio-input w-24 text-right font-mono"
                   />
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => handleSaveBudget()}
-                    className="studio-btn text-[11px] py-1.5"
-                  >
+                  <Button size="sm" loading={saving} onClick={() => handleSaveBudget()}>
                     Save
-                  </button>
+                  </Button>
                 </div>
               </div>
 
               <div className="py-3 flex items-center justify-between gap-4">
                 <div>
-                  <div className="text-[13px] font-medium text-studio-text">Allow paid AI APIs</div>
-                  <div className="text-[11px] text-studio-muted">Explicit permission required before any paid call runs.</div>
+                  <div className="text-[13px] font-medium text-studio-text">Paid API opt-in</div>
+                  <div className="text-[11px] text-studio-muted">
+                    Disabled by default. Paid calls cannot run unless switched ON here.
+                  </div>
                 </div>
                 <SwitchToggle
                   checked={Boolean(budget.allow_paid_api_calls)}
                   disabled={saving}
-                  ariaLabel="Allow paid AI APIs"
+                  ariaLabel="Paid API opt-in"
                   onChange={() => {
-                    const updated = { ...budget, allow_paid_api_calls: !budget.allow_paid_api_calls };
-                    setBudget(updated);
-                    handleSaveBudget(updated);
+                    const next = { ...budget, allow_paid_api_calls: !budget.allow_paid_api_calls };
+                    setBudget(next);
+                    handleSaveBudget(next);
                   }}
                 />
               </div>
             </div>
           )}
 
-          {/* Free Model Pool Status */}
-          <div className="space-y-2.5 pt-2">
+          {/* Free AI Model Pool */}
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-studio-subtle">
-                Free model rotation pool
-              </span>
+              <span className="text-[12px] font-semibold text-studio-text">Free AI Model Pool</span>
               {llmPool && (
-                <span className="text-[11px] text-[#83EDC3]">
+                <span className="text-[11px] text-studio-emerald">
                   {llmPool.available_gemini_count ?? 0}/{llmPool.gemini_models?.length ?? 0} ready
                 </span>
               )}
@@ -567,7 +728,7 @@ export default function SettingsPage() {
 
             {llmPool?.gemini_models?.length ? (
               <div className="space-y-2">
-                {llmPool.gemini_models.slice(0, 6).map((m: any) => {
+                {llmPool.gemini_models.map((m: any) => {
                   const ready = m.status === "available";
                   return (
                     <div
@@ -575,48 +736,46 @@ export default function SettingsPage() {
                       className="studio-subcard px-3.5 py-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-studio-text truncate">{m.model}</div>
+                        <div className="text-[12px] font-medium text-studio-text truncate font-mono">{m.model}</div>
                         <div className="text-[11px] text-studio-muted">
-                          {ready ? "Ready for requests" : `Rate limit resets in ${Math.max(1, Math.ceil((m.cooldown_sec_remaining || 60) / 60))} min`}
+                          {ready
+                            ? "Ready"
+                            : `Rate-limited · resets in ${Math.max(1, Math.ceil((m.cooldown_sec_remaining || 60) / 60))}m`}
                         </div>
                       </div>
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses(ready ? "green" : "yellow")}`}>
-                        {ready ? "Ready" : "Cooling down"}
-                      </span>
+                      <StatusBadge tone={ready ? "green" : "yellow"} dot>
+                        {ready ? "Available" : "Rate-limited"}
+                      </StatusBadge>
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="studio-subcard px-3.5 py-3 text-[12px] text-studio-muted">
-                Checking free model pool availability...
-              </div>
+              <div className="studio-subcard p-3 text-[12px] text-studio-muted">Checking model availability...</div>
             )}
 
-            <button type="button" onClick={handleResetModelPool} className="studio-btn">
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Reset model pool</span>
-            </button>
+            <Button size="sm" onClick={handleResetModelPool} icon={<RefreshCw className="h-3.5 w-3.5" />}>
+              Reset Model Pool
+            </Button>
           </div>
 
-          {/* Advanced Technical Pricing & Quotas Drawer */}
+          {/* Collapsible Advanced Pricing Table */}
           {budget && (
-            <details className="pt-2 border-t border-studio-border/70">
+            <details className="pt-2 border-t border-studio-border">
               <summary className="cursor-pointer inline-flex items-center gap-1.5 text-[12px] font-medium text-studio-muted hover:text-studio-text">
                 <ChevronDown className="h-3.5 w-3.5" />
-                <span>Advanced · Provider pricing &amp; optional API toggles</span>
+                <span>Advanced · Provider pricing &amp; optional API flags</span>
               </summary>
-
               <div className="mt-3 space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[12px]">
                   <div>
-                    <label className="block text-[10px] text-studio-subtle mb-1">Max / Video ($)</label>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Max/Video ($)</label>
                     <input
                       type="number"
                       step="0.25"
                       value={budget.max_cost_per_video_usd}
                       onChange={(e) => setBudget({ ...budget, max_cost_per_video_usd: Number(e.target.value) })}
-                      className="studio-input font-mono text-[12px]"
+                      className="studio-input font-mono !text-[12px]"
                     />
                   </div>
                   <div>
@@ -625,16 +784,16 @@ export default function SettingsPage() {
                       type="number"
                       value={budget.max_generated_video_seconds}
                       onChange={(e) => setBudget({ ...budget, max_generated_video_seconds: Number(e.target.value) })}
-                      className="studio-input font-mono text-[12px]"
+                      className="studio-input font-mono !text-[12px]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-studio-subtle mb-1">Max Scene Regens</label>
+                    <label className="block text-[10px] text-studio-subtle mb-1">Max Regens</label>
                     <input
                       type="number"
                       value={budget.max_regens_per_scene ?? 2}
                       onChange={(e) => setBudget({ ...budget, max_regens_per_scene: Number(e.target.value) })}
-                      className="studio-input font-mono text-[12px]"
+                      className="studio-input font-mono !text-[12px]"
                     />
                   </div>
                   <div>
@@ -643,48 +802,17 @@ export default function SettingsPage() {
                       type="number"
                       step="0.5"
                       value={budget.gemini_developer_credits_balance_usd}
-                      onChange={(e) =>
-                        setBudget({ ...budget, gemini_developer_credits_balance_usd: Number(e.target.value) })
-                      }
-                      className="studio-input font-mono text-[12px]"
+                      onChange={(e) => setBudget({ ...budget, gemini_developer_credits_balance_usd: Number(e.target.value) })}
+                      className="studio-input font-mono !text-[12px]"
                     />
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
-                  <label className="flex items-center gap-2 text-studio-muted">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(budget.video_generation_enabled)}
-                      onChange={(e) => setBudget({ ...budget, video_generation_enabled: e.target.checked })}
-                    />
-                    <span>Paid Video API</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-studio-muted">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(budget.image_generation_enabled)}
-                      onChange={(e) => setBudget({ ...budget, image_generation_enabled: e.target.checked })}
-                    />
-                    <span>Paid Image API</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-studio-muted">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(budget.tts_enabled)}
-                      onChange={(e) => setBudget({ ...budget, tts_enabled: e.target.checked })}
-                    />
-                    <span>Google Cloud TTS</span>
-                  </label>
-                </div>
-
-                <button type="button" onClick={() => handleSaveBudget()} className="studio-btn text-[11px]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#42D6A0]" />
-                  <span>Save advanced budget limits</span>
-                </button>
+                <Button size="sm" onClick={() => handleSaveBudget()} icon={<ShieldCheck className="h-3.5 w-3.5 text-studio-emerald" />}>
+                  Save Advanced Limits
+                </Button>
 
                 {pricing.length > 0 && (
-                  <div className="overflow-x-auto border border-studio-border rounded-[10px]">
+                  <div className="overflow-x-auto border border-studio-border rounded-[8px]">
                     <table className="w-full text-left text-[11px] font-mono">
                       <thead className="bg-studio-panel2 text-studio-subtle border-b border-studio-border">
                         <tr>
@@ -699,7 +827,7 @@ export default function SettingsPage() {
                         {pricing.map((p, idx) => (
                           <tr key={p.id}>
                             <td className="py-1.5 px-2.5 text-studio-text">{p.provider}</td>
-                            <td className="py-1.5 px-2.5 text-[#92C6FF]">{p.model}</td>
+                            <td className="py-1.5 px-2.5 text-studio-info">{p.model}</td>
                             <td className="py-1.5 px-2.5">
                               <input
                                 type="number"
@@ -710,7 +838,7 @@ export default function SettingsPage() {
                                   next[idx] = { ...p, unit_price_usd: Number(e.target.value) };
                                   setPricing(next);
                                 }}
-                                className="w-20 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-white"
+                                className="w-20 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-studio-text"
                               />
                             </td>
                             <td className="py-1.5 px-2.5">
@@ -722,7 +850,7 @@ export default function SettingsPage() {
                                   next[idx] = { ...p, free_monthly_units: Number(e.target.value) };
                                   setPricing(next);
                                 }}
-                                className="w-16 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-[#83EDC3]"
+                                className="w-16 rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 text-studio-emerald"
                               />
                             </td>
                             <td className="py-1.5 px-2.5 text-right">
@@ -740,9 +868,9 @@ export default function SettingsPage() {
                                       free_monthly_units: Number(p.free_monthly_units),
                                     }),
                                   });
-                                  showToast(`Updated pricing for ${p.model}.`, "success");
+                                  showToast(`Saved pricing for ${p.model}.`, "success");
                                 }}
-                                className="text-[#C7B8FF] hover:text-white"
+                                className="text-studio-accent hover:underline"
                               >
                                 Save
                               </button>
@@ -757,245 +885,191 @@ export default function SettingsPage() {
             </details>
           )}
         </section>
+      )}
 
-        {/* Card 3: Production Checkpoints */}
-        <section className="studio-card p-5 space-y-2">
-          <div className="pb-2">
-            <h2 className="text-[16px] font-semibold text-studio-text">Production checkpoints</h2>
-            <p className="text-[12px] text-studio-muted mt-0.5">
-              Choose which decisions always pause for your personal review.
-            </p>
-          </div>
-
-          <div className="divide-y divide-studio-border">
-            <div className="py-3 flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] font-medium text-studio-text">Approve every script &amp; storyboard first</div>
-                <div className="text-[11px] text-studio-muted">Recommended before scene assembly runs.</div>
-              </div>
-              <SwitchToggle
-                checked={requireStoryboardApproval}
-                ariaLabel="Approve every script and storyboard"
-                onChange={() => setRequireStoryboardApproval((v) => !v)}
-              />
-            </div>
-
-            <div className="py-3 flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] font-medium text-studio-text">Default AI / synthetic media disclosure</div>
-                <div className="text-[11px] text-studio-muted">Pre-checked when AI-generated visuals are used.</div>
-              </div>
-              <SwitchToggle
-                checked={defaultSyntheticMedia}
-                ariaLabel="Default synthetic media disclosure"
-                onChange={() => setDefaultSyntheticMedia((v) => !v)}
-              />
-            </div>
-
-            <div className="py-3 flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] font-medium text-studio-text">Approve final video before YouTube upload</div>
-                <div className="text-[11px] text-studio-muted">Stage 1 mandatory owner check before private upload.</div>
-              </div>
-              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses("green")}`}>
-                <Check className="inline h-3 w-3 mr-1" />
-                Always on
-              </span>
-            </div>
-
-            <div className="py-3 flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] font-medium text-studio-text">Require approval before public release</div>
-                <div className="text-[11px] text-studio-muted">Stage 2 gate keeps every upload private until you confirm.</div>
-              </div>
-              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium shrink-0 ${getBadgeClasses("green")}`}>
-                <Check className="inline h-3 w-3 mr-1" />
-                Always on
-              </span>
-            </div>
-
-            {scheduleCfg && (
-              <div className="py-3 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-[13px] font-medium text-studio-text">Hands-Free Buffer</div>
-                  <div className="text-[11px] text-studio-muted">
-                    Keep up to {scheduleCfg.target_script_buffer || 2} researched scripts ready in Command Center.
-                  </div>
-                </div>
-                <SwitchToggle
-                  checked={Boolean(scheduleCfg.enabled)}
-                  ariaLabel="Hands-Free Buffer"
-                  onChange={handleToggleBuffer}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="pt-2 flex justify-end">
-            <button type="button" disabled={saving} onClick={() => saveChannelIdentity()} className="studio-btn">
-              <Save className="h-3.5 w-3.5" />
-              <span>Save checkpoint preferences</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Card 4: Royalty-Free Music Library */}
-        <section className="studio-card p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
+      {/* 5. MUSIC LIBRARY */}
+      {section === "music" && (
+        <section className="studio-card p-6 space-y-5 max-w-4xl">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-[16px] font-semibold text-studio-text">Royalty-free music library</h2>
+              <h2 className="text-[16px] font-semibold text-studio-text flex items-center gap-2">
+                <Music className="h-4 w-4 text-studio-emerald" />
+                Royalty-Free Music Library
+              </h2>
               <p className="text-[12px] text-studio-muted mt-0.5">
-                Use safe CC0 / CC-BY soundtracks or upload tracks you own the rights to.
+                All CC0 and CC-BY attribution requirements are shown upfront before you use any track.
               </p>
             </div>
-            <Music className="h-4 w-4 text-[#83EDC3] shrink-0 mt-1" />
-          </div>
-
-          <div className="studio-subcard p-3.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[13px] font-semibold text-studio-text">Studio music vault</div>
-              <div className="text-[11px] text-studio-muted">
-                {music.length} cleared {music.length === 1 ? "track" : "tracks"} · Rights metadata saved automatically
-              </div>
-            </div>
-            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${getBadgeClasses("green")}`}>
-              Licence checked
-            </span>
+            <StatusBadge tone="green">{music.length} saved track(s)</StatusBadge>
           </div>
 
           {/* Search Openverse */}
-          <div className="space-y-2.5">
-            <div className="text-[12px] font-medium text-studio-text">Search Openverse commercial-safe library</div>
-            <div className="flex gap-2">
+          <div className="studio-subcard p-4 space-y-3">
+            <div className="text-[13px] font-semibold text-studio-text">Discover CC0 / CC-BY tracks (Openverse)</div>
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 value={onlineQuery}
                 onChange={(e) => setOnlineQuery(e.target.value)}
-                placeholder="Mood or style (e.g. curious ambient, upbeat pulse)..."
+                placeholder="Mood or style (e.g. documentary pulse, curious ambient)..."
                 className="studio-input flex-1"
               />
-              <button
-                type="button"
-                disabled={searchingMusic}
+              <Button
+                loading={searchingMusic}
                 onClick={async () => {
                   setSearchingMusic(true);
-                  setErrorMsg(null);
                   try {
                     const res = await apiRequest<Array<Record<string, any>>>(
                       `/api/v1/assets/music-library/search-online?q=${encodeURIComponent(onlineQuery)}&limit=6`
                     );
                     setOnlineResults(res);
-                    showToast(`Found ${res.length} cleared track option(s).`);
+                    showToast(`Found ${res.length} track(s).`);
                   } catch (err) {
-                    showToast(err instanceof Error ? err.message : "Music search failed.", "error");
+                    showToast(err instanceof Error ? err.message : "Search failed.", "error");
                   } finally {
                     setSearchingMusic(false);
                   }
                 }}
-                className="studio-btn shrink-0"
               >
-                {searchingMusic ? "Searching..." : "Search music"}
-              </button>
+                Search Online
+              </Button>
             </div>
 
             {onlineResults.length > 0 && (
-              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                {onlineResults.map((track) => (
-                  <div
-                    key={track.id}
-                    className="studio-subcard px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[12px] font-medium text-studio-text truncate">{track.title}</div>
-                      <div className="text-[11px] text-studio-muted">
-                        {track.creator} · {String(track.license || "").toUpperCase()} · Content ID risk:{" "}
-                        <span className="text-[#83EDC3]">{track.safety?.content_id_risk || "low"}</span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiRequest("/api/v1/assets/music-library/fetch-online", {
-                            method: "POST",
-                            body: JSON.stringify(track),
-                          });
-                          showToast(`Added "${track.title}" with licence record.`, "success");
-                          loadAll();
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : "Download failed.", "error");
-                        }
-                      }}
-                      className="studio-btn-primary text-[11px] py-1 px-2.5"
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {onlineResults.map((track) => {
+                  const lic = String(track.license || "").toUpperCase();
+                  const needsCredit = lic.includes("BY");
+                  return (
+                    <div
+                      key={track.id}
+                      className="rounded-[8px] border border-studio-border bg-studio-surface p-3 flex flex-wrap items-center justify-between gap-2"
                     >
-                      Download &amp; save
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-studio-text truncate">{track.title}</div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-studio-muted mt-0.5">
+                          <span>{track.creator}</span>
+                          <StatusBadge tone={needsCredit ? "yellow" : "green"}>
+                            {lic || "Licensed"}{needsCredit ? " · Credit required" : " · No credit req."}
+                          </StatusBadge>
+                          <span className="text-studio-emerald">
+                            Content-ID risk: {track.safety?.content_id_risk || "low"}
+                          </span>
+                        </div>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            await apiRequest("/api/v1/assets/music-library/fetch-online", {
+                              method: "POST",
+                              body: JSON.stringify(track),
+                            });
+                            showToast(`Saved "${track.title}" with license proof.`, "success");
+                            loadAll();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : "Download failed.", "error");
+                          }
+                        }}
+                      >
+                        Download &amp; Save
+                      </Button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
 
           {/* Upload Owned Audio */}
-          <form onSubmit={handleUploadMusic} className="studio-subcard p-3.5 space-y-2.5">
-            <div className="text-[12px] font-medium text-studio-text">Upload music you own</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <form onSubmit={handleUploadMusic} className="studio-subcard p-4 space-y-3">
+            <div className="text-[13px] font-semibold text-studio-text">Upload Custom Audio</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="file"
                 accept="audio/*"
                 required
                 onChange={(e) => setMusicFile(e.target.files?.[0] || null)}
-                className="text-[11px] text-studio-muted file:mr-2 file:rounded-lg file:border file:border-studio-border file:bg-studio-surface file:px-2.5 file:py-1 file:text-[11px] file:text-studio-text"
+                className="text-[11px] text-studio-muted file:mr-2 file:rounded-[6px] file:border file:border-studio-borderStrong file:bg-studio-surface file:px-2.5 file:py-1 file:text-[11px] file:text-studio-text"
               />
               <select
                 value={musicSourceType}
                 onChange={(e) => setMusicSourceType(e.target.value)}
-                className="studio-input text-[12px]"
+                className="studio-input !text-[12px]"
               >
                 <option value="youtube_audio_library">YouTube Audio Library</option>
                 <option value="channel_owned">Channel Owned</option>
                 <option value="explicitly_licensed">Explicitly Licensed</option>
-                <option value="public_domain">Public Domain</option>
+                <option value="public_domain">Public Domain (CC0)</option>
               </select>
               <input
                 required
                 value={musicLicenseName}
                 onChange={(e) => setMusicLicenseName(e.target.value)}
-                placeholder="Licence name"
-                className="studio-input text-[12px]"
+                placeholder="License name"
+                className="studio-input !text-[12px]"
               />
               <div className="flex gap-2">
                 <input
                   value={musicLicensor}
                   onChange={(e) => setMusicLicensor(e.target.value)}
                   placeholder="Artist / Licensor"
-                  className="studio-input text-[12px] flex-1"
+                  className="studio-input !text-[12px] flex-1"
                 />
-                <button type="submit" className="studio-btn shrink-0">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Upload</span>
-                </button>
+                <Button type="submit" size="sm" icon={<Upload className="h-3.5 w-3.5" />}>
+                  Upload
+                </Button>
               </div>
             </div>
           </form>
 
-          {/* Saved Tracks Preview */}
-          {music.length > 0 && (
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {music.map((m) => (
-                <div key={m.id} className="studio-subcard p-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="font-medium text-studio-text truncate">{m.storage_key}</span>
-                    <span className={`rounded-full border px-2 py-0.5 text-[10px] ${getBadgeClasses("green")}`}>
-                      {m.license_name}
-                    </span>
-                  </div>
-                  <AuthorizedAudio assetId={m.id} className="w-full h-8" />
-                </div>
-              ))}
-            </div>
-          )}
+          {/* Saved Library List */}
+          <div className="space-y-3">
+            <SearchInput
+              value={musicSearch}
+              onChange={setMusicSearch}
+              placeholder="Filter saved library..."
+              ariaLabel="Filter saved music tracks"
+              compact
+            />
+            {filteredMusic.length === 0 ? (
+              <p className="text-[12px] text-studio-subtle py-4 text-center">No saved music tracks match.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredMusic.map((m) => {
+                  const info = getMusicLicenseInfo(m);
+                  return (
+                    <div key={m.id} className="studio-subcard p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold text-studio-text truncate">
+                          {m.storage_key.split("/").pop()}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={info.requiresAttribution ? "yellow" : "green"}>
+                            {info.licenseName}
+                            {info.requiresAttribution ? " · Credit required" : ""}
+                          </StatusBadge>
+                          <span className="text-[11px] text-studio-subtle">{info.licensorName}</span>
+                        </div>
+                      </div>
+                      {info.requiresAttribution && (
+                        <div className="text-[11px] text-studio-amber flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Include creator attribution in your YouTube description
+                            {info.attributionText ? `: ${info.attributionText}` : ` (credit ${info.licensorName}).`}
+                          </span>
+                        </div>
+                      )}
+                      <AuthorizedAudio assetId={m.id} className="w-full h-8" />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </section>
-      </div>
+      )}
     </div>
   );
 }

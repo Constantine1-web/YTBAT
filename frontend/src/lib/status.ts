@@ -1,33 +1,36 @@
+import type { MusicTrackItem } from "./types";
+
 export type PlainTone = "green" | "purple" | "yellow" | "blue" | "red" | "neutral";
 
 export interface PlainStatusInfo {
   label: string;
   tone: PlainTone;
-  stepIndex: number; // 1..5 in WorkflowStepper
+  stepIndex: number; // 1..5 workflow phase
   hint: string;
+  progressPct: number; // 0..100
 }
 
 export function getBadgeClasses(tone: PlainTone): string {
   switch (tone) {
     case "green":
-      return "bg-[#142B24] text-[#83EDC3] border-[#264C3F]";
+      return "bg-[#65D9AF]/12 text-[#65D9AF] border-[#65D9AF]/25";
     case "purple":
-      return "bg-[#211B3A] text-[#C7B8FF] border-[#3D3169]";
+      return "bg-[#9B83FF]/14 text-[#C3B3FF] border-[#9B83FF]/30";
     case "yellow":
-      return "bg-[#2C2416] text-[#F2CA77] border-[#4B3C1F]";
+      return "bg-[#F0BD70]/12 text-[#F0BD70] border-[#F0BD70]/25";
     case "blue":
-      return "bg-[#162336] text-[#92C6FF] border-[#263E5F]";
+      return "bg-[#76B9F5]/12 text-[#76B9F5] border-[#76B9F5]/25";
     case "red":
-      return "bg-[#2F171F] text-[#FF9AA8] border-[#522432]";
+      return "bg-[#F17E8F]/12 text-[#F17E8F] border-[#F17E8F]/30";
     case "neutral":
     default:
-      return "bg-[#1D1C29] text-[#ACA6BE] border-[#2E2C40]";
+      return "bg-[#252735] text-[#AAA8B8] border-[#343849]";
   }
 }
 
 /**
- * Single plain-language presentation map translating internal workflow state values
- * into creator-friendly labels. Keep raw states in Advanced diagnostics only.
+ * Presentation adapter translating all 22 backend ProductionState values
+ * into clear, human-readable creator labels without altering the state machine.
  */
 export function getPlainStatus(
   state?: string | null,
@@ -40,116 +43,214 @@ export function getPlainStatus(
   const s = (state || "").toUpperCase();
   const reason = (options?.pausedReason || "").toLowerCase();
 
-  if (s === "IDEA_CREATED") {
-    return {
-      label: "New Pitch / Topic Idea",
-      tone: "blue",
-      stepIndex: 1,
-      hint: "Ready to explore and research.",
-    };
-  }
-  if (s === "RESEARCHING" || s === "EDITORIAL_EVALUATION") {
-    return {
-      label: "Researching Facts",
-      tone: "blue",
-      stepIndex: 2,
-      hint: "Checking credible sources and originality.",
-    };
-  }
-  if (s === "SCRIPT_DEVELOPMENT") {
-    return {
-      label: options?.isScriptTab || reason.includes("script") ? "Script Ready for Review" : "Researching Facts",
-      tone: "purple",
-      stepIndex: 2,
-      hint: "Review the hook, story beats, and facts.",
-    };
-  }
-  if (s === "AWAITING_OWNER_ACTION") {
-    if (options?.isScriptTab || reason.includes("script") || reason.includes("storyboard")) {
+  switch (s) {
+    case "IDEA_CREATED":
       return {
-        label: "Script Ready for Review",
+        label: "New Pitch",
+        tone: "blue",
+        stepIndex: 1,
+        hint: "Queued to gather credible sources.",
+        progressPct: 8,
+      };
+    case "RESEARCHING":
+      return {
+        label: "Researching Facts",
+        tone: "blue",
+        stepIndex: 2,
+        hint: "Cross-referencing credible primary sources.",
+        progressPct: 20,
+      };
+    case "EDITORIAL_EVALUATION":
+      return {
+        label: "Checking Originality",
+        tone: "blue",
+        stepIndex: 2,
+        hint: "Comparing angle against past uploads.",
+        progressPct: 30,
+      };
+    case "SCRIPT_DEVELOPMENT":
+      return {
+        label: options?.isScriptTab || reason.includes("script") ? "Script Ready for Review" : "Writing Script",
         tone: "purple",
         stepIndex: 2,
-        hint: "Waiting for your editorial green light.",
+        hint: "Drafting hook, story beats, and spoken cadence.",
+        progressPct: 40,
       };
-    }
-    return {
-      label: "Attention Needed",
-      tone: "yellow",
-      stepIndex: 4,
-      hint: "One studio step needs your quick decision.",
-    };
+    case "STORYBOARD_GENERATION":
+      return {
+        label: "Planning Storyboard",
+        tone: "purple",
+        stepIndex: 3,
+        hint: "Mapping visual scenes, camera motion, and pacing.",
+        progressPct: 50,
+      };
+    case "MEDIA_GENERATION":
+      return {
+        label: "Finding Matching Visuals",
+        tone: "purple",
+        stepIndex: 3,
+        hint: "Sourcing and verifying visuals for each scene.",
+        progressPct: 62,
+      };
+    case "AUDIO_PRODUCTION":
+      return {
+        label: "Preparing Narration",
+        tone: "purple",
+        stepIndex: 3,
+        hint: "Synthesizing voiceover and mixing licensed music.",
+        progressPct: 74,
+      };
+    case "VIDEO_EDITING":
+      return {
+        label: "Rendering Final Video",
+        tone: "purple",
+        stepIndex: 3,
+        hint: "Assembling 9:16 Short, transitions, and captions.",
+        progressPct: 85,
+      };
+    case "QUALITY_ASSURANCE":
+      return {
+        label: "Running Quality Checks",
+        tone: "purple",
+        stepIndex: 4,
+        hint: "Inspecting framing, audio balance, and policy safety.",
+        progressPct: 92,
+      };
+    case "AWAITING_PRODUCTION_APPROVAL":
+      return {
+        label: "Ready to Preview",
+        tone: "green",
+        stepIndex: 4,
+        hint: "Watch the final cut before private YouTube upload.",
+        progressPct: 100,
+      };
+    case "APPROVED_FOR_UPLOAD":
+      return {
+        label: "Queued for Private Upload",
+        tone: "purple",
+        stepIndex: 5,
+        hint: "Sending approved video privately to YouTube.",
+        progressPct: 94,
+      };
+    case "UPLOADED_AS_PRIVATE":
+      return {
+        label: "Uploaded Privately",
+        tone: "yellow",
+        stepIndex: 5,
+        hint: "Private on YouTube. Waiting for processing check.",
+        progressPct: 96,
+      };
+    case "YOUTUBE_PROCESSING":
+      return {
+        label: "Processing on YouTube",
+        tone: "blue",
+        stepIndex: 5,
+        hint: "YouTube is finishing HD checks before release.",
+        progressPct: 98,
+      };
+    case "AWAITING_PUBLICATION_APPROVAL":
+      return {
+        label: "Ready to Publish",
+        tone: "green",
+        stepIndex: 5,
+        hint: "Processed on YouTube. Choose publish or schedule.",
+        progressPct: 100,
+      };
+    case "PUBLICATION_APPROVED":
+      return options?.scheduledAt
+        ? {
+            label: "Scheduled",
+            tone: "purple",
+            stepIndex: 5,
+            hint: "Scheduled for your chosen release slot.",
+            progressPct: 100,
+          }
+        : {
+            label: "Publishing to YouTube",
+            tone: "purple",
+            stepIndex: 5,
+            hint: "Finalizing public visibility on YouTube.",
+            progressPct: 99,
+          };
+    case "SCHEDULED":
+      return {
+        label: "Scheduled",
+        tone: "purple",
+        stepIndex: 5,
+        hint: "Queued for automatic release at your drop time.",
+        progressPct: 100,
+      };
+    case "PUBLISHED":
+      return {
+        label: "Live on YouTube",
+        tone: "green",
+        stepIndex: 5,
+        hint: "Publicly live on your connected channel.",
+        progressPct: 100,
+      };
+    case "AWAITING_OWNER_ACTION":
+      if (options?.isScriptTab || reason.includes("script") || reason.includes("storyboard")) {
+        return {
+          label: "Script Ready for Review",
+          tone: "purple",
+          stepIndex: 2,
+          hint: "Waiting for your editorial approval to continue.",
+          progressPct: 42,
+        };
+      }
+      return {
+        label: "Attention Needed",
+        tone: "yellow",
+        stepIndex: 2,
+        hint: "One step paused for your quick decision.",
+        progressPct: 45,
+      };
+    case "FAILED":
+      return {
+        label: "Attention Needed",
+        tone: "red",
+        stepIndex: 3,
+        hint: "A step encountered an error and can be retried.",
+        progressPct: 50,
+      };
+    case "PAUSED":
+      return {
+        label: "Attention Needed",
+        tone: "yellow",
+        stepIndex: 3,
+        hint: "Paused and ready to resume when you choose.",
+        progressPct: 50,
+      };
+    case "BUDGET_EXCEEDED":
+      return {
+        label: "Attention Needed",
+        tone: "yellow",
+        stepIndex: 3,
+        hint: "Spend cap prevented a paid API request.",
+        progressPct: 50,
+      };
+    case "CANCELLED":
+      return {
+        label: "Archived",
+        tone: "neutral",
+        stepIndex: 1,
+        hint: "Dismissed from your active queue.",
+        progressPct: 0,
+      };
+    default:
+      return {
+        label: "In Progress",
+        tone: "neutral",
+        stepIndex: 3,
+        hint: "Working through the production pipeline.",
+        progressPct: 50,
+      };
   }
-  if (
-    s === "STORYBOARD_GENERATION" ||
-    s === "MEDIA_GENERATION" ||
-    s === "AUDIO_PRODUCTION" ||
-    s === "VIDEO_EDITING" ||
-    s === "QUALITY_ASSURANCE" ||
-    s === "APPROVED_FOR_UPLOAD" ||
-    s === "YOUTUBE_PROCESSING"
-  ) {
-    return {
-      label: "Producing Video",
-      tone: "purple",
-      stepIndex: s === "YOUTUBE_PROCESSING" || s === "APPROVED_FOR_UPLOAD" ? 5 : 3,
-      hint: "Assembling scenes, narration, captions, and audio balance.",
-    };
-  }
-  if (s === "AWAITING_PRODUCTION_APPROVAL" || s === "AWAITING_PUBLICATION_APPROVAL") {
-    return {
-      label: "Ready to Preview",
-      tone: "green",
-      stepIndex: s === "AWAITING_PUBLICATION_APPROVAL" ? 5 : 4,
-      hint: "Finished vertical cut is ready for your inspection.",
-    };
-  }
-  if (s === "UPLOADED_AS_PRIVATE") {
-    return {
-      label: "Uploaded Privately",
-      tone: "yellow",
-      stepIndex: 5,
-      hint: "Private on YouTube while processing completes.",
-    };
-  }
-  if (s === "PUBLICATION_APPROVED") {
-    return {
-      label: options?.scheduledAt ? "Scheduled" : "Producing Video",
-      tone: "purple",
-      stepIndex: 5,
-      hint: options?.scheduledAt ? "Scheduled for your chosen release slot." : "Completing public release.",
-    };
-  }
-  if (s === "PUBLISHED") {
-    return {
-      label: "Live on YouTube",
-      tone: "green",
-      stepIndex: 5,
-      hint: "Published on your connected YouTube channel.",
-    };
-  }
-  if (s === "FAILED" || s === "PAUSED" || s === "BUDGET_EXCEEDED") {
-    return {
-      label: "Attention Needed",
-      tone: s === "FAILED" ? "red" : "yellow",
-      stepIndex: 4,
-      hint: s === "BUDGET_EXCEEDED" ? "Spend limit prevented a paid request." : "Studio paused and ready to retry or revise.",
-    };
-  }
-  if (s === "CANCELLED") {
-    return {
-      label: "Archived",
-      tone: "neutral",
-      stepIndex: 1,
-      hint: "Dismissed from your active queue.",
-    };
-  }
-  return {
-    label: "Producing Video",
-    tone: "neutral",
-    stepIndex: 3,
-    hint: "In progress.",
-  };
+}
+
+export function getActiveStepProgress(state?: string | null): { label: string; pct: number; hint: string } {
+  const info = getPlainStatus(state);
+  return { label: info.label, pct: info.progressPct, hint: info.hint };
 }
 
 export function getMediaOriginPlain(tier?: string | null): { label: string; tone: PlainTone } {
@@ -157,8 +258,8 @@ export function getMediaOriginPlain(tier?: string | null): { label: string; tone
   if (t.includes("ai_video") || t === "ai_generated") {
     return { label: "AI Clip", tone: "purple" };
   }
-  if (t.includes("ai_image") || t.includes("image")) {
-    return { label: "Archive / AI Still", tone: "blue" };
+  if (t.includes("ai_image") || t.includes("photo") || t.includes("image")) {
+    return { label: "Still Visual", tone: "blue" };
   }
   if (t.includes("stock_video") || t.includes("stock")) {
     return { label: "Stock Clip", tone: "green" };
@@ -172,18 +273,44 @@ export function getMediaOriginPlain(tier?: string | null): { label: string; tone
   return { label: "Visual Asset", tone: "neutral" };
 }
 
-export function getIdeaSourcePlain(sourceType?: string | null): { label: string; tone: PlainTone } {
+export function getIdeaSourcePlain(sourceType?: string | null): {
+  label: string;
+  tone: PlainTone;
+  bucket: "trending" | "evergreen" | "audience" | "saved";
+} {
   const s = (sourceType || "").toLowerCase();
-  if (s.includes("sequel") || s.includes("comment")) {
-    return { label: "Viewer Question", tone: "purple" };
+  if (s.includes("sequel") || s.includes("comment") || s.includes("audience")) {
+    return { label: "Audience Question", tone: "purple", bucket: "audience" };
   }
   if (s.includes("trend") || s.includes("news")) {
-    return { label: "Trend & News", tone: "blue" };
+    return { label: "Trending", tone: "blue", bucket: "trending" };
   }
-  if (s.includes("evergreen")) {
-    return { label: "Evergreen", tone: "neutral" };
+  if (s === "manual") {
+    return { label: "Saved Idea", tone: "green", bucket: "saved" };
   }
-  return { label: "Fresh Angle", tone: "blue" };
+  return { label: "Evergreen", tone: "neutral", bucket: "evergreen" };
+}
+
+export function getMusicLicenseInfo(track?: Partial<MusicTrackItem> | null): {
+  licenseName: string;
+  licensorName: string;
+  sourceType: string;
+  requiresAttribution: boolean;
+  attributionText: string | null;
+} {
+  const licenseName = track?.rights?.license_name || track?.license_name || "Rights recorded";
+  const licensorName = track?.rights?.licensor_name || track?.licensor_name || "Verified source";
+  const sourceType = track?.rights?.source_type || track?.source_type || "";
+  const lower = licenseName.toLowerCase();
+  const explicitAttr = Boolean(track?.rights?.attribution_required ?? track?.attribution_required);
+  const inferredAttr = lower.includes("cc-by") || lower.includes("cc by") || lower.includes("attribution");
+  return {
+    licenseName,
+    licensorName,
+    sourceType,
+    requiresAttribution: explicitAttr || inferredAttr,
+    attributionText: track?.rights?.attribution_text || track?.attribution_text || null,
+  };
 }
 
 export function formatShortTime(sec?: number | null): string {
@@ -191,6 +318,16 @@ export function formatShortTime(sec?: number | null): string {
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function formatDurationShort(sec?: number | null): string {
+  if (sec == null || Number.isNaN(Number(sec)) || Number(sec) <= 0) return "—";
+  return `${Math.round(Number(sec))}s`;
+}
+
+export function formatVerifiedCurrency(amount?: number | null, verified = false): string {
+  if (!verified || amount == null || Number.isNaN(Number(amount))) return "—";
+  return `$${Number(amount).toFixed(2)}`;
 }
 
 export function formatRelativeTime(iso?: string | null): string {

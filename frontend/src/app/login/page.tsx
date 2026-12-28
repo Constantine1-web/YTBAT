@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clapperboard, KeyRound, Lock, Mail, ShieldCheck } from "lucide-react";
 import { getSupabaseClient } from "@/lib/supabase";
+import { Button } from "@/components/ui/Button";
 
 type LoginMode = "password" | "magic_link" | "reset_request" | "set_new_password";
 
@@ -55,7 +56,7 @@ export default function LoginPage() {
     setError(null);
     setInfoMsg(null);
     if (!supabase) {
-      setError("Supabase URL/Anon Key are not configured in .env.");
+      setError("Supabase URL/Anon Key are not configured.");
       return;
     }
     setLoading(true);
@@ -84,7 +85,7 @@ export default function LoginPage() {
       setError(otpErr.message);
       return;
     }
-    setInfoMsg(`One-click sign-in link sent to ${email.trim()}. Check your inbox and spam folder.`);
+    setInfoMsg(`One-click sign-in link sent to ${email.trim()}. Check your inbox.`);
   };
 
   const handleResetRequest = async (e: React.FormEvent) => {
@@ -102,7 +103,7 @@ export default function LoginPage() {
       setError(resetErr.message);
       return;
     }
-    setInfoMsg(`Password reset email sent to ${email.trim()}. Open the link in your email to set a new password.`);
+    setInfoMsg(`Password reset email sent to ${email.trim()}.`);
   };
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
@@ -118,24 +119,24 @@ export default function LoginPage() {
       return;
     }
     setInfoMsg("Password updated. Entering YTBAT Studio...");
-    setTimeout(() => router.push("/"), 700);
+    setTimeout(() => router.push("/"), 600);
   };
 
   return (
     <div className="min-h-screen bg-studio-bg flex items-center justify-center p-5">
       <div className="studio-card w-full max-w-md p-7 space-y-5">
-        <div className="flex items-center gap-3.5">
-          <div className="h-11 w-11 rounded-xl bg-gradient-to-br from-[#6C4FF0] to-[#8A6CFF] flex items-center justify-center text-white shadow-[0_8px_20px_rgba(108,79,240,0.35)] shrink-0">
-            <Clapperboard className="h-5 w-5" />
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-[10px] bg-studio-accent text-[#0D0E13] flex items-center justify-center shrink-0">
+            <Clapperboard className="h-5 w-5 stroke-[2.2]" />
           </div>
           <div>
-            <h1 className="text-[18px] font-semibold text-studio-text">YTBAT Studio</h1>
-            <p className="text-[12px] text-studio-muted">Single-Owner Supervised Shorts Control Centre</p>
+            <h1 className="text-[18px] font-semibold text-studio-text leading-tight">YTBAT Studio</h1>
+            <p className="text-[12px] text-studio-muted">Editorial Control Room · Single-Owner Access</p>
           </div>
         </div>
 
         {supabase && mode !== "set_new_password" && (
-          <div className="grid grid-cols-3 gap-1 rounded-[12px] border border-studio-border bg-studio-panel2 p-1 text-[11px] font-medium">
+          <div className="grid grid-cols-3 gap-1 rounded-[8px] border border-studio-border bg-studio-panel2 p-1 text-[11px] font-medium">
             {(
               [
                 { id: "password", label: "Password" },
@@ -151,8 +152,8 @@ export default function LoginPage() {
                   setError(null);
                   setInfoMsg(null);
                 }}
-                className={`rounded-[9px] py-1.5 transition-colors ${
-                  mode === t.id ? "bg-[#211B3A] text-white" : "text-studio-muted hover:text-white"
+                className={`rounded-[6px] py-1.5 transition-colors ${
+                  mode === t.id ? "bg-studio-elevated text-studio-text" : "text-studio-muted hover:text-studio-text"
                 }`}
               >
                 {t.label}
@@ -162,12 +163,12 @@ export default function LoginPage() {
         )}
 
         {infoMsg && (
-          <div className="rounded-[10px] border border-[#264C3F] bg-[#142B24] p-3 text-[12px] text-[#83EDC3]">
+          <div className="rounded-[8px] border border-[#65D9AF]/30 bg-[#65D9AF]/10 p-3 text-[12px] text-studio-emerald">
             {infoMsg}
           </div>
         )}
         {error && (
-          <div className="rounded-[10px] border border-[#522432] bg-[#2F171F]/90 p-3 text-[12px] text-[#FF9AA8]">
+          <div className="rounded-[8px] border border-[#F17E8F]/30 bg-[#F17E8F]/10 p-3 text-[12px] text-studio-danger">
             {error}
           </div>
         )}
@@ -175,7 +176,7 @@ export default function LoginPage() {
         {mode === "password" && (
           <form onSubmit={handlePasswordSignIn} className="space-y-4">
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1.5">Owner email</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Owner email</label>
               <input
                 type="email"
                 value={email}
@@ -185,9 +186,8 @@ export default function LoginPage() {
                 className="studio-input"
               />
             </div>
-
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1.5">Password</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Password</label>
               <input
                 type="password"
                 value={password}
@@ -197,18 +197,16 @@ export default function LoginPage() {
                 className="studio-input"
               />
             </div>
-
-            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-2.5 text-[13px]">
-              <Lock className="h-4 w-4" />
-              <span>{loading ? "Signing in..." : "Sign in to Studio"}</span>
-            </button>
+            <Button type="submit" variant="primary" loading={loading} icon={<Lock className="h-4 w-4" />} className="w-full">
+              Sign in to Studio
+            </Button>
           </form>
         )}
 
         {mode === "magic_link" && (
           <form onSubmit={handleMagicLink} className="space-y-4">
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1.5">Owner email</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Owner email</label>
               <input
                 type="email"
                 value={email}
@@ -218,20 +216,16 @@ export default function LoginPage() {
                 className="studio-input"
               />
             </div>
-            <p className="text-[11px] text-studio-muted">
-              Sign in without typing your password by clicking the secure Supabase link emailed to your owner address.
-            </p>
-            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-2.5 text-[13px]">
-              <Mail className="h-4 w-4" />
-              <span>{loading ? "Sending link..." : "Send sign-in email link"}</span>
-            </button>
+            <Button type="submit" variant="primary" loading={loading} icon={<Mail className="h-4 w-4" />} className="w-full">
+              Send Sign-In Link
+            </Button>
           </form>
         )}
 
         {mode === "reset_request" && (
           <form onSubmit={handleResetRequest} className="space-y-4">
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1.5">Owner email</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Owner email</label>
               <input
                 type="email"
                 value={email}
@@ -241,20 +235,16 @@ export default function LoginPage() {
                 className="studio-input"
               />
             </div>
-            <p className="text-[11px] text-studio-muted">
-              We&apos;ll send a Supabase recovery link so you can choose a new password for your owner account.
-            </p>
-            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-2.5 text-[13px]">
-              <KeyRound className="h-4 w-4" />
-              <span>{loading ? "Sending reset email..." : "Send password reset email"}</span>
-            </button>
+            <Button type="submit" variant="primary" loading={loading} icon={<KeyRound className="h-4 w-4" />} className="w-full">
+              Send Password Reset Email
+            </Button>
           </form>
         )}
 
         {mode === "set_new_password" && (
           <form onSubmit={handleUpdatePassword} className="space-y-4">
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1.5">New password</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">New password</label>
               <input
                 type="password"
                 minLength={6}
@@ -265,24 +255,23 @@ export default function LoginPage() {
                 className="studio-input"
               />
             </div>
-            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-2.5 text-[13px]">
-              <KeyRound className="h-4 w-4" />
-              <span>{loading ? "Updating password..." : "Save new password & enter Studio"}</span>
-            </button>
+            <Button type="submit" variant="primary" loading={loading} icon={<KeyRound className="h-4 w-4" />} className="w-full">
+              Save New Password
+            </Button>
           </form>
         )}
 
         {!supabase && (
           <div className="border-t border-studio-border pt-4 space-y-3">
-            <div className="flex items-start gap-2 text-[12px] text-[#F2CA77] bg-[#2C2416]/70 border border-[#4B3C1F] rounded-lg p-3">
+            <div className="flex items-start gap-2 text-[12px] text-studio-amber bg-[#F0BD70]/10 border border-[#F0BD70]/25 rounded-[8px] p-3">
               <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
               <span>
-                Supabase env keys are not set yet. If running locally with <code className="font-mono">DEV_AUTH_BYPASS=true</code>, you can enter locally.
+                Supabase env keys are not set. If running with <code className="font-mono">DEV_AUTH_BYPASS=true</code>, enter locally.
               </span>
             </div>
-            <button type="button" onClick={() => router.push("/")} className="studio-btn w-full">
-              Enter Local Development Studio
-            </button>
+            <Button onClick={() => router.push("/")} className="w-full">
+              Enter Local Studio
+            </Button>
           </div>
         )}
       </div>

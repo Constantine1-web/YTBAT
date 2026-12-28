@@ -2,11 +2,15 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Clapperboard, Film, Mic, Music2, Search, ShieldCheck, Upload } from "lucide-react";
+import { Clapperboard, Film, Mic, Music2, ShieldCheck, Upload } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
-import { getBadgeClasses } from "@/lib/status";
-import type { Production } from "@/lib/types";
+import { WorkspaceHeader } from "@/components/ui/WorkspaceHeader";
+import { SearchInput } from "@/components/ui/SearchInput";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { getMusicLicenseInfo } from "@/lib/status";
+import type { MusicTrackItem, Production } from "@/lib/types";
 
 type LibFilter = "all" | "video" | "images" | "audio";
 
@@ -14,7 +18,7 @@ export default function VideoLibraryPage() {
   const [productions, setProductions] = useState<Production[]>([]);
   const [selectedProdId, setSelectedProdId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Record<string, any> | null>(null);
-  const [musicLibrary, setMusicLibrary] = useState<Array<Record<string, any>>>([]);
+  const [musicLibrary, setMusicLibrary] = useState<MusicTrackItem[]>([]);
   const [activeAsset, setActiveAsset] = useState<Record<string, any> | null>(null);
   const [filter, setFilter] = useState<LibFilter>("all");
   const [search, setSearch] = useState("");
@@ -26,7 +30,7 @@ export default function VideoLibraryPage() {
         if (rows[0]) setSelectedProdId(rows[0].id);
       })
       .catch(() => null);
-    apiRequest<Array<Record<string, any>>>("/api/v1/assets/music-library")
+    apiRequest<MusicTrackItem[]>("/api/v1/assets/music-library")
       .then(setMusicLibrary)
       .catch(() => null);
   }, []);
@@ -43,9 +47,22 @@ export default function VideoLibraryPage() {
   }, [selectedProdId]);
 
   const prodAssets: Array<Record<string, any>> = detail?.assets || [];
-  const combinedAssets = [
+  const combinedAssets: Array<Record<string, any>> = [
     ...prodAssets,
-    ...musicLibrary.filter((m) => !prodAssets.some((pa) => pa.id === m.id)),
+    ...musicLibrary
+      .filter((m) => !prodAssets.some((pa) => pa.id === m.id))
+      .map((m) => ({
+        ...m,
+        asset_type: "music_track",
+        rights: {
+          source_type: m.source_type,
+          license_name: m.license_name,
+          licensor_name: m.licensor_name,
+          commercial_use_allowed: m.commercial_use_allowed,
+          attribution_required: m.attribution_required,
+          attribution_text: m.attribution_text,
+        },
+      })),
   ];
 
   const visibleAssets = combinedAssets.filter((a) => {
@@ -61,42 +78,39 @@ export default function VideoLibraryPage() {
     return true;
   });
 
+  const activeLicense = activeAsset ? getMusicLicenseInfo(activeAsset as MusicTrackItem) : null;
+
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A995FF]">
-            Production Studio · Media Vault
-          </div>
-          <h1 className="text-[24px] font-semibold tracking-tight text-studio-text mt-1">Media &amp; rights vault</h1>
-          <p className="text-[13px] text-studio-muted mt-1">
-            Inspect rendered 9:16 cuts, scene clips, voiceover stems, covers, and cleared music licences.
-          </p>
-        </div>
-        <Link href="/studio" className="studio-btn">
-          <Clapperboard className="h-3.5 w-3.5" />
-          <span>Back to Production Studio</span>
-        </Link>
-      </div>
+      <WorkspaceHeader
+        eyebrow="Production Studio · Media Vault"
+        title="Media & rights vault"
+        subtitle="Inspect rendered 9:16 cuts, scene footage, narration stems, covers, and cleared music licenses."
+        actions={
+          <Link href="/studio" className="studio-btn text-[12px]">
+            <Clapperboard className="h-3.5 w-3.5" />
+            <span>Back to Production Studio</span>
+          </Link>
+        }
+      />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <section className="xl:col-span-7 studio-card overflow-hidden flex flex-col min-h-[560px]">
           <div className="p-4 border-b border-studio-border space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="h-3.5 w-3.5 text-studio-subtle absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search clips, music tracks, sources..."
-                  className="studio-input pl-8 py-1.5 text-[12px]"
-                />
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search clips, music tracks, sources..."
+                ariaLabel="Search media vault"
+                compact
+                className="flex-1 min-w-[200px]"
+              />
               <select
                 aria-label="Filter by Short"
                 value={selectedProdId || ""}
                 onChange={(e) => setSelectedProdId(e.target.value)}
-                className="studio-input w-auto max-w-[240px] py-1.5 text-[12px]"
+                className="studio-input w-auto max-w-[240px] !py-1.5 !text-[12px]"
               >
                 {productions.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -120,17 +134,17 @@ export default function VideoLibraryPage() {
                     key={t.id}
                     type="button"
                     onClick={() => setFilter(t.id)}
-                    className={`rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+                    className={`rounded-[8px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       filter === t.id
-                        ? "bg-[#211B3A] border-[#8A6CFF]/50 text-white"
-                        : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-white"
+                        ? "bg-[#9B83FF]/14 border-[#9B83FF]/40 text-studio-text"
+                        : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                     }`}
                   >
                     {t.label}
                   </button>
                 ))}
               </div>
-              <Link href="/settings" className="studio-btn text-[11px] py-1">
+              <Link href="/settings" className="studio-btn !py-1 !px-2.5 text-[11px]">
                 <Upload className="h-3 w-3" />
                 <span>Add cleared music</span>
               </Link>
@@ -139,9 +153,13 @@ export default function VideoLibraryPage() {
 
           <div className="p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 max-h-[580px] overflow-y-auto">
             {visibleAssets.length === 0 ? (
-              <p className="col-span-full text-[13px] text-studio-subtle py-12 text-center">
-                No assets match the current filter.
-              </p>
+              <div className="col-span-full py-10">
+                <EmptyState
+                  compact
+                  title="No assets match this filter"
+                  description="Switch filters or pick another Short to inspect its media and license records."
+                />
+              </div>
             ) : (
               visibleAssets.map((a) => {
                 const type = String(a.asset_type || "");
@@ -155,20 +173,20 @@ export default function VideoLibraryPage() {
                     key={a.id}
                     type="button"
                     onClick={() => setActiveAsset(a)}
-                    className={`text-left studio-subcard overflow-hidden transition-all ${
-                      active ? "border-[#8A6CFF] ring-2 ring-[#8A6CFF]/30" : "hover:border-[#49426A]"
+                    className={`text-left studio-subcard overflow-hidden transition-colors ${
+                      active ? "border-studio-accent ring-1 ring-studio-accent/40" : "hover:border-studio-borderStrong"
                     }`}
                   >
-                    <div className="h-24 bg-[#0D0C15] relative flex items-center justify-center">
+                    <div className="h-24 bg-studio-bg relative flex items-center justify-center">
                       {isImg ? (
                         <AuthorizedImage assetId={a.id} alt={fname} className="w-full h-full object-cover" />
                       ) : isAudio ? (
-                        <div className="flex flex-col items-center gap-1 text-[#83EDC3]">
+                        <div className="flex flex-col items-center gap-1 text-studio-emerald">
                           {type === "music_track" ? <Music2 className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                          <span className="text-[10px]">Audio</span>
+                          <span className="text-[10px]">{type === "music_track" ? "Music" : "Audio"}</span>
                         </div>
                       ) : (
-                        <Film className="h-5 w-5 text-[#C7B8FF]" />
+                        <Film className="h-5 w-5 text-studio-accent" />
                       )}
                       <span className="absolute top-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-medium text-white">
                         {isAudio ? (type === "music_track" ? "Music" : "Audio") : isVid ? "Video" : "Image"}
@@ -190,10 +208,10 @@ export default function VideoLibraryPage() {
         <section className="xl:col-span-5 studio-card overflow-hidden flex flex-col min-h-[560px]">
           <div className="px-5 py-3.5 border-b border-studio-border flex items-center justify-between gap-2">
             <span className="text-[13px] font-semibold text-studio-text truncate">
-              {activeAsset ? String(activeAsset.storage_key || activeAsset.asset_type).split("/").pop() : "Preview monitor"}
+              {activeAsset ? String(activeAsset.storage_key || activeAsset.asset_type).split("/").pop() : "Preview"}
             </span>
             {detail?.production?.id && (
-              <Link href={`/studio/${detail.production.id}`} className="studio-btn text-[11px] py-1">
+              <Link href={`/studio/${detail.production.id}`} className="studio-btn !py-1 !px-2.5 text-[11px]">
                 <Clapperboard className="h-3 w-3" />
                 <span>Open in Studio</span>
               </Link>
@@ -202,48 +220,52 @@ export default function VideoLibraryPage() {
 
           <div className="flex-1 p-5 flex flex-col items-center justify-center gap-4">
             {!activeAsset ? (
-              <p className="text-[12px] text-studio-subtle">Select any clip, image, or audio file to inspect.</p>
+              <p className="text-[12px] text-studio-subtle">Select any asset to preview it and verify licensing.</p>
             ) : (
               <>
                 {String(activeAsset.asset_type).includes("video") ? (
                   <AuthorizedVideo
                     assetId={activeAsset.id}
-                    className="w-56 aspect-[9/16] rounded-[18px] border-[4px] border-[#29263A] bg-black"
+                    className="w-56 aspect-[9/16] rounded-[14px] border-[4px] border-studio-borderStrong bg-black"
                   />
-                ) : String(activeAsset.asset_type).includes("audio") || String(activeAsset.asset_type).includes("music") ? (
+                ) : String(activeAsset.asset_type).includes("audio") ||
+                  String(activeAsset.asset_type).includes("music") ? (
                   <div className="w-full studio-subcard p-4 space-y-3">
-                    <div className="text-[12px] font-semibold text-[#C7B8FF]">Audio track preview</div>
+                    <div className="text-[12px] font-semibold text-studio-accent">Audio preview</div>
                     <AuthorizedAudio assetId={activeAsset.id} />
                   </div>
                 ) : (
                   <AuthorizedImage
                     assetId={activeAsset.id}
                     alt={String(activeAsset.asset_type)}
-                    className="max-h-80 rounded-[14px] border border-studio-border bg-black object-contain"
+                    className="max-h-80 rounded-[10px] border border-studio-border bg-black object-contain"
                   />
                 )}
 
                 <div className="w-full studio-subcard p-4 space-y-2 text-[12px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-studio-text">Rights &amp; file details</span>
-                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getBadgeClasses("green")}`}>
-                      <ShieldCheck className="inline h-3 w-3 mr-1" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-studio-text">Rights &amp; license proof</span>
+                    <StatusBadge tone={activeLicense?.requiresAttribution ? "yellow" : "green"}>
+                      <ShieldCheck className="h-3 w-3" />
                       {activeAsset.rights?.commercial_use_allowed ? "Commercial cleared" : "Rights recorded"}
-                    </span>
+                    </StatusBadge>
                   </div>
-                  {activeAsset.rights && (
+                  {activeLicense && (
                     <div className="text-studio-muted space-y-1">
                       <div>
-                        Licence: <strong className="text-studio-text">{activeAsset.rights.license_name}</strong> ({activeAsset.rights.licensor_name})
+                        License: <strong className="text-studio-text">{activeLicense.licenseName}</strong> ({activeLicense.licensorName})
                       </div>
-                      {activeAsset.rights.attribution_text && (
-                        <div className="text-[#F2CA77]">Attribution: {activeAsset.rights.attribution_text}</div>
+                      {activeLicense.requiresAttribution && (
+                        <div className="rounded-[6px] border border-[#F0BD70]/25 bg-[#F0BD70]/10 px-2.5 py-1.5 text-[11px] text-studio-amber">
+                          Attribution required
+                          {activeLicense.attributionText ? `: ${activeLicense.attributionText}` : " — credit the creator in your YouTube description."}
+                        </div>
                       )}
                     </div>
                   )}
                   <details className="pt-1">
                     <summary className="cursor-pointer text-[11px] text-studio-subtle hover:text-studio-text">
-                      Advanced file details
+                      File details
                     </summary>
                     <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px] font-mono text-studio-muted">
                       <div>Provider: {activeAsset.provider || "local"}</div>
