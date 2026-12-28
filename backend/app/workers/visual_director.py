@@ -11,6 +11,7 @@ from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, Production, ProductionScene, ScriptVersion, Storyboard
 from app.providers.factory import get_llm_provider
 from app.schemas.llm_outputs import StoryboardOutput
+from app.workers.niche_blueprint import get_channel_niche_blueprint
 
 SUPPORTED_VISUAL_TYPES = {
     "ai_video",
@@ -86,9 +87,16 @@ class VisualDirectorWorker:
                 is_mock=llm.is_mock,
             )
 
+            blueprint = get_channel_niche_blueprint(channel)
+            pacing = blueprint["pacing_profile"]
+            avg_scene_sec = float(pacing.get("avg_scene_duration_sec", 5.5) or 5.5)
+            preferred_transitions = pacing.get("preferred_transitions") or sorted(SUPPORTED_TRANSITIONS)
+            preferred_motions = pacing.get("preferred_motions") or sorted(SUPPORTED_CAMERA_DIRECTIONS)
+            cut_style = pacing.get("cut_style", "kinetic_slides")
+
             target_dur = int(production.target_duration_sec or 55)
-            target_scenes = max(4, min(12, round(target_dur / 5.5)))
-            voxel_mode = is_voxel_channel(channel)
+            target_scenes = max(4, min(16, round(target_dur / max(2.6, avg_scene_sec))))
+            voxel_mode = is_voxel_channel(channel) or bool(blueprint["visual_style"].get("is_voxel"))
             visual_directive = (
                 "3. VOXEL ANIMATION MODE: This channel produces 3D VOXEL ANIMATED Shorts. "
                 "Set visual_type='ai_image' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
@@ -99,10 +107,12 @@ class VisualDirectorWorker:
 
             prompt = (
                 f"TASK: storyboard scenes\n"
-                f"Channel Visual Style Guide: {channel.visual_style_guide or 'High-contrast vertical documentary cinema'}\n"
+                f"Detected Niche Style: {blueprint['detected_category']} ({cut_style}, ~{avg_scene_sec:.1f}s/cut)\n"
+                f"Style Summary: {blueprint['style_summary']}\n"
+                f"Channel Visual Style Guide: {channel.visual_style_guide or blueprint['visual_style']['visual_style_guide']}\n"
                 f"Channel Brand Colors: {json.dumps(channel.brand_colors or {})}\n"
                 f"Topic: {production.working_topic}\n"
-                f"Target Duration: {target_dur}s (design {target_scenes} crisp visual scenes, 3-7 seconds each)\n"
+                f"Target Duration: {target_dur}s (design {target_scenes} crisp visual scenes, ~{avg_scene_sec:.1f} seconds each)\n"
                 f"Full Script Narration:\n{script.full_narration}\n"
                 f"Planned Scene Allocations:\n{json.dumps(script.scene_allocations or [])}\n"
                 f"On-Screen Callouts:\n{json.dumps(script.on_screen_text or [])}\n\n"
@@ -111,9 +121,9 @@ class VisualDirectorWorker:
                 f"2. VERTICAL 9:16 SAFE-ZONE FRAMING: Every generation_prompt must explicitly compose the primary focal subject inside the CENTER VERTICAL THIRD "
                 f"(leaving the top 15% and bottom 25% visually uncluttered for Shorts UI & captions) and include 'no text, no watermarks'.\n"
                 f"{visual_directive}\n"
-                f"4. CAMERA & TRANSITION ENUMS (mapped directly to our FFmpeg engine):\n"
-                f"   - camera_direction MUST be one of {sorted(SUPPORTED_CAMERA_DIRECTIONS)} (alternate directions between consecutive scenes!).\n"
-                f"   - transition MUST be one of {sorted(SUPPORTED_TRANSITIONS)}.\n"
+                f"4. NICHE-MATCHED CAMERA & TRANSITION ENUMS (mapped directly to our FFmpeg engine):\n"
+                f"   - camera_direction MUST be one of {sorted(SUPPORTED_CAMERA_DIRECTIONS)} (prefer {preferred_motions}, alternating consecutive scenes!).\n"
+                f"   - transition MUST be one of {sorted(SUPPORTED_TRANSITIONS)} (prefer {preferred_transitions} for '{cut_style}' rhythm).\n"
                 f"5. Return strict JSON matching StoryboardOutput: creative_treatment, pacing_notes, and scenes[]."
             )
             result = llm.generate(

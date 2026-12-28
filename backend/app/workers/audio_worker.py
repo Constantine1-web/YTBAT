@@ -27,14 +27,16 @@ from app.db.models import (
 )
 from app.providers.factory import get_voice_provider
 from app.providers.storage_r2 import get_storage_provider
+from app.workers.niche_blueprint import get_channel_niche_blueprint
 
 
-def build_sidechain_mix_filter(duration_sec: float) -> str:
+def build_sidechain_mix_filter(duration_sec: float, music_volume: float = 0.35) -> str:
     """Build FFmpeg filtergraph with true voice-triggered sidechain ducking, music fades, and EBU R128 loudnorm."""
     dur = max(1.0, float(duration_sec))
     fade_in = min(0.45, dur * 0.12)
     fade_out = min(1.20, max(0.30, dur * 0.15))
     fade_out_start = max(0.0, dur - fade_out)
+    vol = max(0.12, min(0.45, float(music_volume)))
 
     return (
         f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[vo][sc];"
@@ -42,7 +44,7 @@ def build_sidechain_mix_filter(duration_sec: float) -> str:
         f"atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,"
         f"afade=t=in:st=0:d={fade_in:.3f},"
         f"afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f},"
-        f"volume=0.35[bg];"
+        f"volume={vol:.2f}[bg];"
         f"[bg][sc]sidechaincompress=threshold=0.025:ratio=6:attack=25:release=350:makeup=1[ducked];"
         f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
         f"loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
@@ -341,7 +343,10 @@ class AudioWorker:
             narr_path,
             fallback=float(narration_asset.duration_sec or 15.0),
         )
-        filter_complex = build_sidechain_mix_filter(narr_dur)
+        channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
+        blueprint = get_channel_niche_blueprint(channel)
+        music_vol = float(blueprint["audio_and_sfx"].get("music_volume", 0.35))
+        filter_complex = build_sidechain_mix_filter(narr_dur, music_volume=music_vol)
 
         cmd = [
             self.settings.ffmpeg_bin,

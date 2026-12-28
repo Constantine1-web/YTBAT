@@ -32,6 +32,7 @@ from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
 from app.workers.audio_worker import AudioWorker
 from app.workers.caption_worker import CaptionWorker, parse_captions_to_segments
+from app.workers.progress import compute_pipeline_progress
 from app.workers.scriptwriter import join_spoken_script_sections
 
 router = APIRouter(prefix="/productions", tags=["productions"])
@@ -78,6 +79,7 @@ class ProductionOut(BaseModel):
     published_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    pipeline_progress: dict[str, Any] | None = None
 
 
 class MetadataPatchRequest(BaseModel):
@@ -183,7 +185,27 @@ def list_productions(
             .order_by(Production.created_at.desc())
         )
     )
-    return [ProductionOut.model_validate(p) for p in prods]
+    prod_ids = [p.id for p in prods]
+    scene_counts_map: dict[UUID, tuple[int, int]] = {}
+    if prod_ids:
+        rows = db.execute(
+            select(
+                ProductionScene.production_id,
+                func.count(ProductionScene.id),
+                func.count(ProductionScene.selected_asset_id),
+            )
+            .where(ProductionScene.production_id.in_(prod_ids))
+            .group_by(ProductionScene.production_id)
+        ).all()
+        for pid, total_cnt, done_cnt in rows:
+            scene_counts_map[pid] = (int(done_cnt or 0), int(total_cnt or 0))
+
+    results: list[ProductionOut] = []
+    for p in prods:
+        out = ProductionOut.model_validate(p)
+        out.pipeline_progress = compute_pipeline_progress(p, scene_counts=scene_counts_map.get(p.id))
+        results.append(out)
+    return results
 
 
 def _get_owned_production(db: Session, production_id: UUID, owner_user_id: UUID) -> Production:
@@ -335,9 +357,13 @@ def get_production_detail(
     )
     total_scenes = len(scenes)
     fallback_ratio = round(tier_counts["degraded_fallback_card"] / total_scenes, 3) if total_scenes else 0.0
+    pipeline_progress = compute_pipeline_progress(prod, scenes=scenes, runs=runs)
+    prod_out = ProductionOut.model_validate(prod)
+    prod_out.pipeline_progress = pipeline_progress
 
     return {
-        "production": ProductionOut.model_validate(prod),
+        "production": prod_out,
+        "pipeline_progress": pipeline_progress,
         "media_summary": {
             "total_scenes": total_scenes,
             "counts": tier_counts,

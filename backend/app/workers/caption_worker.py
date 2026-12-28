@@ -12,8 +12,9 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.cost.engine import CostEngine
-from app.db.models import AgentRun, AssetRights, MediaAsset, Production, ScriptVersion
+from app.db.models import AgentRun, AssetRights, ChannelProfile, MediaAsset, Production, ScriptVersion
 from app.providers.storage_r2 import get_storage_provider
+from app.workers.niche_blueprint import get_channel_niche_blueprint
 
 logger = logging.getLogger("ytbat.caption_worker")
 
@@ -189,6 +190,8 @@ def build_ass_from_segments(
     border_style: int = 1,
     outline: int = 6,
     back_colour_bgr: str = "&H96000000&",
+    highlight_color_bgr: str = ACTIVE_WORD_COLOR_BGR,
+    uppercase: bool = False,
 ) -> str:
     """Build Shorts-grade 1080x1920 .ass subtitles with active-word highlight and UI safe-zone positioning."""
     shadow = 0 if border_style == 3 else 3
@@ -206,7 +209,7 @@ def build_ass_from_segments(
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
             (
                 f"Style: ShortsCaption,{font_name},{font_size},{BASE_WORD_COLOR_BGR},"
-                f"{ACTIVE_WORD_COLOR_BGR},&H00000000,{back_colour_bgr},-1,0,0,0,100,100,1,0,{border_style},{outline},{shadow},2,"
+                f"{highlight_color_bgr},&H00000000,{back_colour_bgr},-1,0,0,0,100,100,1,0,{border_style},{outline},{shadow},2,"
                 f"{margin_lr},{margin_lr},{margin_v},1"
             ),
             "",
@@ -217,7 +220,8 @@ def build_ass_from_segments(
 
     event_lines: list[str] = []
     for seg in segments:
-        clean_text = _clean_ass_text(str(seg.get("text", "")))
+        raw_seg_text = _clean_ass_text(str(seg.get("text", "")))
+        clean_text = raw_seg_text.upper() if uppercase else raw_seg_text
         if not clean_text:
             continue
         seg_start = max(0.0, float(seg.get("start", 0.0)))
@@ -231,7 +235,7 @@ def build_ass_from_segments(
         raw_words = seg.get("words")
         if isinstance(raw_words, list) and raw_words and " ".join(
             _clean_ass_text(str(w.get("word", ""))) for w in raw_words
-        ) == clean_text:
+        ) == raw_seg_text:
             words = raw_words
         else:
             words = synthesize_word_timings(clean_text, seg_start, seg_end)
@@ -253,8 +257,10 @@ def build_ass_from_segments(
             parts: list[str] = []
             for idx, w in enumerate(words):
                 tok = _clean_ass_text(str(w["word"]))
+                if uppercase:
+                    tok = tok.upper()
                 if idx == active_idx:
-                    parts.append(f"{{\\c{ACTIVE_WORD_COLOR_BGR}\\fscx108\\fscy108}}{tok}{{\\c{BASE_WORD_COLOR_BGR}\\fscx100\\fscy100}}")
+                    parts.append(f"{{\\c{highlight_color_bgr}\\fscx108\\fscy108}}{tok}{{\\c{BASE_WORD_COLOR_BGR}\\fscx100\\fscy100}}")
                 else:
                     parts.append(tok)
             rendered = " ".join(parts)
@@ -422,6 +428,8 @@ class CaptionWorker:
                 total_dur = float(audio_asset.duration_sec or script.estimated_duration_sec or 45.0)
                 segments = self._align_from_script(script, total_dur)
 
+            channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
+            bp_caption = get_channel_niche_blueprint(channel)["caption_style"]
             ovr = style_overrides or {}
             font_name = str(ovr.get("font_name") or DEFAULT_ASS_FONT)
             font_size = int(ovr.get("font_size") or DEFAULT_ASS_FONT_SIZE)
@@ -430,6 +438,8 @@ class CaptionWorker:
             border_style = int(ovr.get("border_style") or 1)
             outline = int(ovr.get("outline") or 6)
             back_colour = str(ovr.get("back_colour_bgr") or "&H96000000&")
+            highlight_colour = str(ovr.get("highlight_color_bgr") or bp_caption.get("highlight_color_bgr") or ACTIVE_WORD_COLOR_BGR)
+            uppercase = bool(ovr["uppercase"]) if "uppercase" in ovr else bool(bp_caption.get("uppercase", False))
 
             ass_text = build_ass_from_segments(
                 segments,
@@ -440,6 +450,8 @@ class CaptionWorker:
                 border_style=border_style,
                 outline=outline,
                 back_colour_bgr=back_colour,
+                highlight_color_bgr=highlight_colour,
+                uppercase=uppercase,
             )
             ass_bytes = ass_text.encode("utf-8")
 

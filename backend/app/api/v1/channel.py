@@ -13,6 +13,11 @@ from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.db.models import AuditLog, ChannelProfile, ContentIdea
 from app.db.session import get_db
 from app.youtube.analyzer import default_niche_presets, get_latest_channel_analysis
+from app.workers.niche_blueprint import (
+    NicheBlueprintAnalyzer,
+    apply_blueprint_to_channel,
+    build_deterministic_blueprint,
+)
 
 router = APIRouter(prefix="/channel", tags=["channel"])
 
@@ -85,6 +90,7 @@ def upsert_channel_profile(
 ) -> ChannelProfileOut:
     profile = db.scalar(select(ChannelProfile).where(ChannelProfile.owner_user_id == owner.user_id))
     action = "channel_updated"
+    previous_niche = profile.niche if profile is not None else None
     if profile is None:
         profile = ChannelProfile(owner_user_id=owner.user_id, **payload.model_dump())
         db.add(profile)
@@ -92,6 +98,21 @@ def upsert_channel_profile(
     else:
         for field, value in payload.model_dump().items():
             setattr(profile, field, value)
+
+    vp = dict(profile.default_voice_profile or {})
+    niche_changed = previous_niche is None or previous_niche.strip().lower() != payload.niche.strip().lower()
+    if not isinstance(vp.get("niche_blueprint"), dict) or niche_changed:
+        bp = (
+            vp["niche_blueprint"]
+            if isinstance(vp.get("niche_blueprint"), dict)
+            and str(vp["niche_blueprint"].get("niche") or "").strip().lower() == payload.niche.strip().lower()
+            else build_deterministic_blueprint(
+                niche=payload.niche,
+                description=payload.editorial_direction,
+                visual_hint=payload.visual_style_guide,
+            )
+        )
+        apply_blueprint_to_channel(profile, bp, preserve_explicit_voice=True, overwrite_editorial=False)
 
     db.add(
         AuditLog(
@@ -107,6 +128,28 @@ def upsert_channel_profile(
     return ChannelProfileOut.model_validate(profile)
 
 
+class NicheAnalyzeRequest(BaseModel):
+    niche: str = Field(min_length=2, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    visual_style_hint: str = Field(default="", max_length=500)
+    use_mock: bool = False
+
+
+@router.post("/analyze-niche")
+def analyze_channel_niche(
+    payload: NicheAnalyzeRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+) -> dict[str, Any]:
+    """Deeply analyze any niche input and return its recommended editing style, cuts, voice, color grade, music mood & SFX blueprint."""
+    _ = owner
+    blueprint = NicheBlueprintAnalyzer(use_mock=payload.use_mock).analyze(
+        niche=payload.niche.strip(),
+        description=payload.description.strip(),
+        visual_style_hint=payload.visual_style_hint.strip(),
+    )
+    return {"blueprint": blueprint}
+
+
 class NicheSwitchRequest(BaseModel):
     niche: str = Field(min_length=2, max_length=200)
     target_audience: str | None = Field(default=None, max_length=400)
@@ -117,6 +160,9 @@ class NicheSwitchRequest(BaseModel):
     youtube_channel_id: str | None = None
     youtube_channel_title: str | None = None
     archive_stale_drafts: bool = True
+    auto_apply_blueprint: bool = True
+    niche_blueprint: dict[str, Any] | None = None
+    use_mock: bool = False
 
 
 @router.get("/niche-options")
@@ -232,6 +278,28 @@ def switch_channel_niche(
             idea.rejection_reason = f"Archived after switching niche from '{previous_niche}' to '{new_niche}'."
             archived_count += 1
 
+    applied_blueprint: dict[str, Any] | None = None
+    if payload.auto_apply_blueprint:
+        bp_input = payload.niche_blueprint or NicheBlueprintAnalyzer(use_mock=payload.use_mock).analyze(
+            niche=new_niche,
+            description=payload.editorial_direction or "",
+            visual_style_hint=payload.visual_style_guide or "",
+        )
+        applied_blueprint = apply_blueprint_to_channel(
+            profile,
+            bp_input,
+            preserve_explicit_voice=False,
+            overwrite_editorial=True,
+        )
+        if payload.brand_voice_tone and payload.brand_voice_tone.strip():
+            profile.brand_voice_tone = payload.brand_voice_tone.strip()
+        if payload.visual_style_guide and payload.visual_style_guide.strip():
+            profile.visual_style_guide = payload.visual_style_guide.strip()
+        if payload.target_audience and payload.target_audience.strip():
+            profile.target_audience = payload.target_audience.strip()
+        if payload.editorial_direction and payload.editorial_direction.strip():
+            profile.editorial_direction = payload.editorial_direction.strip()
+
     db.add(
         AuditLog(
             owner_user_id=owner.user_id,
@@ -244,6 +312,7 @@ def switch_channel_niche(
                 "new_niche": new_niche,
                 "archived_draft_ideas": archived_count,
                 "channel_name": profile.channel_name,
+                "archetype": applied_blueprint.get("archetype") if applied_blueprint else None,
             },
         )
     )
@@ -253,4 +322,5 @@ def switch_channel_niche(
         "profile": ChannelProfileOut.model_validate(profile).model_dump(mode="json"),
         "previous_niche": previous_niche,
         "archived_draft_ideas": archived_count,
+        "niche_blueprint": applied_blueprint,
     }

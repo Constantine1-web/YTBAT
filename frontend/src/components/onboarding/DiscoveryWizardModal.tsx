@@ -17,8 +17,9 @@ import {
 import { apiRequest, notifyStudioRefresh } from "@/lib/api";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { NicheBlueprintCard } from "@/components/onboarding/NicheBlueprintCard";
 import { useToast } from "@/components/ui/ToastProvider";
-import type { ChannelProfile, ContentIdea } from "@/lib/types";
+import type { ChannelProfile, ContentIdea, NicheBlueprint } from "@/lib/types";
 
 interface DiscoveryWizardModalProps {
   open: boolean;
@@ -102,8 +103,10 @@ const VISUAL_STYLES = [
 const VOICE_OPTIONS = [
   { id: "en-US-AndrewMultilingualNeural", label: "Andrew — Warm Storyteller", desc: "Natural punctuated cadence" },
   { id: "en-US-AvaMultilingualNeural", label: "Ava — Crisp Narrator", desc: "Clear, expressive pacing" },
+  { id: "en-US-ChristopherNeural", label: "Christopher — Deep Suspense", desc: "Dark mystery & crime" },
+  { id: "en-GB-RyanNeural", label: "Ryan — Documentary Host", desc: "Authoritative British tone" },
   { id: "en-US-GuyNeural", label: "Guy — Energetic Creator", desc: "Upbeat Short-form delivery" },
-  { id: "en-US-AriaNeural", label: "Aria — Documentary Host", desc: "Calm, authoritative tone" },
+  { id: "en-US-AriaNeural", label: "Aria — Warm Lifestyle", desc: "Inviting, conversational" },
 ];
 
 export function DiscoveryWizardModal({
@@ -127,6 +130,8 @@ export function DiscoveryWizardModal({
   const [durationSec, setDurationSec] = useState(55);
   const [pauseAtScript, setPauseAtScript] = useState(false);
   const [autoBuffer, setAutoBuffer] = useState(true);
+  const [blueprint, setBlueprint] = useState<NicheBlueprint | null>(null);
+  const [analyzingNiche, setAnalyzingNiche] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [ideas, setIdeas] = useState<ContentIdea[]>([]);
@@ -170,6 +175,42 @@ export function DiscoveryWizardModal({
 
   const selectedStyle = VISUAL_STYLES.find((s) => s.id === visualStyleId) || VISUAL_STYLES[0];
 
+  const applyBlueprintFields = (bp: NicheBlueprint) => {
+    setBlueprint(bp);
+    if (bp.visual_style.is_voxel) setVisualStyleId("voxel");
+    else if (bp.archetype === "history_documentary" || bp.archetype === "mystery_thriller" || bp.archetype === "true_crime_forensic") {
+      setVisualStyleId("documentary");
+    }
+    setVoiceName(bp.voice_profile.voice_name);
+    setVoiceTone(bp.voice_profile.tone_keywords);
+    setDurationSec(bp.pacing_profile.target_duration_sec);
+    if (!targetAudience.trim()) setTargetAudience(bp.target_audience);
+    if (!editorialDirection.trim()) setEditorialDirection(bp.editorial_direction);
+  };
+
+  const handleAnalyzeNiche = async (advanceToStep2 = false) => {
+    if (niche.trim().length < 2) return;
+    setAnalyzingNiche(true);
+    try {
+      const res = await apiRequest<{ blueprint: NicheBlueprint }>("/api/v1/channel/analyze-niche", {
+        method: "POST",
+        body: JSON.stringify({
+          niche: niche.trim(),
+          description: editorialDirection.trim(),
+          visual_style_hint: visualStyleId === "voxel" ? "voxel" : "",
+        }),
+      });
+      applyBlueprintFields(res.blueprint);
+      showToast(`Detected "${res.blueprint.detected_category}" — editing style, cuts & voice matched.`, "success");
+      if (advanceToStep2) setStep(2);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Could not analyze niche.", "error");
+      if (advanceToStep2) setStep(2);
+    } finally {
+      setAnalyzingNiche(false);
+    }
+  };
+
   const handleSaveAndPitch = async () => {
     if (channelName.trim().length < 2 || niche.trim().length < 2) {
       showToast("Please add your channel name and what it's about first.", "error");
@@ -189,13 +230,14 @@ export function DiscoveryWizardModal({
             editorialDirection.trim() ||
             `Create original, visually captivating Shorts about ${niche.trim()} with strong hooks under 3 seconds.`,
           brand_voice_tone: voiceTone.trim() || "clear, engaging, punchy",
-          visual_style_guide: selectedStyle.guide,
+          visual_style_guide: blueprint?.visual_style.visual_style_guide || selectedStyle.guide,
           brand_colors: { primary: "#0E0E10", accent: "#F5F5F7", text: "#F5F5F7" },
           default_voice_profile: {
             provider: "edge_tts",
             voice_name: voiceName,
-            speaking_rate: 1.0,
-            pitch: 0.0,
+            speaking_rate: blueprint?.voice_profile.speaking_rate ?? 1.0,
+            pitch: blueprint?.voice_profile.pitch ?? 0.0,
+            ...(blueprint ? { niche_blueprint: blueprint } : {}),
           },
           default_duration_target_sec: durationSec,
           require_storyboard_approval: pauseAtScript,
@@ -346,14 +388,30 @@ export function DiscoveryWizardModal({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] font-medium text-studio-muted">Channel Niche & Topic Focus *</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-studio-muted">Channel Niche & Topic Focus *</label>
+                <button
+                  type="button"
+                  disabled={niche.trim().length < 2 || analyzingNiche}
+                  onClick={() => handleAnalyzeNiche(false)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2CE5A0] hover:underline disabled:opacity-40"
+                >
+                  {analyzingNiche ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                  <span>{analyzingNiche ? "Analyzing style..." : "Analyze Niche & Auto-Match Style"}</span>
+                </button>
+              </div>
               <input
                 value={niche}
-                onChange={(e) => setNiche(e.target.value)}
+                onChange={(e) => {
+                  setNiche(e.target.value);
+                  setBlueprint(null);
+                }}
                 placeholder="e.g. 3D voxel animated stories about strange history and space"
                 className="studio-input"
               />
             </div>
+
+            {blueprint && <NicheBlueprintCard blueprint={blueprint} />}
 
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-studio-muted">Describe your video vision</label>
@@ -655,10 +713,17 @@ export function DiscoveryWizardModal({
             <Button
               size="sm"
               variant="primary"
+              loading={step === 1 && analyzingNiche}
               disabled={step === 1 && !canAdvanceStep1}
-              onClick={() => setStep((s) => s + 1)}
+              onClick={() => {
+                if (step === 1 && !blueprint) {
+                  handleAnalyzeNiche(true);
+                } else {
+                  setStep((s) => s + 1);
+                }
+              }}
             >
-              Continue
+              {step === 1 && !blueprint ? "Analyze & Continue" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           )}

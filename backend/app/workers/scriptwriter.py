@@ -20,6 +20,7 @@ from app.db.models import (
 )
 from app.providers.factory import get_llm_provider
 from app.schemas.llm_outputs import ScriptOutput
+from app.workers.niche_blueprint import get_channel_niche_blueprint
 from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
 from app.youtube.analytics import YouTubeAnalyticsService
 
@@ -120,10 +121,23 @@ class ScriptwriterWorker:
                     f"- MUST BEAT PART 1 HOOK ('{idea.brief.get('parent_hook', '')}'): open stronger using callback inspiration: '{idea.brief.get('escalation_hook', '')}'.\n"
                 )
 
+            blueprint = get_channel_niche_blueprint(channel)
+            pacing = blueprint["pacing_profile"]
+            niche_block = (
+                f"NICHE STYLE & HOOK BLUEPRINT:\n"
+                f"- Detected Niche Archetype: {blueprint['detected_category']}\n"
+                f"- Style Summary: {blueprint['style_summary']}\n"
+                f"- Opening Hook Formula (match this exact cadence): {blueprint['hook_formula']}\n"
+                f"- Target Rhythm: ~{pacing['avg_scene_duration_sec']}s per visual cut ({pacing['cut_style']})\n"
+                f"- Tone Keywords: {blueprint['voice_profile']['tone_keywords']}\n"
+                f"- Preferred Music Mood: {blueprint['audio_and_sfx']['music_mood_query']}\n\n"
+            )
+
             prompt = (
                 f"TASK: script narration\n"
                 f"Channel: {channel.channel_name} | Niche: {channel.niche} | Voice Tone: {channel.brand_voice_tone}\n"
                 f"Editorial Direction: {channel.editorial_direction}\n"
+                f"{niche_block}"
                 f"Title: {production.title}\n"
                 f"Topic: {production.working_topic}\n"
                 f"Editorial Angle: {(idea.editorial_angle if idea and idea.editorial_angle else 'Original investigative commentary')}\n"

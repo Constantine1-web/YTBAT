@@ -17,11 +17,13 @@ from app.config import Settings, get_settings
 from app.db.models import (
     AgentRun,
     AssetRights,
+    ChannelProfile,
     MediaAsset,
     Production,
     ProductionScene,
 )
 from app.providers.storage_r2 import get_storage_provider
+from app.workers.niche_blueprint import get_channel_niche_blueprint
 
 XFADE_DURATION_SEC = 0.30
 MOTION_PRESET_CYCLE = ("zoom_in", "pan_right", "zoom_out", "pan_left", "tilt_up")
@@ -86,21 +88,23 @@ def resolve_motion_preset(camera_direction: str | None, scene_index: int) -> str
     return MOTION_PRESET_CYCLE[scene_index % len(MOTION_PRESET_CYCLE)]
 
 
-def build_ken_burns_filter(preset: str, frames: int) -> str:
-    """Build smooth 1080x1920 30fps zoompan filter using 1.2x oversampled canvas to avoid edge artifacts."""
+def build_ken_burns_filter(preset: str, frames: int, zoom_intensity: float = 0.12) -> str:
+    """Build smooth 1080x1920 30fps zoompan filter using oversampled canvas to avoid edge artifacts."""
     total_frames = max(1, int(frames))
     denom = max(1, total_frames - 1)
+    zi = max(0.05, min(0.20, float(zoom_intensity)))
+    max_z = round(1.0 + zi, 3)
 
     if preset == "zoom_out":
-        zp = f"z='max(1.12-0.12*on/{denom},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        zp = f"z='max({max_z}-{zi:.3f}*on/{denom},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
     elif preset == "pan_right":
-        zp = f"z='1.12':x='min(max((iw-iw/zoom)*on/{denom},0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+        zp = f"z='{max_z}':x='min(max((iw-iw/zoom)*on/{denom},0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
     elif preset == "pan_left":
-        zp = f"z='1.12':x='min(max((iw-iw/zoom)*(1-on/{denom}),0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
+        zp = f"z='{max_z}':x='min(max((iw-iw/zoom)*(1-on/{denom}),0),iw-iw/zoom)':y='ih/2-(ih/zoom/2)'"
     elif preset == "tilt_up":
-        zp = f"z='1.12':x='iw/2-(iw/zoom/2)':y='min(max((ih-ih/zoom)*(1-on/{denom}),0),ih-ih/zoom)'"
+        zp = f"z='{max_z}':x='iw/2-(iw/zoom/2)':y='min(max((ih-ih/zoom)*(1-on/{denom}),0),ih-ih/zoom)'"
     else:
-        zp = f"z='min(1.0+0.12*on/{denom},1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        zp = f"z='min(1.0+{zi:.3f}*on/{denom},{max_z})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
 
     return (
         f"scale=1152:2048:force_original_aspect_ratio=increase,crop=1152:2048,"
@@ -231,15 +235,27 @@ def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
         return False
 
 
-def resolve_scene_sfx_cue(next_scene: ProductionScene, cut_index: int) -> str:
-    """Choose a subtle copyright-free SFX cue matching visual treatment & callout context."""
+def resolve_scene_sfx_cue(
+    next_scene: ProductionScene,
+    cut_index: int,
+    sfx_palette: str | None = None,
+) -> str:
+    """Choose a subtle copyright-free SFX cue matching visual treatment, callout context, and niche palette."""
     vtype = (next_scene.visual_type or "").lower()
     tr = (next_scene.transition or "").lower()
     prompt_desc = f"{next_scene.generation_prompt or ''} {next_scene.visual_description or ''}".lower()
-    if "voxel" in prompt_desc:
+    if sfx_palette == "voxel_pop" or "voxel" in prompt_desc:
         if (next_scene.on_screen_text or "").strip():
             return "chime"
         return "voxel_pop" if cut_index % 2 == 0 else "whoosh"
+    if sfx_palette == "cinematic_riser":
+        if cut_index == 0 or tr in {"fade_black", "fade"}:
+            return "riser"
+        return "shutter" if cut_index % 2 == 1 else "whoosh"
+    if sfx_palette == "subtle_click":
+        return "chime" if (next_scene.on_screen_text or "").strip() else "shutter"
+    if sfx_palette == "sharp_whoosh":
+        return "chime" if vtype in {"data_viz", "motion_graphic", "animated_map"} else "whoosh"
     if cut_index == 0 and tr in {"fade", "crossfade", "fade_black"}:
         return "riser"
     if (next_scene.on_screen_text or "").strip() or vtype in {"data_viz", "motion_graphic", "animated_map"}:
@@ -395,6 +411,7 @@ class EditingWorker:
         work_dir: Path,
         target_duration_sec: float,
         scene_index: int,
+        zoom_intensity: float = 0.12,
     ) -> tuple[Path, float]:
         """Normalize each scene asset into a 1080x1920 30fps H.264 clip with varied Ken Burns motion."""
         clip_out = work_dir / f"norm_scene_{scene.scene_number:02d}.mp4"
@@ -433,7 +450,7 @@ class EditingWorker:
 
         if is_image and src_path and src_path.exists():
             preset = resolve_motion_preset(scene.camera_direction, scene_index)
-            vf_kb = build_ken_burns_filter(preset, frames) + callout_filter
+            vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=zoom_intensity) + callout_filter
             cmd = [
                 ffmpeg,
                 "-y",
@@ -515,13 +532,14 @@ class EditingWorker:
         clip_durations: list[float],
         transitions: list[str],
         work_dir: Path,
+        xfade_duration_sec: float = XFADE_DURATION_SEC,
     ) -> Path:
         video_only = work_dir / "stitched.mp4"
         if len(clips) == 1:
             shutil.copy2(clips[0], video_only)
             return video_only
 
-        xfade_dur = min(XFADE_DURATION_SEC, min(clip_durations) * 0.35)
+        xfade_dur = min(xfade_duration_sec, min(clip_durations) * 0.35)
         filter_complex = build_xfade_filtergraph(clip_durations, transitions, xfade_duration_sec=xfade_dur)
         cmd = [self.settings.ffmpeg_bin, "-y"]
         for c in clips:
@@ -683,6 +701,17 @@ class EditingWorker:
             if not scenes:
                 raise RuntimeError("No storyboard scenes found for video assembly.")
 
+            channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
+            blueprint = get_channel_niche_blueprint(channel)
+            niche_pacing = blueprint["pacing_profile"]
+            niche_visual = blueprint["visual_style"]
+            niche_audio = blueprint["audio_and_sfx"]
+            niche_xfade = float(niche_pacing.get("xfade_duration_sec", XFADE_DURATION_SEC))
+            niche_zoom = float(niche_pacing.get("zoom_intensity", 0.12))
+            niche_sfx_palette = str(niche_audio.get("sfx_palette") or "")
+            niche_color_grade = str(niche_visual.get("color_grade_ffmpeg") or "eq=contrast=1.06:saturation=1.07:brightness=-0.015,vignette=PI/6")
+            niche_progress_hex = str(niche_visual.get("progress_bar_hex") or "#F5F5F7")
+
             audio_path = Path(self.storage.get_local_path(audio_asset.storage_key))
             actual_audio_dur = self._safe_probe_duration(
                 audio_path,
@@ -691,7 +720,7 @@ class EditingWorker:
             synced_durations = compute_synced_scene_durations(
                 planned_durations=[float(sc.duration_sec) for sc in scenes],
                 audio_duration_sec=actual_audio_dur,
-                xfade_duration_sec=XFADE_DURATION_SEC,
+                xfade_duration_sec=niche_xfade,
             )
 
             with tempfile.TemporaryDirectory(prefix=f"ytbat_{production.id}_") as tmp:
@@ -703,21 +732,27 @@ class EditingWorker:
                 for idx, (sc, target_dur) in enumerate(zip(scenes, synced_durations)):
                     asset = self.db.get(MediaAsset, sc.selected_asset_id) if sc.selected_asset_id else None
                     clip_path, clip_dur = self._prepare_scene_clip(
-                        sc, asset, work_dir, target_duration_sec=target_dur, scene_index=idx
+                        sc,
+                        asset,
+                        work_dir,
+                        target_duration_sec=target_dur,
+                        scene_index=idx,
+                        zoom_intensity=niche_zoom,
                     )
                     clips.append(clip_path)
                     actual_clip_durations.append(clip_dur)
                     transitions.append(sc.transition)
 
-                video_only = self._stitch_clips(clips, actual_clip_durations, transitions, work_dir)
+                video_only = self._stitch_clips(
+                    clips, actual_clip_durations, transitions, work_dir, xfade_duration_sec=niche_xfade
+                )
                 stitched_dur = self._safe_probe_duration(video_only, fallback=actual_audio_dur or 30.0)
                 final_mp4 = work_dir / "final_short.mp4"
 
-                # Subtle documentary color grade, vignette polish, and kinetic top progress bar BEFORE caption burn
+                # Apply niche-matched color grade, vignette polish, and kinetic top progress bar BEFORE caption burn
                 vf_filters = [
-                    "eq=contrast=1.06:saturation=1.07:brightness=-0.015",
-                    "vignette=PI/6",
-                    f"drawbox=x=0:y=0:w='iw*min(1,t/{max(1.0, stitched_dur):.3f})':h=6:color=#7C5CFF@0.92:t=fill",
+                    niche_color_grade,
+                    f"drawbox=x=0:y=0:w='iw*min(1,t/{max(1.0, stitched_dur):.3f})':h=6:color={niche_progress_hex}@0.92:t=fill",
                 ]
                 if captions_asset is not None:
                     cap_src = Path(self.storage.get_local_path(captions_asset.storage_key))
@@ -737,7 +772,7 @@ class EditingWorker:
                             )
 
                 # Mix subtle copyright-free scene-matched FFmpeg transition SFX at each cut timestamp when available
-                xfade_dur = min(XFADE_DURATION_SEC, min(actual_clip_durations) * 0.35) if actual_clip_durations else XFADE_DURATION_SEC
+                xfade_dur = min(niche_xfade, min(actual_clip_durations) * 0.35) if actual_clip_durations else niche_xfade
                 cut_offsets = compute_transition_cut_offsets(actual_clip_durations, xfade_dur)
                 cue_files: dict[str, tuple[int, Path]] = {}
                 cue_schedule: list[tuple[float, int]] = []
@@ -753,7 +788,7 @@ class EditingWorker:
                 ]
                 for c_idx, offset_sec in enumerate(cut_offsets):
                     target_scene = scenes[c_idx + 1] if (c_idx + 1) < len(scenes) else scenes[-1]
-                    cue = resolve_scene_sfx_cue(target_scene, c_idx)
+                    cue = resolve_scene_sfx_cue(target_scene, c_idx, sfx_palette=niche_sfx_palette or None)
                     if cue not in cue_files:
                         cue_wav = work_dir / f"sfx_{cue}.wav"
                         if synthesize_scene_sfx(self.settings.ffmpeg_bin, cue, cue_wav):

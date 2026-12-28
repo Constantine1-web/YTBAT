@@ -57,6 +57,13 @@ def derive_music_mood_query(
         if hint:
             return " ".join(hint.split()[:3])
 
+    if channel is not None and isinstance(channel.default_voice_profile, dict):
+        bp = channel.default_voice_profile.get("niche_blueprint")
+        if isinstance(bp, dict):
+            bp_mood = str((bp.get("audio_and_sfx") or {}).get("music_mood_query", "")).strip()
+            if bp_mood:
+                return " ".join(bp_mood.split()[:3])
+
     corpus_parts = [
         channel.niche if channel else "",
         channel.brand_voice_tone if channel else "",

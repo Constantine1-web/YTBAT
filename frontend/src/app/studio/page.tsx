@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { AuthorizedImage } from "@/components/media/AuthorizedMedia";
+import { ProductionProgressBar } from "@/components/studio/ProductionProgressBar";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { useToast } from "@/components/ui/ToastProvider";
@@ -270,9 +271,15 @@ export default function ProjectsListPage() {
                           <div className="text-[11px] text-[#71717A] truncate">{p.working_topic}</div>
                         </Link>
 
-                        <span className="hidden md:inline-flex items-center rounded-full border border-[#2C2C34] bg-[#18181D] px-2 py-0.5 text-[11px] text-[#A1A1AA] whitespace-nowrap">
-                          {plain.label}
-                        </span>
+                        {p.pipeline_progress?.is_active ? (
+                          <div className="hidden md:block w-48 shrink-0">
+                            <ProductionProgressBar variant="compact" progress={p.pipeline_progress} />
+                          </div>
+                        ) : (
+                          <span className="hidden md:inline-flex items-center rounded-full border border-[#2C2C34] bg-[#18181D] px-2 py-0.5 text-[11px] text-[#A1A1AA] whitespace-nowrap">
+                            {plain.label}
+                          </span>
+                        )}
 
                         <span className="hidden sm:inline font-mono text-[11px] text-[#71717A] w-12 text-right">
                           {formatDurationShort(p.actual_duration_sec || p.target_duration_sec)}

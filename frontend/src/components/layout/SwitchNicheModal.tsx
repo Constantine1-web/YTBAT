@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Youtube } from "lucide-react";
+import { RefreshCw, Sparkles, Youtube } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { NicheBlueprintCard } from "@/components/onboarding/NicheBlueprintCard";
 import { useToast } from "@/components/ui/ToastProvider";
+import type { NicheBlueprint } from "@/lib/types";
 
 interface NichePreset {
   label: string;
@@ -35,30 +37,62 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
     recent_niches?: Array<{ niche: string; switched_at: string }>;
   } | null>(null);
   const [customNiche, setCustomNiche] = useState("");
+  const [blueprintPreview, setBlueprintPreview] = useState<NicheBlueprint | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setBlueprintPreview(null);
     apiRequest<Record<string, unknown>>("/api/v1/channel/niche-options")
       .then((d) => setNicheOptions(d as typeof nicheOptions))
       .catch(() => null);
   }, [open]);
+
+  const handleAnalyzeCustom = async () => {
+    if (customNiche.trim().length < 2) return;
+    setAnalyzing(true);
+    try {
+      const res = await apiRequest<{ blueprint: NicheBlueprint }>("/api/v1/channel/analyze-niche", {
+        method: "POST",
+        body: JSON.stringify({ niche: customNiche.trim() }),
+      });
+      setBlueprintPreview(res.blueprint);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Could not analyze niche.", "error");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   const applyNiche = async (payload: {
     niche: string;
     target_audience?: string;
     editorial_direction?: string;
     brand_voice_tone?: string;
+    niche_blueprint?: NicheBlueprint | null;
   }) => {
     if (payload.niche.trim().length < 2) return;
     setBusy(true);
     try {
-      await apiRequest("/api/v1/channel/switch-niche", {
+      const res = await apiRequest<{ niche_blueprint?: NicheBlueprint | null }>("/api/v1/channel/switch-niche", {
         method: "POST",
-        body: JSON.stringify({ ...payload, archive_stale_drafts: true }),
+        body: JSON.stringify({
+          ...payload,
+          archive_stale_drafts: true,
+          auto_apply_blueprint: true,
+          niche_blueprint: payload.niche_blueprint || undefined,
+        }),
       });
-      showToast(`Channel focus switched to "${payload.niche.trim()}". History preserved.`, "success");
+      const styleLabel = res.niche_blueprint?.detected_category;
+      showToast(
+        styleLabel
+          ? `Switched to "${payload.niche.trim()}" · Auto-applied ${styleLabel} style.`
+          : `Channel focus switched to "${payload.niche.trim()}". History preserved.`,
+        "success"
+      );
       setCustomNiche("");
+      setBlueprintPreview(null);
       onSwitched?.();
       onClose();
     } catch (e) {
@@ -155,29 +189,51 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
           </div>
         )}
 
-        <div className="space-y-2 pt-2 border-t border-studio-border">
-          <label className="block text-[12px] font-medium text-studio-text">Custom niche</label>
+        <div className="space-y-2.5 pt-2 border-t border-studio-border">
+          <label className="block text-[12px] font-medium text-studio-text">
+            Custom niche (auto-detects editing style, cuts, voice &amp; SFX)
+          </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               value={customNiche}
-              onChange={(e) => setCustomNiche(e.target.value)}
+              onChange={(e) => {
+                setCustomNiche(e.target.value);
+                setBlueprintPreview(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && customNiche.trim().length >= 2) {
-                  applyNiche({ niche: customNiche });
+                  handleAnalyzeCustom();
                 }
               }}
-              placeholder="e.g. Deep Sea Mysteries, Everyday Engineering..."
+              placeholder="e.g. 3D Voxel Medieval Battles, Dark True Crime, Finance..."
               className="studio-input flex-1"
             />
             <Button
+              size="sm"
+              loading={analyzing}
+              disabled={customNiche.trim().length < 2}
+              onClick={handleAnalyzeCustom}
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+            >
+              Analyze Style
+            </Button>
+            <Button
               variant="primary"
+              size="sm"
               loading={busy}
               disabled={customNiche.trim().length < 2}
-              onClick={() => applyNiche({ niche: customNiche })}
+              onClick={() =>
+                applyNiche({
+                  niche: customNiche,
+                  niche_blueprint: blueprintPreview,
+                })
+              }
             >
               Apply Niche
             </Button>
           </div>
+
+          {blueprintPreview && <NicheBlueprintCard blueprint={blueprintPreview} />}
         </div>
       </div>
     </Modal>

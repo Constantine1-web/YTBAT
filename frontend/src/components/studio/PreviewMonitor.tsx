@@ -3,7 +3,9 @@
 import React from "react";
 import { Check, Clapperboard, Eye, Loader2, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
+import { ProductionProgressBar } from "@/components/studio/ProductionProgressBar";
 import { formatShortTime } from "@/lib/status";
+import type { PipelineProgress } from "@/lib/types";
 
 const PIPELINE_STEPS = [
   { key: "IDEA_CREATED", label: "Topic" },
@@ -31,6 +33,7 @@ const STATE_ORDER = [
 
 interface PreviewMonitorProps {
   production: Record<string, any>;
+  pipelineProgress?: PipelineProgress | null;
   selectedScene: Record<string, any> | null;
   scenesCount: number;
   monitorMode: "scene" | "final";
@@ -53,6 +56,7 @@ interface PreviewMonitorProps {
 
 export function PreviewMonitor({
   production,
+  pipelineProgress,
   selectedScene,
   scenesCount,
   monitorMode,
@@ -167,20 +171,37 @@ export function PreviewMonitor({
               />
             )
           ) : isActivelyBuilding ? (
-            <div className="w-full h-full bg-[#111114] p-5 flex flex-col justify-center gap-3">
-              <div className="flex items-center gap-2 text-[12px] font-semibold text-[#F5F5F7]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2CE5A0]" />
-                <span>Producing Short...</span>
+            <div className="w-full h-full bg-[#111114] p-4 flex flex-col justify-center gap-3">
+              <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[#F5F5F7]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2CE5A0]" />
+                  <span>Producing Short</span>
+                </span>
+                {pipelineProgress && (
+                  <span className="font-mono text-[11px] text-[#2CE5A0]">{pipelineProgress.percent}%</span>
+                )}
               </div>
-              <div className="space-y-1.5">
-                {PIPELINE_STEPS.map((st) => {
+
+              {pipelineProgress ? (
+                <ProductionProgressBar variant="compact" progress={pipelineProgress} />
+              ) : null}
+
+              <div className="space-y-1">
+                {(pipelineProgress?.steps || PIPELINE_STEPS.map((st) => {
                   const stIdx = STATE_ORDER.indexOf(st.key);
-                  const done = currentIdx > stIdx;
-                  const active = currentIdx === stIdx || (st.key === "RESEARCHING" && production.state === "EDITORIAL_EVALUATION");
+                  return {
+                    key: st.key,
+                    label: st.label,
+                    status: currentIdx > stIdx ? "done" : currentIdx === stIdx ? "active" : "pending",
+                    est_sec: 0,
+                  };
+                })).map((st) => {
+                  const done = st.status === "done";
+                  const active = st.status === "active";
                   return (
                     <div
                       key={st.key}
-                      className={`flex items-center gap-2 text-[11px] px-2 py-1 rounded-[5px] ${
+                      className={`flex items-center justify-between gap-2 text-[10px] px-2 py-1 rounded-[4px] ${
                         active
                           ? "bg-[#1F1F26] text-[#F5F5F7] font-medium"
                           : done
@@ -188,20 +209,27 @@ export function PreviewMonitor({
                             : "text-[#71717A]"
                       }`}
                     >
-                      {done ? (
-                        <Check className="h-3 w-3 shrink-0" />
-                      ) : active ? (
-                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                      ) : (
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#34343D] mx-0.5 shrink-0" />
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        {done ? (
+                          <Check className="h-3 w-3 shrink-0" />
+                        ) : active ? (
+                          <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#34343D] mx-0.5 shrink-0" />
+                        )}
+                        <span className="truncate">{st.label}</span>
+                      </span>
+                      {st.est_sec > 0 && !done && (
+                        <span className="font-mono text-[9px] text-[#71717A] shrink-0">~{st.est_sec}s</span>
                       )}
-                      <span>{st.label}</span>
                     </div>
                   );
                 })}
               </div>
               <p className="text-[10px] text-[#71717A] leading-relaxed">
-                Runs straight through to Final Video Review so you can watch and approve before YouTube.
+                {pipelineProgress?.eta_label
+                  ? `From here to Final Review: ${pipelineProgress.eta_label}`
+                  : "Runs straight through to Final Review before YouTube upload."}
               </p>
             </div>
           ) : (

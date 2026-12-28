@@ -146,6 +146,76 @@ export interface Production {
   published_at: string | null;
   created_at: string;
   updated_at: string;
+  pipeline_progress?: PipelineProgress | null;
+}
+
+export interface PipelineProgressStep {
+  key: string;
+  label: string;
+  status: "done" | "active" | "pending";
+  est_sec: number;
+}
+
+export interface PipelineProgress {
+  is_active: boolean;
+  percent: number;
+  current_step_index: number;
+  total_steps: number;
+  current_stage_key: string;
+  current_stage_label: string;
+  next_stage_label: string | null;
+  elapsed_sec: number;
+  stage_elapsed_sec: number;
+  estimated_remaining_sec: number;
+  estimated_total_sec: number;
+  eta_label: string;
+  scene_progress: { completed: number; total: number } | null;
+  computed_at: string;
+  steps: PipelineProgressStep[];
+}
+
+export interface NicheBlueprint {
+  niche: string;
+  archetype: string;
+  detected_category: string;
+  style_summary: string;
+  target_audience: string;
+  editorial_direction: string;
+  hook_formula: string;
+  analysis_source?: string;
+  pacing_profile: {
+    avg_scene_duration_sec: number;
+    target_duration_sec: number;
+    cut_style: string;
+    xfade_duration_sec: number;
+    preferred_transitions: string[];
+    preferred_motions: string[];
+    zoom_intensity: number;
+  };
+  voice_profile: {
+    provider: string;
+    voice_name: string;
+    speaking_rate: number;
+    pitch: number;
+    tone_keywords: string;
+  };
+  visual_style: {
+    visual_style_guide: string;
+    color_grade_key?: string;
+    color_grade_ffmpeg: string;
+    progress_bar_hex: string;
+    is_voxel: boolean;
+  };
+  audio_and_sfx: {
+    music_mood_query: string;
+    sfx_palette: string;
+    music_volume: number;
+  };
+  caption_style: {
+    highlight_color_bgr: string;
+    words_per_beat: number;
+    uppercase: boolean;
+  };
 }
 
 export interface ScriptVersion {

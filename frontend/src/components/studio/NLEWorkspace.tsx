@@ -13,6 +13,7 @@ import { PreviewMonitor } from "@/components/studio/PreviewMonitor";
 import { ContextInspector, type InspectorContext } from "@/components/studio/ContextInspector";
 import { MultiTrackTimeline } from "@/components/studio/MultiTrackTimeline";
 import { InlineReviewDrawer } from "@/components/studio/InlineReviewDrawer";
+import { ProductionProgressBar } from "@/components/studio/ProductionProgressBar";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { ChannelProfile, MusicTrackItem } from "@/lib/types";
 
@@ -520,6 +521,10 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
         onOpenReview={() => setReviewOpen(true)}
       />
 
+      {(detail.pipeline_progress?.is_active || isRunning) && (
+        <ProductionProgressBar variant="banner" progress={detail.pipeline_progress} />
+      )}
+
       {error && (
         <div className="px-3 py-1.5 border-b border-[#242429] bg-[#141417] shrink-0">
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
@@ -623,6 +628,7 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
           <div className="min-w-0 min-h-0 overflow-hidden">
             <PreviewMonitor
               production={prod}
+              pipelineProgress={detail.pipeline_progress}
               selectedScene={selectedScene}
               scenesCount={scenes.length}
               monitorMode={monitorMode}
