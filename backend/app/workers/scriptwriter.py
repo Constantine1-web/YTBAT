@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+import re
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -33,6 +34,19 @@ def _normalize_pronunciation_notes(raw_notes) -> dict[str, str]:
                 out[str(item["term"]).strip()] = str(item.get("guide", "")).strip()
         return out
     return {}
+
+
+def join_spoken_script_sections(sections: list[str]) -> str:
+    """Ensure every script beat ends with clear punctuation and join with paragraph breaks for natural TTS breath pauses."""
+    cleaned: list[str] = []
+    for raw in sections:
+        part = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not part:
+            continue
+        if part[-1] not in ".?!:…—\"'”":
+            part += "."
+        cleaned.append(part)
+    return "\n\n".join(cleaned)
 
 
 class ScriptwriterWorker:
@@ -122,7 +136,7 @@ class ScriptwriterWorker:
                 f"CRAFT & POLICY RULES:\n"
                 f"1. HOOK (0-2.5s): Cold-open pattern interrupt in <= 14 words. Drop straight into stakes, contrast, or a documented document/fact. "
                 f"NEVER use 'In today's video', 'Did you know', 'Have you ever wondered', or 'Welcome back'.\n"
-                f"2. SPOKEN RHYTHM: Short punchy sentences (8-16 words), concrete nouns, zero filler, natural when read aloud.\n"
+                f"2. SPOKEN PUNCTUATION & READING RHYTHM: Write for a voice actor reading aloud. Use varied punctuation so the voice breathes and inflects naturally — crisp periods at short sentence ends (8-16 words), commas around parenthetical phrases, em-dashes (—) or colons (:) before key reveals, and rhetorical questions (?). Do NOT include phonetic syllable hacks for normal English words in pronunciation_notes; reserve notes strictly for ambiguous codes/numerals (e.g. 'Strontium-90' -> 'Strontium ninety').\n"
                 f"3. FACTUAL ATTRIBUTION & YOUTUBE SAFETY: For contested, historical, or conspiracy topics, attribute clearly "
                 f"('According to declassified 1962 Pentagon records...', 'Investigators documented...'). Never state unverified theories as 100% proven fact.\n"
                 f"4. LOOP-BACK CONCLUSION: End with a crisp 1-sentence payoff whose phrasing naturally loops viewers back to the opening hook.\n"
@@ -146,7 +160,7 @@ class ScriptwriterWorker:
             development = str(data.get("development", "")).strip()
             supporting_facts = str(data.get("supporting_facts", "")).strip()
             conclusion = str(data.get("conclusion", "")).strip()
-            full_narration = " ".join(p for p in [hook, context, development, supporting_facts, conclusion] if p)
+            full_narration = join_spoken_script_sections([hook, context, development, supporting_facts, conclusion])
 
             max_ver = self.db.scalar(
                 select(func.coalesce(func.max(ScriptVersion.version_number), 0)).where(

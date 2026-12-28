@@ -333,3 +333,51 @@ def test_zero_key_nasa_and_internet_archive_video_providers(monkeypatch):
     assert "internet_archive" in providers
     assert not any("nc_blocked_clip" in str(c.get("id")) for c in cands)
 
+
+def test_tts_punctuation_prosody_and_pronunciation_safety():
+    """Verify TTS preserves punctuation/paragraph breaks and stops phonetic syllable hacks from breaking reading."""
+    from app.providers.voice_edge import prepare_tts_narration_text
+    from app.workers.audio_worker import apply_pronunciation_notes
+    from app.workers.caption_worker import build_word_beats
+    from app.workers.scriptwriter import join_spoken_script_sections
+
+    # 1. Script sections preserve ending periods and paragraph beat breaks
+    joined = join_spoken_script_sections(
+        ["In 1944, a phantom army fooled enemy radar", "Was it real?Look closely--a single unit led 20 deceptions"]
+    )
+    assert "radar.\n\nWas it real?Look closely" in joined
+
+    # 2. TTS normalizer preserves paragraph breaks and fixes missing space after punctuation
+    norm = prepare_tts_narration_text(joined)
+    assert "In 1944, a phantom army fooled enemy radar.\n\nWas it real? Look closely — a single unit led 20 deceptions." == norm
+
+    # 3. Phonetic syllable hacks ('gohst ahr-mee', 'SMED-lee BUT-ler') are NOT injected into spoken TTS text,
+    #    while legitimate alphanumeric expansions ('23rd' -> 'Twenty-Third') still apply.
+    raw = "Smedley Butler and the Ghost Army led the 23rd Special Troops."
+    spoken = apply_pronunciation_notes(
+        raw,
+        {
+            "Ghost Army": "gohst ahr-mee",
+            "Smedley Butler": "SMED-lee BUT-ler",
+            "23rd": "Twenty-Third",
+        },
+    )
+    assert "Ghost Army" in spoken
+    assert "Smedley Butler" in spoken
+    assert "Twenty Third" in spoken
+    assert "gohst" not in spoken and "SMED" not in spoken
+
+    # 4. Word beat chunker merges isolated Whisper punctuation tokens cleanly
+    beats = build_word_beats(
+        [
+            {"word": "The", "start": 0.0, "end": 0.2},
+            {"word": "U", "start": 0.2, "end": 0.4},
+            {"word": ".S.", "start": 0.4, "end": 0.7},
+            {"word": "army", "start": 0.7, "end": 1.0},
+        ]
+    )
+    combined = " ".join(b["text"] for b in beats)
+    assert "U.S." in combined
+    assert "U .S." not in combined
+
+

@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,25 @@ def _format_pitch_hz(pitch: float) -> str:
     return f"+{hz}Hz" if hz >= 0 else f"{hz}Hz"
 
 
+def prepare_tts_narration_text(text: str) -> str:
+    """Normalize punctuation and paragraph pauses so neural voices read with expressive breathing & stops."""
+    paragraphs: list[str] = []
+    for raw_para in re.split(r"\n\s*\n+", str(text or "").strip()):
+        p = raw_para.replace("\n", " ")
+        # Convert double-hyphens to true em-dashes and ensure breathing spacing
+        p = re.sub(r"\s*--\s*", " — ", p)
+        # Fix missing space after sentence/clause punctuation (avoid breaking decimals like 3.5 or U.S.)
+        p = re.sub(r"([,;?!:])([A-Za-z])", r"\1 \2", p)
+        p = re.sub(r"([a-z0-9]{2,})\.([A-Z])", r"\1. \2", p)
+        p = re.sub(r"[ \t]+", " ", p).strip()
+        if not p:
+            continue
+        if p[-1] not in ".?!:…—\"'”":
+            p += "."
+        paragraphs.append(p)
+    return "\n\n".join(paragraphs)
+
+
 class EdgeTTSProvider:
     """Free neural TTS adapter using edge-tts with automatic MP3-to-WAV transcode via FFmpeg."""
 
@@ -79,6 +99,7 @@ class EdgeTTSProvider:
     ) -> VoiceGenResult:
         resolved = resolve_edge_voice(voice_name, self.settings.edge_tts_voice)
         self.model_name = resolved
+        spoken_text = prepare_tts_narration_text(text)
         rate_str = _format_rate_pct(speaking_rate)
         pitch_str = _format_pitch_hz(pitch)
 
@@ -87,7 +108,7 @@ class EdgeTTSProvider:
             mp3_path = tmp_dir / "voice.mp3"
             wav_path = tmp_dir / "voice.wav"
 
-            self._run_coro(self._synthesize_mp3(text, resolved, rate_str, pitch_str, mp3_path))
+            self._run_coro(self._synthesize_mp3(spoken_text, resolved, rate_str, pitch_str, mp3_path))
             if not mp3_path.exists() or mp3_path.stat().st_size == 0:
                 raise RuntimeError("Edge TTS returned empty audio.")
 
@@ -99,7 +120,7 @@ class EdgeTTSProvider:
                         "-i",
                         str(mp3_path),
                         "-af",
-                        "silenceremove=stop_periods=-1:stop_duration=0.45:stop_threshold=-42dB:detection=peak,asetpts=PTS-STARTPTS",
+                        "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:stop_periods=-1:stop_duration=0.85:stop_threshold=-45dB:stop_silence=0.52,asetpts=PTS-STARTPTS",
                         "-ar",
                         "48000",
                         "-ac",

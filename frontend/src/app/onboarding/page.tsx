@@ -308,8 +308,12 @@ export default function OnboardingPage() {
             <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice identity</label>
             {voiceProvider === "edge_tts" ? (
               <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="studio-input">
-                <option value="en-US-ChristopherNeural">Christopher · Deep Documentary</option>
-                <option value="en-US-GuyNeural">Guy · Authoritative</option>
+                <option value="en-US-AndrewMultilingualNeural">Andrew · Warm Storyteller (Expressive)</option>
+                <option value="en-US-BrianMultilingualNeural">Brian · Natural Documentary</option>
+                <option value="en-US-ChristopherNeural">Christopher · Deep Authority</option>
+                <option value="en-US-GuyNeural">Guy · Crisp Narrator</option>
+                <option value="en-US-AvaMultilingualNeural">Ava · Expressive Female</option>
+                <option value="en-US-EmmaMultilingualNeural">Emma · Clear Conversational</option>
                 <option value="en-US-AriaNeural">Aria · Crisp Female</option>
                 <option value="en-US-JennyNeural">Jenny · Warm Narrator</option>
                 <option value="en-GB-RyanNeural">Ryan · British Male</option>

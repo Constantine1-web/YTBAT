@@ -10,10 +10,14 @@ import { getBadgeClasses } from "@/lib/status";
 import type { ChannelProfile } from "@/lib/types";
 
 const VOICE_OPTIONS = [
-  { value: "en-US-ChristopherNeural", label: "Christopher · Deep Documentary" },
-  { value: "en-US-GuyNeural", label: "Guy · Authoritative Narrator" },
+  { value: "en-US-AndrewMultilingualNeural", label: "Andrew · Warm Storyteller (Expressive)" },
+  { value: "en-US-BrianMultilingualNeural", label: "Brian · Natural Documentary" },
+  { value: "en-US-ChristopherNeural", label: "Christopher · Deep Authority" },
+  { value: "en-US-GuyNeural", label: "Guy · Crisp Narrator" },
+  { value: "en-US-AvaMultilingualNeural", label: "Ava · Expressive Female" },
+  { value: "en-US-EmmaMultilingualNeural", label: "Emma · Clear Conversational" },
   { value: "en-US-AriaNeural", label: "Aria · Crisp & Energetic" },
-  { value: "en-US-JennyNeural", label: "Jenny · Warm Storyteller" },
+  { value: "en-US-JennyNeural", label: "Jenny · Warm Female" },
   { value: "en-GB-RyanNeural", label: "Ryan · British Documentary" },
   { value: "en-GB-SoniaNeural", label: "Sonia · British Clear" },
 ];

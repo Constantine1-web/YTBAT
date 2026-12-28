@@ -32,6 +32,7 @@ from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
 from app.workers.audio_worker import AudioWorker
 from app.workers.caption_worker import CaptionWorker, parse_captions_to_segments
+from app.workers.scriptwriter import join_spoken_script_sections
 
 router = APIRouter(prefix="/productions", tags=["productions"])
 
@@ -576,7 +577,7 @@ def edit_production_script(
         payload.supporting_facts.strip(),
         payload.conclusion.strip(),
     ]
-    full_narration = " ".join(p for p in parts if p)
+    full_narration = join_spoken_script_sections(parts)
     est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
 
     sv = ScriptVersion(
@@ -760,7 +761,7 @@ def approve_script_and_produce(
             )
             next_ver = int(max_ver or 0) + 1
             db.execute(update(ScriptVersion).where(ScriptVersion.production_id == prod.id).values(is_active=False))
-            full_narration = " ".join(p for p in parts if p)
+            full_narration = join_spoken_script_sections(parts)
             est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
             active_script = ScriptVersion(
                 owner_user_id=owner.user_id,
@@ -1359,7 +1360,7 @@ def edit_production_script(
         payload.supporting_facts.strip(),
         payload.conclusion.strip(),
     ]
-    full_narration = " ".join(p for p in parts if p)
+    full_narration = join_spoken_script_sections(parts)
     est_dur = round(max(10.0, len(full_narration.split()) / 2.4), 2)
 
     sv = ScriptVersion(

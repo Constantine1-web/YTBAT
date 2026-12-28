@@ -49,8 +49,22 @@ def build_sidechain_mix_filter(duration_sec: float) -> str:
     )
 
 
+def _looks_like_phonetic_syllable_hack(clean_term: str, guide: str) -> bool:
+    """Reject multi-hyphen syllable respellings or multi-word English overrides that degrade neural TTS reading."""
+    # Allow clean number/ordinal expansions (e.g. "23rd" -> "Twenty-Third", "B-29" -> "B twenty-nine")
+    if any(ch.isdigit() for ch in clean_term) and guide.count("-") <= 1:
+        return False
+    # Reject multi-hyphen phonetic chains like "em-kay-ul-truh" or "YOU-en KAM-uh-run"
+    if guide.count("-") >= 2:
+        return True
+    # Reject phonetic respellings for ordinary multi-word English phrases (e.g. "Ghost Army": "gohst ahr-mee")
+    if " " in clean_term and clean_term.replace(" ", "").isalpha() and ("-" in guide or " " in guide):
+        return True
+    return False
+
+
 def apply_pronunciation_notes(narration_text: str, pronunciation_notes: dict | None) -> str:
-    """Substitute readable phonetic guides from script pronunciation_notes before TTS synthesis."""
+    """Substitute only clean spoken expansions from pronunciation_notes without mangling normal English prosody."""
     if not narration_text or not isinstance(pronunciation_notes, dict) or not pronunciation_notes:
         return narration_text
     out = narration_text
@@ -62,6 +76,8 @@ def apply_pronunciation_notes(narration_text: str, pronunciation_notes: dict | N
             continue
         # Skip raw IPA bracket/slash notations so TTS doesn't read punctuation characters
         if any(ch in guide for ch in "/[]əɪʊæɑɔʃʒθðŋ"):
+            continue
+        if _looks_like_phonetic_syllable_hack(clean_term, guide):
             continue
         spoken_guide = re.sub(r"\s+", " ", guide.replace("-", " ")).strip()
         if len(spoken_guide) < 2:

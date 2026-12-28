@@ -121,6 +121,10 @@ def build_word_beats(
             continue
         w_start = max(0.0, float(item.get("start", 0.0)))
         w_end = max(w_start + 0.06, float(item.get("end", w_start + 0.25)))
+        if cleaned_words and (tok in {".", ",", "?", "!", ";", ":"} or re.fullmatch(r"\.[A-Za-z]+\.?", tok)):
+            cleaned_words[-1]["word"] = f"{cleaned_words[-1]['word']}{tok}"
+            cleaned_words[-1]["end"] = max(cleaned_words[-1]["end"], round(w_end, 3))
+            continue
         cleaned_words.append({"word": tok, "start": round(w_start, 3), "end": round(w_end, 3)})
 
     if not cleaned_words:
