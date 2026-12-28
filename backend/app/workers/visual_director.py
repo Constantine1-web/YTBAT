@@ -25,6 +25,25 @@ SUPPORTED_VISUAL_TYPES = {
 SUPPORTED_CAMERA_DIRECTIONS = {"zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "static"}
 SUPPORTED_TRANSITIONS = {"cut", "crossfade", "fade", "slide_left", "slide_right", "wipe_left", "fade_black"}
 
+VOXEL_STYLE_SUFFIX = (
+    "3D isometric voxel art diorama, crisp cubic blocks, vibrant stylized miniature world, "
+    "soft global illumination, center-framed vertical 9:16 composition, no text, no watermarks"
+)
+
+
+def is_voxel_channel(channel: ChannelProfile) -> bool:
+    """Detect whether the configured channel uses voxel animation / 3D block art."""
+    combined = f"{channel.niche or ''} {channel.visual_style_guide or ''} {channel.editorial_direction or ''}".lower()
+    return any(tok in combined for tok in ("voxel", "3d block", "minecraft-style", "isometric block"))
+
+
+def ensure_voxel_generation_prompt(prompt: str) -> str:
+    """Ensure every scene prompt carries explicit 3D isometric voxel art framing."""
+    clean = (prompt or "").strip()
+    if "voxel" in clean.lower():
+        return clean
+    return f"{clean}. {VOXEL_STYLE_SUFFIX}" if clean else VOXEL_STYLE_SUFFIX
+
 
 class VisualDirectorWorker:
     """Builds executable 9:16 storyboards with 3-7s cuts, safe-zone composition, and FFmpeg-aligned motion presets."""
@@ -69,6 +88,14 @@ class VisualDirectorWorker:
 
             target_dur = int(production.target_duration_sec or 55)
             target_scenes = max(4, min(12, round(target_dur / 5.5)))
+            voxel_mode = is_voxel_channel(channel)
+            visual_directive = (
+                "3. VOXEL ANIMATION MODE: This channel produces 3D VOXEL ANIMATED Shorts. "
+                "Set visual_type='ai_image' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
+                "(crisp cubic blocks, stylized miniature lighting, expressive voxel characters/props, center-framed 9:16 composition, no text, no watermarks)."
+                if voxel_mode
+                else f"3. VISUAL DIVERSITY: Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style."
+            )
 
             prompt = (
                 f"TASK: storyboard scenes\n"
@@ -83,7 +110,7 @@ class VisualDirectorWorker:
                 f"1. 1:1 NARRATION COVERAGE: Every single sentence of Full Script Narration must appear across the scenes' narration_segment fields in order.\n"
                 f"2. VERTICAL 9:16 SAFE-ZONE FRAMING: Every generation_prompt must explicitly compose the primary focal subject inside the CENTER VERTICAL THIRD "
                 f"(leaving the top 15% and bottom 25% visually uncluttered for Shorts UI & captions) and include 'no text, no watermarks'.\n"
-                f"3. VISUAL DIVERSITY: Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style.\n"
+                f"{visual_directive}\n"
                 f"4. CAMERA & TRANSITION ENUMS (mapped directly to our FFmpeg engine):\n"
                 f"   - camera_direction MUST be one of {sorted(SUPPORTED_CAMERA_DIRECTIONS)} (alternate directions between consecutive scenes!).\n"
                 f"   - transition MUST be one of {sorted(SUPPORTED_TRANSITIONS)}.\n"
@@ -118,9 +145,11 @@ class VisualDirectorWorker:
 
             scenes: list[ProductionScene] = []
             for idx, item in enumerate(data.get("scenes", []), start=1):
-                vtype = str(item.get("visual_type", "ai_image"))
+                vtype = "ai_image" if voxel_mode else str(item.get("visual_type", "ai_image"))
                 if vtype not in SUPPORTED_VISUAL_TYPES:
                     vtype = "ai_image"
+                raw_prompt = str(item.get("generation_prompt", ""))
+                gen_prompt = ensure_voxel_generation_prompt(raw_prompt) if voxel_mode else raw_prompt
                 cam_dir = str(item.get("camera_direction", "zoom_in")).strip().lower().replace("-", "_")
                 if cam_dir not in SUPPORTED_CAMERA_DIRECTIONS:
                     cam_dir = ("zoom_in", "pan_right", "zoom_out", "pan_left", "tilt_up")[(idx - 1) % 5]
@@ -136,7 +165,7 @@ class VisualDirectorWorker:
                     duration_sec=Decimal(str(max(2.0, float(item.get("duration_sec", 5.5))))),
                     narrative_purpose=str(item.get("narrative_purpose", "Story beat")),
                     visual_description=str(item.get("visual_description", "")),
-                    generation_prompt=str(item.get("generation_prompt", "")),
+                    generation_prompt=gen_prompt,
                     camera_direction=cam_dir,
                     lighting=str(item.get("lighting", "natural")),
                     aspect_ratio="9:16",

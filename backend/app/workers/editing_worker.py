@@ -235,6 +235,11 @@ def resolve_scene_sfx_cue(next_scene: ProductionScene, cut_index: int) -> str:
     """Choose a subtle copyright-free SFX cue matching visual treatment & callout context."""
     vtype = (next_scene.visual_type or "").lower()
     tr = (next_scene.transition or "").lower()
+    prompt_desc = f"{next_scene.generation_prompt or ''} {next_scene.visual_description or ''}".lower()
+    if "voxel" in prompt_desc:
+        if (next_scene.on_screen_text or "").strip():
+            return "chime"
+        return "voxel_pop" if cut_index % 2 == 0 else "whoosh"
     if cut_index == 0 and tr in {"fade", "crossfade", "fade_black"}:
         return "riser"
     if (next_scene.on_screen_text or "").strip() or vtype in {"data_viz", "motion_graphic", "animated_map"}:
@@ -245,13 +250,38 @@ def resolve_scene_sfx_cue(next_scene: ProductionScene, cut_index: int) -> str:
 
 
 def synthesize_scene_sfx(ffmpeg_bin: str, cue_type: str, out_wav: Path) -> bool:
-    """Synthesize a clean copyright-free contextual SFX WAV ('whoosh', 'chime', 'shutter', or 'riser')."""
+    """Synthesize a clean copyright-free contextual SFX WAV ('whoosh', 'chime', 'shutter', 'riser', or 'voxel_pop')."""
     if shutil.which(ffmpeg_bin) is None:
         return False
     if cue_type == "whoosh":
         return synthesize_transition_sfx(ffmpeg_bin, out_wav)
     try:
-        if cue_type == "shutter":
+        if cue_type == "voxel_pop":
+            fg = (
+                "[0:a]afade=t=in:st=0:d=0.008,afade=t=out:st=0.025:d=0.11,volume=0.22[b1];"
+                "[1:a]afade=t=in:st=0:d=0.008,afade=t=out:st=0.020:d=0.09,volume=0.14[b2];"
+                "[b1][b2]amix=inputs=2:duration=shortest:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[sfx]"
+            )
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.14",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=660:sample_rate=48000:duration=0.14",
+                "-filter_complex",
+                fg,
+                "-map",
+                "[sfx]",
+                "-c:a",
+                "pcm_s16le",
+                str(out_wav),
+            ]
+        elif cue_type == "shutter":
             cmd = [
                 ffmpeg_bin,
                 "-y",

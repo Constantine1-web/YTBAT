@@ -210,7 +210,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             isCollapsed ? "justify-center px-2" : "justify-between px-3"
           } gap-2.5 h-9 rounded-[8px] text-[13px] font-medium transition-colors border ${
             active
-              ? "bg-[#9B83FF]/12 text-[#F3F1F8] border-[#9B83FF]/30"
+              ? "bg-[#FF5E3A]/12 text-[#F7F8FA] border-[#FF5E3A]/35 border-l-2 border-l-[#FF5E3A]"
               : "border-transparent text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
           }`}
         >
@@ -252,15 +252,17 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
         {/* Brand + Collapse Toggle */}
         <div className={`flex items-center ${isCollapsed ? "justify-center" : "justify-between"} px-1`}>
           <Link href="/" className="flex items-center gap-2.5 min-w-0" aria-label="YTBAT Studio Home">
-            <div className="h-8 w-8 rounded-[8px] bg-studio-accent text-[#0D0E13] flex items-center justify-center shrink-0">
+            <div className="h-8 w-8 rounded-[8px] bg-studio-accent text-white flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(255,94,58,0.35)]">
               <Clapperboard className="h-4 w-4 stroke-[2.2]" />
             </div>
             {!isCollapsed && (
               <div className="min-w-0">
-                <div className="text-[14px] font-semibold tracking-tight text-studio-text truncate leading-tight">
-                  YTBAT Studio
+                <div className="text-[14px] font-display font-bold tracking-tight text-studio-text truncate leading-tight">
+                  YTBAT // 2.0
                 </div>
-                <div className="text-[11px] text-studio-subtle truncate leading-tight">Shorts Control Room</div>
+                <div className="text-[10px] uppercase tracking-[0.08em] text-studio-accent truncate leading-tight">
+                  Voxel &amp; Shorts
+                </div>
               </div>
             )}
           </Link>

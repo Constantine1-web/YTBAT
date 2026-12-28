@@ -43,11 +43,30 @@ def default_niche_presets() -> list[dict[str, str]]:
     """Built-in high-retention Shorts niche presets available even before connecting YouTube."""
     return [
         {
+            "label": "Voxel Mysteries & Lore",
+            "niche": "Voxel-animated mysteries, untold stories & intriguing real-world lore",
+            "target_audience": "Curious viewers who love stylized 3D voxel storytelling and fast-paced visual mysteries",
+            "editorial_direction": "Tell gripping, source-backed stories across history, science, and strange events using 3D isometric voxel-art scenes, crisp narration, and punchy SFX.",
+            "brand_voice_tone": "vivid, curious, rhythmic, engaging",
+            "visual_style_guide": "3D isometric voxel art diorama, crisp cubic blocks, vibrant miniature worlds, soft global illumination, 9:16 vertical framing",
+            "why_it_fits": "Distinctive voxel visual identity that stands out immediately in the Shorts feed.",
+        },
+        {
+            "label": "Voxel Science & Space",
+            "niche": "Voxel-animated science, space anomalies & mind-bending scale explainers",
+            "target_audience": "Lifelong learners drawn to counter-intuitive science explained with playful 3D voxel visuals",
+            "editorial_direction": "Open with a striking paradox in under 3 seconds, visualize the physics in miniature voxel dioramas, and end with an unforgettable takeaway.",
+            "brand_voice_tone": "curious, crisp, vivid, grounded",
+            "visual_style_guide": "3D isometric voxel art diorama, stylized miniature cosmos and laboratory scenes, glowing voxel accents, 9:16 vertical framing",
+            "why_it_fits": "Turns abstract science concepts into memorable miniature block worlds.",
+        },
+        {
             "label": "Hidden History",
             "niche": "Declassified history & forgotten investigative mysteries",
             "target_audience": "Curious adults who love primary-source mysteries and secret archival stories",
             "editorial_direction": "Anchor every episode in verifiable archival records, dates, and eyewitness testimony without baseless sensationalism.",
             "brand_voice_tone": "tense, forensic, authoritative, cinematic",
+            "visual_style_guide": "Documentary 9:16 pacing with crisp text callouts and varied visual treatments",
             "why_it_fits": "High-retention storytelling built around surprising historical receipts.",
         },
         {
@@ -56,23 +75,8 @@ def default_niche_presets() -> list[dict[str, str]]:
             "target_audience": "Tech-curious viewers fascinated by how extreme machines and structures work",
             "editorial_direction": "Explain concrete physical constraints, failure modes, and surprising design trade-offs visually.",
             "brand_voice_tone": "clear, sharp, awe-inspired, precise",
+            "visual_style_guide": "3D isometric voxel or technical cutaway visuals with crisp callouts",
             "why_it_fits": "Strong visual clarity and replayable numerical hooks.",
-        },
-        {
-            "label": "Deep Science & Space",
-            "niche": "Strange physics anomalies, space exploration & natural phenomena",
-            "target_audience": "Lifelong learners drawn to counter-intuitive science facts",
-            "editorial_direction": "Start with a paradox in the first 3 seconds, unpack the verified science cleanly, and end with an unforgettable scale comparison.",
-            "brand_voice_tone": "curious, crisp, vivid, grounded",
-            "why_it_fits": "Broad evergreen appeal with reliable authoritative sources.",
-        },
-        {
-            "label": "Economics & Strategy",
-            "niche": "Hidden business incentives, supply-chain secrets & historical market turns",
-            "target_audience": "Founders, builders, and curious viewers who want to see why systems work the way they do",
-            "editorial_direction": "Follow the real incentives behind iconic business or geopolitical decisions using concrete numbers.",
-            "brand_voice_tone": "analytical, punchy, insightful, zero-fluff",
-            "why_it_fits": "High save/share rate driven by actionable mental models.",
         },
     ]
 

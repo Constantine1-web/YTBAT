@@ -712,6 +712,25 @@ export default function SettingsPage() {
                   }}
                 />
               </div>
+
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-studio-text">AI Voxel / Image Generation</div>
+                  <div className="text-[11px] text-studio-muted">
+                    Generates custom 9:16 voxel &amp; illustration scenes via Gemini Image (requires Paid API opt-in above; uses $0 free media when off).
+                  </div>
+                </div>
+                <SwitchToggle
+                  checked={Boolean(budget.image_generation_enabled)}
+                  disabled={saving}
+                  ariaLabel="AI Voxel Image Generation"
+                  onChange={() => {
+                    const next = { ...budget, image_generation_enabled: !budget.image_generation_enabled };
+                    setBudget(next);
+                    handleSaveBudget(next);
+                  }}
+                />
+              </div>
             </div>
           )}
 

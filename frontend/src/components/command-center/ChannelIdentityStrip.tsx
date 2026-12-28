@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { RefreshCw, Youtube } from "lucide-react";
+import { Box, RefreshCw, Youtube } from "lucide-react";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SwitchToggle } from "@/components/ui/SwitchToggle";
 import { Button } from "@/components/ui/Button";
@@ -39,17 +39,24 @@ export function ChannelIdentityStrip({
   const handle = channel?.channel_handle || (connected ? youtubeConn?.channel_title : null);
   const targetBuf = scheduleCfg?.target_script_buffer ?? 2;
   const curBuf = scheduleCfg?.current_script_buffer ?? 0;
+  const isVoxel = `${channel?.niche || ""} ${channel?.visual_style_guide || ""}`.toLowerCase().includes("voxel");
 
   return (
-    <section className="studio-card p-4 sm:px-5 flex flex-wrap items-center justify-between gap-4">
+    <section className="studio-card p-4 sm:px-5 flex flex-wrap items-center justify-between gap-4 border-studio-borderStrong">
       <div className="flex items-center gap-3.5 min-w-0">
-        <div className="h-11 w-11 rounded-[10px] bg-studio-elevated border border-studio-borderStrong flex items-center justify-center text-[16px] font-semibold text-studio-accent shrink-0">
+        <div className="h-11 w-11 rounded-[10px] bg-studio-accent/15 border border-studio-accent/35 flex items-center justify-center text-[16px] font-display font-bold text-studio-accent shrink-0">
           {displayName.slice(0, 1).toUpperCase()}
         </div>
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[15px] font-semibold text-studio-text truncate">{displayName}</h2>
+            <h2 className="text-[15px] font-display font-semibold text-studio-text truncate">{displayName}</h2>
             {handle && <span className="text-[12px] text-studio-subtle truncate">{handle}</span>}
+            {isVoxel && (
+              <StatusBadge tone="blue" dot>
+                <Box className="h-3 w-3" />
+                Voxel Animation
+              </StatusBadge>
+            )}
             {connected ? (
               <StatusBadge tone="green" dot>
                 <Youtube className="h-3 w-3" />
@@ -69,7 +76,7 @@ export function ChannelIdentityStrip({
               ? `Last synced ${formatRelativeTime(youtubeConn.updated_at)}`
               : "Local studio ready"}
             {channel?.default_duration_target_sec
-              ? ` · Default target ~${channel.default_duration_target_sec}s`
+              ? ` · Target ~${channel.default_duration_target_sec}s`
               : ""}
           </p>
         </div>
@@ -77,7 +84,7 @@ export function ChannelIdentityStrip({
 
       <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" onClick={onSwitchNiche} icon={<RefreshCw className="h-3.5 w-3.5 text-studio-accent" />}>
-          Switch Niche
+          Switch Niche / Style
         </Button>
 
         {scheduleCfg && (

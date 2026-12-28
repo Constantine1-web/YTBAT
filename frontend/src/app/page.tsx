@@ -3,7 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Lock } from "lucide-react";
+import { Box, Clapperboard, Film, Lock, ShieldCheck, Volume2 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { WorkspaceHeader } from "@/components/ui/WorkspaceHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -275,20 +275,54 @@ function CommandCenterContent() {
 
   if (authError && !inbox) {
     return (
-      <div className="min-h-[calc(100vh-140px)] flex items-center justify-center">
-        <div className="studio-card max-w-md w-full p-8 text-center space-y-5">
-          <div className="h-12 w-12 mx-auto rounded-[12px] bg-[#9B83FF]/14 border border-[#9B83FF]/30 flex items-center justify-center text-studio-accent">
-            <Lock className="h-6 w-6" />
-          </div>
-          <div className="space-y-2">
-            <h1 className="text-[20px] font-semibold text-studio-text">Sign in to YTBAT Studio</h1>
-            <p className="text-[13px] text-studio-muted leading-relaxed">
-              Your single-owner Shorts studio is protected. Sign in to review scripts, inspect renders, and publish safely.
-            </p>
-          </div>
-          <Link href="/login" className="studio-btn-primary w-full py-2.5 text-[13px]">
-            Sign in to Studio
-          </Link>
+      <div className="max-w-5xl mx-auto py-4 sm:py-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <section className="lg:col-span-7 studio-card p-6 sm:p-8 flex flex-col justify-between gap-6 border-studio-borderStrong">
+            <div className="space-y-3">
+              <div className="inline-flex items-center gap-2 rounded-full border border-studio-accent/35 bg-studio-accent/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.1em] text-studio-accent">
+                <Clapperboard className="h-3.5 w-3.5" />
+                <span>YTBAT // 2.0 Voxel &amp; Shorts Studio</span>
+              </div>
+              <h1 className="text-[28px] sm:text-[32px] font-display font-bold tracking-tight text-studio-text leading-tight">
+                AI Voxel Animation &amp; Automated Shorts Control Room
+              </h1>
+              <p className="text-[13px] text-studio-muted leading-relaxed">
+                Generate 3D isometric voxel scenes from your scripts, animate them into 9:16 Shorts with synced captions and procedural SFX, and publish safely.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                { icon: Box, title: "Voxel Image Gen", desc: "Isometric 3D block dioramas" },
+                { icon: Film, title: "9:16 Animation", desc: "Motion sweeps & transitions" },
+                { icon: Volume2, title: "Narration & SFX", desc: "Voice, music ducking & pops" },
+                { icon: ShieldCheck, title: "2-Stage Publish", desc: "Human gate before going live" },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div key={item.title} className="studio-subcard p-3 space-y-1">
+                    <Icon className="h-4 w-4 text-studio-accent" />
+                    <div className="text-[12px] font-semibold text-studio-text">{item.title}</div>
+                    <div className="text-[11px] text-studio-muted">{item.desc}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="lg:col-span-5 studio-card p-7 flex flex-col justify-center text-center space-y-5 border-studio-borderStrong">
+            <div className="h-12 w-12 mx-auto rounded-[12px] bg-studio-accent/15 border border-studio-accent/35 flex items-center justify-center text-studio-accent">
+              <Lock className="h-6 w-6" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-[20px] font-display font-bold text-studio-text">Sign in to YTBAT Studio</h2>
+              <p className="text-[13px] text-studio-muted leading-relaxed">
+                Your single-owner studio is protected. Sign in to review scripts, preview renders, and publish safely.
+              </p>
+            </div>
+            <Link href="/login" className="studio-btn-primary w-full py-2.5 text-[13px]">
+              Sign in to Studio
+            </Link>
+          </section>
         </div>
       </div>
     );
@@ -333,6 +367,24 @@ function CommandCenterContent() {
         busy={busy}
         niche={channel?.niche || inbox?.channel?.niche}
       />
+
+      {/* 4-Tile Studio KPI Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Studio queue summary">
+        {[
+          { label: "Scripts Ready", value: scriptsList.length, tone: "text-studio-accent", hint: "Waiting for approval" },
+          { label: "Animating / Active", value: progressList.length, tone: "text-studio-sky", hint: "Running in pipeline" },
+          { label: "Ready to Review", value: finishedList.length, tone: "text-studio-emerald", hint: "Stage 1 & 2 queue" },
+          { label: "Topic Ideas", value: ideasList.length, tone: "text-studio-amber", hint: "Drafts ready to pitch" },
+        ].map((kpi) => (
+          <div key={kpi.label} className="studio-card px-4 py-3 flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-medium text-studio-muted">{kpi.label}</div>
+              <div className="text-[10px] text-studio-subtle">{kpi.hint}</div>
+            </div>
+            <div className={`text-[24px] font-display font-bold tabular-nums ${kpi.tone}`}>{kpi.value}</div>
+          </div>
+        ))}
+      </section>
 
       <ActiveProductionsBar
         items={inbox?.active_pipelines || []}

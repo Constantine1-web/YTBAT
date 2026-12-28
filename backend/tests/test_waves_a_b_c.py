@@ -144,12 +144,21 @@ def test_wave_a_audio_pronunciation_and_contextual_sfx():
     assert "CERN" in out_exact
 
     # Contextual SFX cue resolution
-    hook_next = SimpleNamespace(visual_type="ai_image", transition="crossfade", on_screen_text=None, visual_description="dramatic reveal")
-    data_scene = SimpleNamespace(visual_type="data_viz", transition="slide_left", on_screen_text="99.4%", visual_description="chart")
-    arch_scene = SimpleNamespace(visual_type="historical_illustration", transition="dissolve", on_screen_text=None, visual_description="archival blueprint")
+    hook_next = SimpleNamespace(visual_type="ai_image", transition="crossfade", on_screen_text=None, visual_description="dramatic reveal", generation_prompt="")
+    data_scene = SimpleNamespace(visual_type="data_viz", transition="slide_left", on_screen_text="99.4%", visual_description="chart", generation_prompt="")
+    arch_scene = SimpleNamespace(visual_type="historical_illustration", transition="dissolve", on_screen_text=None, visual_description="archival blueprint", generation_prompt="")
+    voxel_scene = SimpleNamespace(visual_type="ai_image", transition="slide_left", on_screen_text=None, visual_description="miniature block city", generation_prompt="3D isometric voxel art diorama")
     assert resolve_scene_sfx_cue(hook_next, 0) == "riser"
     assert resolve_scene_sfx_cue(data_scene, 1) == "chime"
     assert resolve_scene_sfx_cue(arch_scene, 2) == "shutter"
+    assert resolve_scene_sfx_cue(voxel_scene, 0) == "voxel_pop"
+
+    from app.workers.visual_director import ensure_voxel_generation_prompt, is_voxel_channel
+    ch_voxel = SimpleNamespace(niche="Voxel mysteries", visual_style_guide="3D isometric voxel art", editorial_direction="")
+    ch_doc = SimpleNamespace(niche="History", visual_style_guide="Archival photos", editorial_direction="")
+    assert is_voxel_channel(ch_voxel) is True
+    assert is_voxel_channel(ch_doc) is False
+    assert "voxel" in ensure_voxel_generation_prompt("An ancient lighthouse at night").lower()
 
 
 def test_wave_b_algorithm_dna_peak_slots_sequels_calendar_and_cleanup(
