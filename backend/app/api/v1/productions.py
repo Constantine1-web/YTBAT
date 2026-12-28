@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.auth import AuthenticatedOwner, get_current_owner
 from app.core.state_machine import ProductionState, validate_transition
 from app.db.models import (
@@ -17,6 +18,7 @@ from app.db.models import (
     ApprovalEvent,
     AssetRights,
     AuditLog,
+    ChannelProfile,
     ContentIdea,
     FactualClaim,
     MediaAsset,
@@ -158,6 +160,18 @@ class ApproveScriptRequest(BaseModel):
     use_mock: bool = False
 
 
+ORIGINAL_AI_IMAGE_PROVIDERS = {
+    "google_veo",
+    "google_omni",
+    "google_gemini",
+    "gemini_vox_svg",
+    "procedural_vox_svg",
+    "cloudflare_flux",
+    "huggingface_flux",
+    "pollinations_flux",
+}
+
+
 def classify_visual_source_tier(asset: MediaAsset | None, rights: AssetRights | None = None) -> str:
     """Explicitly distinguish AI visuals, stock footage/photos, and degraded FFmpeg fallback cards."""
     if asset is None:
@@ -167,7 +181,7 @@ def classify_visual_source_tier(asset: MediaAsset | None, rights: AssetRights | 
     if asset.asset_type == "stock_video":
         return "stock_video"
     if (rights is not None and rights.source_type == "ai_generated") or (
-        asset.provider in {"google_veo", "google_omni", "google_gemini"}
+        asset.provider in ORIGINAL_AI_IMAGE_PROVIDERS
     ):
         return "ai_generated"
     return "stock_photo"
@@ -963,6 +977,15 @@ def list_scene_visual_candidates(
             }
             for i in range(1, min(5, max(2, limit)) + 1)
         ]
+
+    if not use_mock:
+        channel = db.get(ChannelProfile, prod.channel_id) if prod.channel_id else None
+        vp = (channel.default_voice_profile or {}) if channel else {}
+        configured_mode = str(vp.get("visual_source_mode") or "").strip().lower()
+        if configured_mode not in {"original_ai_only", "stock_archive"}:
+            configured_mode = "original_ai_only" if get_settings().original_visuals_only else "stock_archive"
+        if configured_mode == "original_ai_only":
+            return []
 
     return FreeMediaProvider().search_visual_candidates(
         query=search_q,

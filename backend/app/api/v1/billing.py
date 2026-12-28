@@ -214,3 +214,52 @@ def reset_llm_cooldowns(
 
     clear_model_cooldowns()
     return {"reset": True, "pool": get_llm_pool_status()}
+
+
+@router.get("/visual-engine")
+def read_visual_engine_status(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Inspect active zero-stock original AI visual engines and optional free-tier raster providers."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    budget = CostEngine(db).get_or_create_budget_settings(owner.user_id)
+    cf_ready = bool(settings.cloudflare_account_id.strip() and settings.cloudflare_ai_api_token.strip())
+    hf_ready = bool(settings.huggingface_api_key.strip())
+    paid_img_ready = bool(budget.image_generation_enabled and budget.allow_paid_api_calls)
+
+    return {
+        "original_visuals_only": bool(settings.original_visuals_only),
+        "engines": [
+            {
+                "id": "gemini_vox_svg",
+                "name": "Gemini Vox SVG Illustrator",
+                "cost_label": "$0.00 · Active",
+                "status": "active" if settings.ai_svg_illustration_enabled else "disabled",
+                "description": "Authors bespoke 1080×1920 vector editorial diagrams, maps, charts & scenes matched to every spoken line and rasterized locally via FFmpeg librsvg.",
+            },
+            {
+                "id": "cloudflare_flux",
+                "name": "Cloudflare Workers AI (FLUX.1-schnell)",
+                "cost_label": "$0.00 · No card (10k neurons/day)",
+                "status": "configured" if cf_ready else "optional_free_no_card",
+                "description": "Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_API_TOKEN for crisp raster AI illustrations on non-diagram scenes (~150+ images/day free).",
+            },
+            {
+                "id": "huggingface_flux",
+                "name": "Hugging Face Inference (FLUX.1-schnell)",
+                "cost_label": "$0.00 · Free token",
+                "status": "configured" if hf_ready else "optional_free_no_card",
+                "description": "Set HUGGINGFACE_API_KEY as an optional free-tier raster AI illustration engine.",
+            },
+            {
+                "id": "google_gemini_image",
+                "name": "Gemini Native Image",
+                "cost_label": "Paid GCP billing required",
+                "status": "enabled" if paid_img_ready else "disabled_billing_guard",
+                "description": "Disabled automatically while Paid API opt-in is off to keep every Short strictly at $0.00.",
+            },
+        ],
+    }

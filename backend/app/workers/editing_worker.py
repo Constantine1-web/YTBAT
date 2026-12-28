@@ -559,6 +559,33 @@ class EditingWorker:
 
         if is_image and src_path and src_path.exists():
             preset = resolve_motion_preset(scene.camera_direction, scene_index)
+            is_full_canvas_vox_svg = asset is not None and asset.provider in {"gemini_vox_svg", "procedural_vox_svg"}
+            # Full-canvas 1080x1920 bespoke Vox SVGs already include graph paper & safe zones — animate smoothly without double-framing!
+            if is_full_canvas_vox_svg:
+                svg_zoom = min(float(zoom_intensity), 0.08)
+                vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=svg_zoom) + callout_filter
+                cmd = [
+                    ffmpeg,
+                    "-y",
+                    "-i",
+                    str(src_path),
+                    "-vf",
+                    vf_kb,
+                    "-t",
+                    f"{dur:.3f}",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-an",
+                    str(clip_out),
+                ]
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+                actual_dur = self._safe_probe_duration(clip_out, dur)
+                return clip_out, actual_dur
+
             # In Vox mode, alternate warm/dark graph-paper archival cutouts (even scenes) with full-bleed motion (odd scenes)
             if vox_mode and not is_fallback_card and scene_index % 2 == 0:
                 cmd = build_vox_paper_cutout_command(

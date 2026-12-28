@@ -14,6 +14,7 @@ from app.cost.engine import CostEngine
 from app.db.models import (
     AgentRun,
     AssetRights,
+    ChannelProfile,
     GenerationJob,
     MediaAsset,
     Production,
@@ -88,14 +89,164 @@ class VideoGenerationWorker:
 
         try:
             # DB BudgetSettings is the single runtime source of truth for paid media toggles
-            video_enabled = bool(budget.video_generation_enabled and budget.allow_paid_api_calls)
-            image_enabled = bool(budget.image_generation_enabled and budget.allow_paid_api_calls)
-            use_free_fallback = not self.use_mock and (
-                (use_video and not video_enabled and self.settings.free_media_enabled)
-                or (not use_video and not image_enabled and self.settings.free_media_enabled)
+            channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
+            vp = (channel.default_voice_profile or {}) if channel else {}
+            configured_mode = str(vp.get("visual_source_mode") or "").strip().lower()
+            if configured_mode not in {"original_ai_only", "stock_archive"}:
+                configured_mode = "original_ai_only" if self.settings.original_visuals_only else "stock_archive"
+
+            from app.workers.visual_director import is_vox_channel, is_voxel_channel
+            from app.workers.niche_blueprint import get_channel_niche_blueprint
+
+            blueprint = get_channel_niche_blueprint(channel) if channel else {"visual_style": {}}
+            vox_mode = (is_vox_channel(channel) if channel else False) or bool(blueprint.get("visual_style", {}).get("is_vox"))
+            voxel_mode = (not vox_mode) and (
+                (is_voxel_channel(channel) if channel else False) or bool(blueprint.get("visual_style", {}).get("is_voxel"))
             )
 
-            if use_free_fallback:
+            video_enabled = bool(budget.video_generation_enabled and budget.allow_paid_api_calls)
+            image_enabled = bool(budget.image_generation_enabled and budget.allow_paid_api_calls)
+            use_original_ai = (
+                not self.use_mock
+                and configured_mode == "original_ai_only"
+                and not (use_video and video_enabled)
+                and not (not use_video and image_enabled)
+            )
+            use_free_fallback = (
+                not use_original_ai
+                and not self.use_mock
+                and (
+                    (use_video and not video_enabled and self.settings.free_media_enabled)
+                    or (not use_video and not image_enabled and self.settings.free_media_enabled)
+                )
+            )
+
+            alignment: dict | None = None
+            if use_original_ai:
+                from app.providers.free_media import derive_viewer_card_headline
+                from app.providers.original_visuals import OriginalVisualGenerator
+                from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
+
+                orig_gen = OriginalVisualGenerator(settings=self.settings, use_mock=self.use_mock)
+                clean_headline = derive_viewer_card_headline(
+                    on_screen_text=scene.on_screen_text,
+                    narration_segment=scene.narration_segment,
+                    fallback=production.title,
+                )
+                res_orig = orig_gen.generate_visual_for_scene(
+                    narration_segment=scene.narration_segment,
+                    visual_description=scene.visual_description,
+                    generation_prompt=scene.generation_prompt,
+                    visual_type=scene.visual_type,
+                    headline=clean_headline,
+                    topic=production.title or production.working_topic,
+                    scene_index=scene.scene_number - 1,
+                    vox_mode=vox_mode,
+                    voxel_mode=voxel_mode,
+                    seed_offset=scene.regen_count + (1 if is_regen else 0),
+                )
+                frame_probe = extract_keyframe_bytes(
+                    media_bytes=res_orig.media_bytes,
+                    mime_type=res_orig.mime_type,
+                    ffmpeg_bin=self.settings.ffmpeg_bin,
+                )
+                alignment = evaluate_clip_narration_alignment(
+                    image_bytes=frame_probe[0] if frame_probe else None,
+                    mime_type=frame_probe[1] if frame_probe else res_orig.mime_type,
+                    narration_segment=scene.narration_segment,
+                    visual_description=scene.visual_description,
+                    provider_name=res_orig.provider,
+                    settings=self.settings,
+                    use_mock=self.use_mock,
+                )
+                if not self.use_mock and not alignment.get("aligned", True) and alignment.get("match_score", 100) < 55:
+                    reason_hint = str(alignment.get("reason") or "Match the exact spoken line visually.")
+                    alt_orig = orig_gen.generate_visual_for_scene(
+                        narration_segment=scene.narration_segment,
+                        visual_description=scene.visual_description,
+                        generation_prompt=scene.generation_prompt,
+                        visual_type=scene.visual_type,
+                        headline=clean_headline,
+                        topic=production.title or production.working_topic,
+                        scene_index=scene.scene_number - 1,
+                        vox_mode=vox_mode,
+                        voxel_mode=voxel_mode,
+                        seed_offset=scene.regen_count + 2,
+                        corrective_hint=f"Fix alignment issue: {reason_hint}",
+                    )
+                    alt_probe = extract_keyframe_bytes(
+                        media_bytes=alt_orig.media_bytes,
+                        mime_type=alt_orig.mime_type,
+                        ffmpeg_bin=self.settings.ffmpeg_bin,
+                    )
+                    alt_align = evaluate_clip_narration_alignment(
+                        image_bytes=alt_probe[0] if alt_probe else None,
+                        mime_type=alt_probe[1] if alt_probe else alt_orig.mime_type,
+                        narration_segment=scene.narration_segment,
+                        visual_description=scene.visual_description,
+                        provider_name=alt_orig.provider,
+                        settings=self.settings,
+                        use_mock=self.use_mock,
+                    )
+                    if alt_align.get("match_score", 0) >= alignment.get("match_score", 0):
+                        res_orig = alt_orig
+                        alignment = alt_align
+
+                estimate = cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=res_orig.provider,
+                    model=res_orig.model,
+                    operation_type="image_generation",
+                    expected_units=1,
+                    production_id=production.id,
+                    is_mock=self.use_mock,
+                )
+                gen_job = GenerationJob(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    scene_id=scene.id,
+                    job_kind="image",
+                    provider=res_orig.provider,
+                    model=res_orig.model,
+                    request_payload={
+                        "prompt": scene.generation_prompt,
+                        "visual_type": scene.visual_type,
+                        "mode": "original_ai_only",
+                    },
+                    status="completed",
+                    attempt_count=1,
+                    estimated_cost_usd=Decimal("0.0000"),
+                    submitted_at=datetime.now(timezone.utc),
+                    completed_at=datetime.now(timezone.utc),
+                )
+                self.db.add(gen_job)
+                self.db.flush()
+
+                ext = res_orig.ext
+                asset_type = res_orig.asset_type
+                mime = res_orig.mime_type
+                raw_bytes = res_orig.media_bytes
+                width, height = res_orig.width, res_orig.height
+                dur = scene.duration_sec
+                usage_units = 1
+                unit_type = "image"
+                op_type = "image_generation"
+                provider_label = res_orig.provider
+                model_label = res_orig.model
+                rights = AssetRights(
+                    owner_user_id=production.owner_user_id,
+                    source_type=res_orig.source_type,
+                    licensor_name=res_orig.licensor_name,
+                    license_name=res_orig.license_name,
+                    attribution_required=res_orig.attribution_required,
+                    attribution_text=res_orig.attribution_text,
+                    commercial_use_allowed=True,
+                    verified_by_owner=True,
+                    notes="100% original zero-stock AI-generated scene visual.",
+                )
+                self.db.add(rights)
+                self.db.flush()
+            elif use_free_fallback:
                 from app.providers.free_media import FreeMediaProvider, derive_viewer_card_headline
                 from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
 
@@ -333,8 +484,10 @@ class VideoGenerationWorker:
 
             expires_at = datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days)
             meta_payload: dict = {}
-            if use_free_fallback:
+            if (use_original_ai or use_free_fallback) and alignment is not None:
                 meta_payload["visual_alignment"] = alignment
+            if use_original_ai:
+                meta_payload["visual_origin"] = "original_zero_stock"
             asset = MediaAsset(
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,

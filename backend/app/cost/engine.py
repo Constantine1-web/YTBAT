@@ -30,6 +30,11 @@ CREDIT_BUCKETS = {
 ZERO_BILLING_PROVIDERS = {
     "edge_tts",
     "free_media",
+    "gemini_vox_svg",
+    "procedural_vox_svg",
+    "cloudflare_flux",
+    "huggingface_flux",
+    "pollinations_flux",
     "wikimedia_commons",
     "openverse",
     "nasa_library",

@@ -58,6 +58,7 @@ export default function SettingsPage() {
   const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
   const [speakingRate, setSpeakingRate] = useState(1.0);
   const [pitch, setPitch] = useState(0.0);
+  const [visualSourceMode, setVisualSourceMode] = useState<"original_ai_only" | "stock_archive">("original_ai_only");
   const [durationTarget, setDurationTarget] = useState(55);
   const [requireStoryboardApproval, setRequireStoryboardApproval] = useState(true);
   const [defaultSyntheticMedia, setDefaultSyntheticMedia] = useState(true);
@@ -72,6 +73,7 @@ export default function SettingsPage() {
   const [budget, setBudget] = useState<Record<string, any> | null>(null);
   const [pricing, setPricing] = useState<Array<Record<string, any>>>([]);
   const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
+  const [visualEngine, setVisualEngine] = useState<Record<string, any> | null>(null);
 
   const [music, setMusic] = useState<MusicTrackItem[]>([]);
   const [musicSearch, setMusicSearch] = useState("");
@@ -102,6 +104,9 @@ export default function SettingsPage() {
         setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-AndrewMultilingualNeural"));
         setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
         setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
+        setVisualSourceMode(
+          ch.default_voice_profile?.visual_source_mode === "stock_archive" ? "stock_archive" : "original_ai_only"
+        );
         setDurationTarget(ch.default_duration_target_sec);
         setRequireStoryboardApproval(ch.require_storyboard_approval);
         setDefaultSyntheticMedia(ch.default_contains_synthetic_media);
@@ -113,17 +118,22 @@ export default function SettingsPage() {
     apiRequest<Array<Record<string, any>>>("/api/v1/billing/pricing").then(setPricing).catch(() => null);
     apiRequest<MusicTrackItem[]>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/llm-pool").then(setLlmPool).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/billing/visual-engine").then(setVisualEngine).catch(() => null);
   };
 
   useEffect(() => {
     loadAll();
   }, []);
 
-  const saveChannelIdentity = async (e?: React.FormEvent) => {
+  const saveChannelIdentity = async (
+    e?: React.FormEvent,
+    overrideVisualMode?: "original_ai_only" | "stock_archive"
+  ) => {
     if (e) e.preventDefault();
     setErrorMsg(null);
     setSaving(true);
     try {
+      const nextVisualMode = overrideVisualMode ?? visualSourceMode;
       const updated = await apiRequest<ChannelProfile>("/api/v1/channel", {
         method: "PUT",
         body: JSON.stringify({
@@ -135,10 +145,12 @@ export default function SettingsPage() {
           brand_voice_tone: brandVoiceTone,
           visual_style_guide: visualStyleGuide,
           default_voice_profile: {
+            ...(channel?.default_voice_profile || {}),
             provider: voiceProvider,
             voice_name: voiceName,
             speaking_rate: Number(speakingRate),
             pitch: Number(pitch),
+            visual_source_mode: nextVisualMode,
           },
           default_duration_target_sec: Number(durationTarget),
           require_storyboard_approval: requireStoryboardApproval,
@@ -147,6 +159,7 @@ export default function SettingsPage() {
         }),
       });
       setChannel(updated);
+      setVisualSourceMode(nextVisualMode);
       showToast("Studio settings saved.", "success");
     } catch (err) {
       const m = err instanceof Error ? err.message : "Failed to save channel profile.";
@@ -733,6 +746,86 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
+
+          {/* Original AI Visual Engine (Zero Stock) */}
+          <div className="pt-3 border-t border-studio-border space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-[13px] font-semibold text-studio-text">Original AI Visual Engine (Zero Stock)</h3>
+                <p className="text-[11px] text-studio-muted mt-0.5">
+                  Every scene is drawn originally for its exact narration line instead of pulling third-party stock photos.
+                </p>
+              </div>
+              <StatusBadge tone={visualSourceMode === "original_ai_only" ? "green" : "yellow"} dot>
+                {visualSourceMode === "original_ai_only" ? "Zero Stock Active" : "Stock Allowed"}
+              </StatusBadge>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => saveChannelIdentity(undefined, "original_ai_only")}
+                className={`text-left rounded-[10px] border p-3 transition-colors ${
+                  visualSourceMode === "original_ai_only"
+                    ? "border-studio-emerald/50 bg-studio-emerald/10"
+                    : "border-studio-border bg-studio-surface hover:border-studio-borderStrong"
+                }`}
+              >
+                <div className="text-[12px] font-semibold text-studio-text">100% Original AI Visuals Only</div>
+                <div className="text-[11px] text-studio-muted mt-0.5">
+                  Recommended · Bespoke Vox vector art &amp; free FLUX illustrations. Zero stock photos.
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => saveChannelIdentity(undefined, "stock_archive")}
+                className={`text-left rounded-[10px] border p-3 transition-colors ${
+                  visualSourceMode === "stock_archive"
+                    ? "border-studio-amber/50 bg-studio-amber/10"
+                    : "border-studio-border bg-studio-surface hover:border-studio-borderStrong"
+                }`}
+              >
+                <div className="text-[12px] font-semibold text-studio-text">Allow Stock Archives</div>
+                <div className="text-[11px] text-studio-muted mt-0.5">
+                  Legacy mode · Pulls public-domain photos/footage from Wikimedia, NASA &amp; Openverse.
+                </div>
+              </button>
+            </div>
+
+            {visualEngine && visualEngine.engines?.length > 0 && (
+              <div className="space-y-2">
+                {visualEngine.engines.map((eng: any) => {
+                  const isOn = eng.status === "active" || eng.status === "configured" || eng.status === "enabled";
+                  const tone = isOn ? "green" : eng.status === "optional_free_no_card" ? "blue" : "neutral";
+                  const label =
+                    eng.status === "active"
+                      ? "Active"
+                      : eng.status === "configured"
+                        ? "Configured"
+                        : eng.status === "enabled"
+                          ? "Enabled"
+                          : eng.status === "optional_free_no_card"
+                            ? "Optional ($0)"
+                            : "Billing Guard Off";
+                  return (
+                    <div key={eng.id} className="studio-subcard px-3.5 py-2.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-studio-text">
+                          {eng.name} <span className="text-[11px] font-normal text-studio-muted">· {eng.cost_label}</span>
+                        </div>
+                        <div className="text-[11px] text-studio-muted mt-0.5">{eng.description}</div>
+                      </div>
+                      <StatusBadge tone={tone} dot>
+                        {label}
+                      </StatusBadge>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Free AI Model Pool */}
           <div className="space-y-2.5">

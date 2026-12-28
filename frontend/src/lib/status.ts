@@ -256,10 +256,10 @@ export function getActiveStepProgress(state?: string | null): { label: string; p
 export function getMediaOriginPlain(tier?: string | null): { label: string; tone: PlainTone } {
   const t = (tier || "").toLowerCase();
   if (t.includes("ai_video") || t === "ai_generated") {
-    return { label: "AI Clip", tone: "purple" };
+    return { label: "Original AI Art", tone: "purple" };
   }
   if (t.includes("ai_image") || t.includes("photo") || t.includes("image")) {
-    return { label: "Still Visual", tone: "blue" };
+    return { label: "Stock Photo", tone: "blue" };
   }
   if (t.includes("stock_video") || t.includes("stock")) {
     return { label: "Stock Clip", tone: "green" };

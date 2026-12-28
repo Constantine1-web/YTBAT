@@ -183,18 +183,23 @@ export function ContextInspector({
                       {selectedScene.duration_sec}s
                     </p>
                   </div>
-                  {selectedScene.visual_alignment && (
-                    <StatusBadge
-                      tone={
-                        selectedScene.visual_alignment.aligned === false ||
-                        (selectedScene.visual_alignment.match_score ?? 100) < 65
-                          ? "yellow"
-                          : "green"
-                      }
-                    >
-                      {selectedScene.visual_alignment.match_score}% Match
-                    </StatusBadge>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 justify-end">
+                    {selectedScene.visual_source_tier === "ai_generated" && (
+                      <StatusBadge tone="purple">Original AI Art</StatusBadge>
+                    )}
+                    {selectedScene.visual_alignment && (
+                      <StatusBadge
+                        tone={
+                          selectedScene.visual_alignment.aligned === false ||
+                          (selectedScene.visual_alignment.match_score ?? 100) < 65
+                            ? "yellow"
+                            : "green"
+                        }
+                      >
+                        {selectedScene.visual_alignment.match_score}% Match
+                      </StatusBadge>
+                    )}
+                  </div>
                 </div>
 
                 {selectedScene.selected_asset_id &&
@@ -290,7 +295,7 @@ export function ContextInspector({
                     onClick={onRegenerateScene}
                     icon={<RotateCcw className="h-3.5 w-3.5" />}
                   >
-                    Regenerate Scene
+                    Regenerate Original Visual
                   </Button>
                 </div>
 

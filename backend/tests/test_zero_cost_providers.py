@@ -116,7 +116,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     db_session.add(scene)
     db_session.commit()
 
-    # 1. With free_media_enabled=False and paid generation disabled, VideoGenerationWorker still blocks!
+    # 1. With free_media_enabled=False, original_visuals_only=False, and paid generation disabled, VideoGenerationWorker still blocks!
     strict_cfg = Settings(
         app_env="development",
         database_url=test_settings.database_url,
@@ -124,6 +124,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
         allow_paid_api_calls=False,
         video_generation_enabled=False,
         image_generation_enabled=False,
+        original_visuals_only=False,
         free_media_enabled=False,
     )
     with pytest.raises(PaidIntegrationDisabledError):
@@ -133,7 +134,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     scene.status = "pending"
     db_session.commit()
 
-    # 2. With free_media_enabled=True, VideoGenerationWorker resolves free CC-BY archival media at $0.00!
+    # 2. With free_media_enabled=True and original_visuals_only=False, VideoGenerationWorker resolves free CC-BY archival media at $0.00!
     free_cfg = Settings(
         app_env="development",
         database_url=test_settings.database_url,
@@ -141,6 +142,7 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
         allow_paid_api_calls=False,
         video_generation_enabled=False,
         image_generation_enabled=False,
+        original_visuals_only=False,
         free_media_enabled=True,
     )
 

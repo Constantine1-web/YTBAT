@@ -66,10 +66,18 @@ class Settings(BaseSettings):
     google_cloud_tts_enabled: bool = False
     google_application_credentials: str = ""
 
-    # Image generation & $0 zero-card visual media fallback (Wikimedia / Openverse / Pexels / Pixabay / FFmpeg cards)
+    # Image generation & 100% original zero-stock AI visuals
     image_provider: str = "google_gemini"
     image_model: str = "gemini-3.1-flash-lite-image"
     image_generation_enabled: bool = False
+    original_visuals_only: bool = True
+    ai_svg_illustration_enabled: bool = True
+    cloudflare_account_id: str = ""
+    cloudflare_ai_api_token: str = ""
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    huggingface_api_key: str = ""
+    huggingface_image_model: str = "black-forest-labs/FLUX.1-schnell"
+    pollinations_enabled: bool = False
     free_media_enabled: bool = True
     pexels_api_key: str = ""
     pixabay_api_key: str = ""
