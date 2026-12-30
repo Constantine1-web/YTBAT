@@ -37,9 +37,36 @@ export function NicheBlueprintCard({ blueprint }: { blueprint: NicheBlueprint })
           <p className="text-[11px] text-[#A1A1AA] mt-0.5 leading-relaxed">{blueprint.style_summary}</p>
         </div>
         <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-mono uppercase border border-[#2C2C34] bg-[#1B1B20] text-[#A1A1AA]">
-          {blueprint.analysis_source === "ai_refined" ? "AI Analyzed" : "Matched"}
+          {blueprint.analysis_source === "online_researched"
+            ? "Researched Online"
+            : blueprint.analysis_source === "ai_refined"
+              ? "AI Analyzed"
+              : "Matched"}
         </span>
       </div>
+
+      {blueprint.visual_treatment_notes && (
+        <div className="rounded-[4px] border border-[#242429] bg-[#18181D] px-2.5 py-1.5 text-[10px] text-[#D4D4D8] flex flex-wrap items-center justify-between gap-2">
+          <span className="truncate">
+            <strong className="text-[#F5F5F7]">Visual Recipe:</strong> {blueprint.visual_treatment_notes}
+          </span>
+          {blueprint.palette_colors && (
+            <span className="inline-flex items-center gap-1 shrink-0">
+              {(["bg", "accent", "secondary"] as const).map((k) => {
+                const c = blueprint.palette_colors?.[k];
+                return c ? (
+                  <span
+                    key={k}
+                    title={`${k}: ${c}`}
+                    className="h-3 w-3 rounded-full border border-white/25"
+                    style={{ backgroundColor: c }}
+                  />
+                ) : null;
+              })}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[10px]">
         <div className="rounded-[4px] border border-[#242429] bg-[#18181D] px-2 py-1.5 flex items-center gap-1.5">
@@ -109,6 +136,28 @@ export function NicheBlueprintCard({ blueprint }: { blueprint: NicheBlueprint })
           </div>
         </div>
       </div>
+
+      {Array.isArray(blueprint.style_sources) && blueprint.style_sources.length > 0 && (
+        <details className="pt-1 border-t border-[#242429]">
+          <summary className="cursor-pointer text-[10px] font-medium text-[#2CE5A0] hover:underline">
+            Online style references researched ({blueprint.style_sources.length})
+          </summary>
+          <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
+            {blueprint.style_sources.map((src, idx) => (
+              <a
+                key={`${src.url}-${idx}`}
+                href={src.url}
+                target="_blank"
+                rel="noreferrer"
+                className="block rounded-[4px] bg-[#18181D] px-2 py-1 text-[10px] hover:bg-[#222229] transition-colors"
+              >
+                <span className="text-[#A1A1AA] mr-1.5">[{src.source}]</span>
+                <span className="text-[#F5F5F7] font-medium">{src.title}</span>
+              </a>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

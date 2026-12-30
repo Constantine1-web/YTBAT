@@ -28,6 +28,9 @@ CREDIT_BUCKETS = {
 }
 
 ZERO_BILLING_PROVIDERS = {
+    "kokoro_tts",
+    "cloudflare_aura",
+    "elevenlabs_free",
     "edge_tts",
     "free_media",
     "gemini_vox_svg",

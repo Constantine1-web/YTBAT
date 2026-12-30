@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { AuthorizedAudio, AuthorizedImage } from "@/components/media/AuthorizedMedia";
+import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Button } from "@/components/ui/Button";
@@ -210,8 +210,23 @@ export function StudioLeftPanel({
                             className="w-full h-full object-cover"
                           />
                         ) : sc.selected_asset_id && isVid ? (
-                          <div className="w-full h-full flex items-center justify-center text-[11px] text-studio-emerald">
-                            <Film className="h-4 w-4 mr-1" /> Clip
+                          <div className="relative w-full h-full">
+                            <AuthorizedVideo
+                              assetId={sc.selected_asset_id}
+                              controls={false}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              onLoadedMetadata={(e) => {
+                                if (e.currentTarget.duration > 1.0) {
+                                  e.currentTarget.currentTime = Math.min(0.8, e.currentTarget.duration * 0.45);
+                                }
+                              }}
+                              className="w-full h-full object-cover pointer-events-none"
+                            />
+                            <span className="absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded bg-black/80 px-1 py-0.5 text-[9px] font-medium text-[#2CE5A0]">
+                              <Film className="h-2.5 w-2.5" /> MP4
+                            </span>
                           </div>
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-[10px] text-studio-subtle">

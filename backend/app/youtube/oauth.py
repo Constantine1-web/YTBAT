@@ -203,7 +203,7 @@ class YouTubeOAuthManager:
         self.db.refresh(existing)
         return existing
 
-    def get_credentials(self, owner_user_id: UUID) -> Credentials:
+    def get_credentials(self, owner_user_id: UUID, force_refresh: bool = False) -> Credentials:
         row = self.db.scalar(
             select(OAuthCredential).where(
                 OAuthCredential.owner_user_id == owner_user_id,
@@ -222,7 +222,7 @@ class YouTubeOAuthManager:
             client_secret=self.settings.youtube_client_secret,
             scopes=row.scopes or YOUTUBE_OAUTH_SCOPES,
         )
-        if not creds.valid and creds.refresh_token:
+        if (force_refresh or not creds.valid) and creds.refresh_token:
             creds.refresh(Request())
             if creds.token:
                 row.encrypted_access_token = encrypt_secret(creds.token, self.settings)

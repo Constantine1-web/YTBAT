@@ -236,9 +236,11 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
 
   const plannedTotalSec = sceneOffsets[sceneOffsets.length - 1]?.end || 1;
   const effectiveDurationSec =
-    monitorMode === "final" && mediaDurationSec > 0
-      ? mediaDurationSec
-      : Number(detail?.production?.actual_duration_sec || plannedTotalSec) || 1;
+    monitorMode === "scene"
+      ? Number(selectedScene?.duration_sec || mediaDurationSec || 4.5)
+      : mediaDurationSec > 0
+        ? mediaDurationSec
+        : Number(detail?.production?.actual_duration_sec || plannedTotalSec) || 1;
 
   const seekTimeline = useCallback(
     (targetSec: number) => {
@@ -247,12 +249,14 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
       if (monitorVideoRef.current && Number.isFinite(monitorVideoRef.current.duration)) {
         monitorVideoRef.current.currentTime = Math.min(clamped, monitorVideoRef.current.duration);
       }
-      const mapped = (clamped / effectiveDurationSec) * plannedTotalSec;
-      const hit =
-        sceneOffsets.find((o) => mapped >= o.start && mapped < o.end) || sceneOffsets[sceneOffsets.length - 1];
-      if (hit) setSelectedSceneId(hit.id);
+      if (monitorMode === "final") {
+        const mapped = (clamped / effectiveDurationSec) * plannedTotalSec;
+        const hit =
+          sceneOffsets.find((o) => mapped >= o.start && mapped < o.end) || sceneOffsets[sceneOffsets.length - 1];
+        if (hit) setSelectedSceneId(hit.id);
+      }
     },
-    [effectiveDurationSec, plannedTotalSec, sceneOffsets]
+    [effectiveDurationSec, monitorMode, plannedTotalSec, sceneOffsets]
   );
 
   const togglePlayPause = useCallback(() => {
@@ -270,12 +274,20 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
   const selectSceneSynced = useCallback(
     (scId: string, switchMonitor = false) => {
       setSelectedSceneId(scId);
-      if (switchMonitor) setMonitorMode("scene");
+      if (switchMonitor) {
+        setMonitorMode("scene");
+        setPlayheadSec(0);
+        return;
+      }
+      if (monitorMode === "scene") {
+        setPlayheadSec(0);
+        return;
+      }
       const offset = sceneOffsets.find((o) => o.id === scId);
       if (offset) {
         const mapped = (offset.start / plannedTotalSec) * effectiveDurationSec;
         setPlayheadSec(mapped);
-        if (monitorMode === "final" && monitorVideoRef.current) {
+        if (monitorVideoRef.current) {
           monitorVideoRef.current.currentTime = mapped;
         }
       }

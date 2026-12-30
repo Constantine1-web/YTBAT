@@ -123,16 +123,29 @@ class VideoGenerationWorker:
 
             alignment: dict | None = None
             if use_original_ai:
+                from app.providers.cloudflare_creds import get_cloudflare_credentials
                 from app.providers.free_media import derive_viewer_card_headline
                 from app.providers.original_visuals import OriginalVisualGenerator
                 from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
 
-                orig_gen = OriginalVisualGenerator(settings=self.settings, use_mock=self.use_mock)
+                cf_creds = get_cloudflare_credentials(self.db, production.owner_user_id, self.settings)
+                orig_gen = OriginalVisualGenerator(
+                    settings=self.settings,
+                    use_mock=self.use_mock,
+                    cloudflare_account_id=cf_creds["account_id"],
+                    cloudflare_api_token=cf_creds["ai_api_token"],
+                )
                 clean_headline = derive_viewer_card_headline(
                     on_screen_text=scene.on_screen_text,
                     narration_segment=scene.narration_segment,
                     fallback=production.title,
                 )
+                scene_dur = float(scene.duration_sec or 4.5)
+                pal_colors = blueprint.get("palette_colors") or {}
+                anim_preset = str(blueprint.get("animation_preset") or "editorial_cutout")
+                style_notes = str(blueprint.get("visual_treatment_notes") or blueprint.get("style_summary") or "")
+                ref_style = str(blueprint.get("reference_style") or "")
+
                 res_orig = orig_gen.generate_visual_for_scene(
                     narration_segment=scene.narration_segment,
                     visual_description=scene.visual_description,
@@ -141,15 +154,24 @@ class VideoGenerationWorker:
                     headline=clean_headline,
                     topic=production.title or production.working_topic,
                     scene_index=scene.scene_number - 1,
+                    duration_sec=scene_dur,
                     vox_mode=vox_mode,
                     voxel_mode=voxel_mode,
                     seed_offset=scene.regen_count + (1 if is_regen else 0),
+                    palette_colors=pal_colors,
+                    animation_preset=anim_preset,
+                    style_notes=style_notes,
+                    reference_style=ref_style,
+                    animate_to_mp4=True,
                 )
-                frame_probe = extract_keyframe_bytes(
-                    media_bytes=res_orig.media_bytes,
-                    mime_type=res_orig.mime_type,
-                    ffmpeg_bin=self.settings.ffmpeg_bin,
-                )
+                if res_orig.preview_image_bytes:
+                    frame_probe = (res_orig.preview_image_bytes, "image/png")
+                else:
+                    frame_probe = extract_keyframe_bytes(
+                        media_bytes=res_orig.media_bytes,
+                        mime_type=res_orig.mime_type,
+                        ffmpeg_bin=self.settings.ffmpeg_bin,
+                    )
                 alignment = evaluate_clip_narration_alignment(
                     image_bytes=frame_probe[0] if frame_probe else None,
                     mime_type=frame_probe[1] if frame_probe else res_orig.mime_type,
@@ -169,16 +191,25 @@ class VideoGenerationWorker:
                         headline=clean_headline,
                         topic=production.title or production.working_topic,
                         scene_index=scene.scene_number - 1,
+                        duration_sec=scene_dur,
                         vox_mode=vox_mode,
                         voxel_mode=voxel_mode,
                         seed_offset=scene.regen_count + 2,
                         corrective_hint=f"Fix alignment issue: {reason_hint}",
+                        palette_colors=pal_colors,
+                        animation_preset=anim_preset,
+                        style_notes=style_notes,
+                        reference_style=ref_style,
+                        animate_to_mp4=True,
                     )
-                    alt_probe = extract_keyframe_bytes(
-                        media_bytes=alt_orig.media_bytes,
-                        mime_type=alt_orig.mime_type,
-                        ffmpeg_bin=self.settings.ffmpeg_bin,
-                    )
+                    if alt_orig.preview_image_bytes:
+                        alt_probe = (alt_orig.preview_image_bytes, "image/png")
+                    else:
+                        alt_probe = extract_keyframe_bytes(
+                            media_bytes=alt_orig.media_bytes,
+                            mime_type=alt_orig.mime_type,
+                            ffmpeg_bin=self.settings.ffmpeg_bin,
+                        )
                     alt_align = evaluate_clip_narration_alignment(
                         image_bytes=alt_probe[0] if alt_probe else None,
                         mime_type=alt_probe[1] if alt_probe else alt_orig.mime_type,
@@ -205,13 +236,14 @@ class VideoGenerationWorker:
                     owner_user_id=production.owner_user_id,
                     production_id=production.id,
                     scene_id=scene.id,
-                    job_kind="image",
+                    job_kind="video" if res_orig.asset_type == "scene_video" else "image",
                     provider=res_orig.provider,
                     model=res_orig.model,
                     request_payload={
                         "prompt": scene.generation_prompt,
                         "visual_type": scene.visual_type,
                         "mode": "original_ai_only",
+                        "animation_preset": anim_preset,
                     },
                     status="completed",
                     attempt_count=1,
@@ -242,7 +274,7 @@ class VideoGenerationWorker:
                     attribution_text=res_orig.attribution_text,
                     commercial_use_allowed=True,
                     verified_by_owner=True,
-                    notes="100% original zero-stock AI-generated scene visual.",
+                    notes="100% original animated zero-stock AI scene clip.",
                 )
                 self.db.add(rights)
                 self.db.flush()
@@ -351,6 +383,27 @@ class VideoGenerationWorker:
                 mime = res_free.mime_type
                 raw_bytes = res_free.media_bytes
                 width, height = res_free.width, res_free.height
+                # Never leave an ai_video scene as a bare static image even in stock_archive mode!
+                if use_video and asset_type == "scene_image":
+                    from app.providers.original_visuals import animate_raster_to_motion_mp4
+
+                    try:
+                        raw_bytes = animate_raster_to_motion_mp4(
+                            image_bytes=raw_bytes,
+                            ext=ext,
+                            narration_segment=scene.narration_segment,
+                            headline=clean_headline,
+                            duration_sec=float(scene.duration_sec or 4.5),
+                            animation_preset=str(blueprint.get("animation_preset") or "editorial_cutout"),
+                            accent_hex=str((blueprint.get("palette_colors") or {}).get("accent") or "#FACC15"),
+                            ffmpeg_bin=self.settings.ffmpeg_bin,
+                        )
+                        asset_type = "scene_video"
+                        mime = "video/mp4"
+                        ext = "mp4"
+                        width, height = 1080, 1920
+                    except Exception:
+                        pass
                 dur = scene.duration_sec
                 usage_units = 1
                 unit_type = "free_unit"
@@ -501,6 +554,8 @@ class VideoGenerationWorker:
                 duration_sec=dur,
                 width=width,
                 height=height,
+                fps=Decimal("30.00") if asset_type in {"scene_video", "stock_video"} else None,
+                codec_video="h264" if asset_type in {"scene_video", "stock_video"} else None,
                 sha256=hashlib.sha256(raw_bytes).hexdigest(),
                 prompt=scene.generation_prompt,
                 provider=provider_label,

@@ -37,6 +37,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
     recent_niches?: Array<{ niche: string; switched_at: string }>;
   } | null>(null);
   const [customNiche, setCustomNiche] = useState("");
+  const [referenceStyle, setReferenceStyle] = useState("");
   const [blueprintPreview, setBlueprintPreview] = useState<NicheBlueprint | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,6 +45,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
   useEffect(() => {
     if (!open) return;
     setBlueprintPreview(null);
+    setReferenceStyle("");
     apiRequest<Record<string, unknown>>("/api/v1/channel/niche-options")
       .then((d) => setNicheOptions(d as typeof nicheOptions))
       .catch(() => null);
@@ -55,7 +57,10 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
     try {
       const res = await apiRequest<{ blueprint: NicheBlueprint }>("/api/v1/channel/analyze-niche", {
         method: "POST",
-        body: JSON.stringify({ niche: customNiche.trim() }),
+        body: JSON.stringify({
+          niche: customNiche.trim(),
+          reference_style: referenceStyle.trim(),
+        }),
       });
       setBlueprintPreview(res.blueprint);
     } catch (e) {
@@ -70,6 +75,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
     target_audience?: string;
     editorial_direction?: string;
     brand_voice_tone?: string;
+    reference_style?: string;
     niche_blueprint?: NicheBlueprint | null;
   }) => {
     if (payload.niche.trim().length < 2) return;
@@ -79,6 +85,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
         method: "POST",
         body: JSON.stringify({
           ...payload,
+          reference_style: payload.reference_style ?? (referenceStyle.trim() || undefined),
           archive_stale_drafts: true,
           auto_apply_blueprint: true,
           niche_blueprint: payload.niche_blueprint || undefined,
@@ -215,7 +222,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
               onClick={handleAnalyzeCustom}
               icon={<Sparkles className="h-3.5 w-3.5" />}
             >
-              Analyze Style
+              Research Online
             </Button>
             <Button
               variant="primary"
@@ -225,6 +232,7 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
               onClick={() =>
                 applyNiche({
                   niche: customNiche,
+                  reference_style: referenceStyle,
                   niche_blueprint: blueprintPreview,
                 })
               }
@@ -232,6 +240,16 @@ export function SwitchNicheModal({ open, onClose, onSwitched }: SwitchNicheModal
               Apply Niche
             </Button>
           </div>
+
+          <input
+            value={referenceStyle}
+            onChange={(e) => {
+              setReferenceStyle(e.target.value);
+              setBlueprintPreview(null);
+            }}
+            placeholder="Optional reference video style to replicate (e.g. Kurzgesagt, Johnny Harris Maps, MagnatesMedia)"
+            className="studio-input !text-[12px]"
+          />
 
           {blueprintPreview && <NicheBlueprintCard blueprint={blueprintPreview} />}
         </div>

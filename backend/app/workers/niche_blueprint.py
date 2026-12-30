@@ -17,6 +17,123 @@ VALID_TRANSITIONS = frozenset({"cut", "crossfade", "fade", "slide_left", "slide_
 VALID_MOTIONS = frozenset({"zoom_in", "zoom_out", "pan_left", "pan_right", "tilt_up", "static"})
 VALID_CUT_STYLES = frozenset({"snappy_hard_cuts", "kinetic_slides", "smooth_dissolves", "dramatic_fades"})
 VALID_SFX_PALETTES = frozenset({"voxel_pop", "vox_editorial", "cinematic_riser", "sharp_whoosh", "subtle_click"})
+VALID_ANIMATION_PRESETS = frozenset(
+    {"editorial_cutout", "bold_vector_pop", "noir_slow_push", "kinetic_whip", "cosmic_parallax"}
+)
+
+DEFAULT_PALETTE_BY_ARCHETYPE: dict[str, dict[str, str]] = {
+    "vox_editorial": {
+        "bg": "#EFECE4",
+        "bg_alt": "#13161E",
+        "ink": "#18181B",
+        "ink_alt": "#F3F1F8",
+        "accent": "#FACC15",
+        "secondary": "#2563EB",
+    },
+    "voxel_3d": {
+        "bg": "#111827",
+        "bg_alt": "#0F172A",
+        "ink": "#F8FAFC",
+        "ink_alt": "#F8FAFC",
+        "accent": "#2CE5A0",
+        "secondary": "#38BDF8",
+    },
+    "mystery_thriller": {
+        "bg": "#0D1017",
+        "bg_alt": "#161922",
+        "ink": "#F1F5F9",
+        "ink_alt": "#F1F5F9",
+        "accent": "#EF4444",
+        "secondary": "#F59E0B",
+    },
+    "true_crime_forensic": {
+        "bg": "#121316",
+        "bg_alt": "#1B1E24",
+        "ink": "#E2E8F0",
+        "ink_alt": "#E2E8F0",
+        "accent": "#F59E0B",
+        "secondary": "#DC2626",
+    },
+    "science_space": {
+        "bg": "#0B1226",
+        "bg_alt": "#131D3B",
+        "ink": "#F8FAFC",
+        "ink_alt": "#F8FAFC",
+        "accent": "#38BDF8",
+        "secondary": "#FACC15",
+    },
+    "finance_business": {
+        "bg": "#0E1116",
+        "bg_alt": "#F3F4F6",
+        "ink": "#F8FAFC",
+        "ink_alt": "#111827",
+        "accent": "#2CE5A0",
+        "secondary": "#3B82F6",
+    },
+    "history_documentary": {
+        "bg": "#EAE2D3",
+        "bg_alt": "#1A1714",
+        "ink": "#1C1917",
+        "ink_alt": "#FAF5EE",
+        "accent": "#F59E0B",
+        "secondary": "#991B1B",
+    },
+    "motivation_stoic": {
+        "bg": "#0C0C0F",
+        "bg_alt": "#17171C",
+        "ink": "#F4F4F5",
+        "ink_alt": "#F4F4F5",
+        "accent": "#E4E4E7",
+        "secondary": "#71717A",
+    },
+    "gaming_anime": {
+        "bg": "#140F2D",
+        "bg_alt": "#0D1B2A",
+        "ink": "#F8FAFC",
+        "ink_alt": "#F8FAFC",
+        "accent": "#F43F5E",
+        "secondary": "#22D3EE",
+    },
+    "tech_engineering": {
+        "bg": "#0F172A",
+        "bg_alt": "#1E293B",
+        "ink": "#F8FAFC",
+        "ink_alt": "#F8FAFC",
+        "accent": "#38BDF8",
+        "secondary": "#FACC15",
+    },
+    "food_lifestyle": {
+        "bg": "#FBF6EE",
+        "bg_alt": "#1F2421",
+        "ink": "#1C1917",
+        "ink_alt": "#FAF8F4",
+        "accent": "#10B981",
+        "secondary": "#F59E0B",
+    },
+    "custom_editorial": {
+        "bg": "#13161E",
+        "bg_alt": "#EFECE4",
+        "ink": "#F3F1F8",
+        "ink_alt": "#18181B",
+        "accent": "#FACC15",
+        "secondary": "#3B82F6",
+    },
+}
+
+DEFAULT_ANIMATION_BY_ARCHETYPE: dict[str, str] = {
+    "vox_editorial": "editorial_cutout",
+    "voxel_3d": "bold_vector_pop",
+    "mystery_thriller": "noir_slow_push",
+    "true_crime_forensic": "noir_slow_push",
+    "science_space": "cosmic_parallax",
+    "finance_business": "kinetic_whip",
+    "history_documentary": "editorial_cutout",
+    "motivation_stoic": "noir_slow_push",
+    "gaming_anime": "bold_vector_pop",
+    "tech_engineering": "cosmic_parallax",
+    "food_lifestyle": "bold_vector_pop",
+    "custom_editorial": "editorial_cutout",
+}
 
 # Strict FFmpeg color-grade allowlist so LLM output can never inject unsafe filter syntax
 SAFE_COLOR_GRADES: dict[str, str] = {
@@ -51,7 +168,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.13,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AndrewMultilingualNeural",
             "speaking_rate": 1.03,
             "pitch": 0.0,
@@ -92,7 +209,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.14,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AndrewMultilingualNeural",
             "speaking_rate": 1.04,
             "pitch": 0.0,
@@ -132,7 +249,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.11,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-ChristopherNeural",
             "speaking_rate": 0.96,
             "pitch": -1.5,
@@ -172,7 +289,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.10,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-ChristopherNeural",
             "speaking_rate": 0.98,
             "pitch": -1.0,
@@ -212,7 +329,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.13,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AvaMultilingualNeural",
             "speaking_rate": 1.03,
             "pitch": 0.0,
@@ -252,7 +369,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.14,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-GuyNeural",
             "speaking_rate": 1.07,
             "pitch": 0.0,
@@ -292,7 +409,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.11,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-GB-RyanNeural",
             "speaking_rate": 0.99,
             "pitch": -0.5,
@@ -332,7 +449,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.09,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-ChristopherNeural",
             "speaking_rate": 0.95,
             "pitch": -2.0,
@@ -372,7 +489,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.16,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-GuyNeural",
             "speaking_rate": 1.08,
             "pitch": 0.5,
@@ -412,7 +529,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.12,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AvaMultilingualNeural",
             "speaking_rate": 1.04,
             "pitch": 0.0,
@@ -452,7 +569,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.09,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AriaNeural",
             "speaking_rate": 1.0,
             "pitch": 0.0,
@@ -492,7 +609,7 @@ ARCHETYPE_BLUEPRINTS: dict[str, dict[str, Any]] = {
             "zoom_intensity": 0.12,
         },
         "voice_profile": {
-            "provider": "edge_tts",
+            "provider": "kokoro_tts",
             "voice_name": "en-US-AndrewMultilingualNeural",
             "speaking_rate": 1.02,
             "pitch": 0.0,
@@ -535,11 +652,21 @@ ARCHETYPE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 
 class NicheRefinementOutput(BaseModel):
     detected_category: str = Field(max_length=80)
-    style_summary: str = Field(max_length=320)
+    style_summary: str = Field(max_length=360)
     target_audience: str = Field(max_length=260)
     editorial_direction: str = Field(max_length=400)
     hook_formula: str = Field(max_length=240)
     visual_style_guide: str = Field(max_length=350)
+    visual_treatment_notes: str = Field(
+        default="",
+        max_length=450,
+        description="Concrete illustration & multi-layer motion-graphics recipe replicating the researched style.",
+    )
+    animation_preset: str = Field(default="editorial_cutout")
+    palette_bg_hex: str = Field(default="#13161E")
+    palette_ink_hex: str = Field(default="#F3F1F8")
+    palette_accent_hex: str = Field(default="#FACC15")
+    palette_secondary_hex: str = Field(default="#38BDF8")
     tone_keywords: str = Field(max_length=140)
     music_mood_query: str = Field(max_length=40)
     avg_scene_duration_sec: float = Field(ge=2.6, le=6.0)
@@ -586,7 +713,12 @@ def build_deterministic_blueprint(
     is_voxel = (arch == "voxel_3d" or "voxel" in low_all) and not is_vox
     base["niche"] = clean_niche
     base["archetype"] = arch
+    base["reference_style"] = (visual_hint or "").strip()
     base["analysis_source"] = "archetype_engine"
+    base["animation_preset"] = DEFAULT_ANIMATION_BY_ARCHETYPE.get(arch, "editorial_cutout")
+    base["palette_colors"] = copy.deepcopy(DEFAULT_PALETTE_BY_ARCHETYPE.get(arch, DEFAULT_PALETTE_BY_ARCHETYPE["custom_editorial"]))
+    base["visual_treatment_notes"] = base["visual_style"]["visual_style_guide"]
+    base["style_sources"] = []
     base["visual_style"]["is_voxel"] = is_voxel
     base["visual_style"]["is_vox"] = is_vox
     if is_voxel and "voxel" not in base["visual_style"]["visual_style_guide"].lower():
@@ -608,9 +740,44 @@ def _sanitize_blueprint(raw: dict[str, Any], fallback_niche: str) -> dict[str, A
         merged["archetype"] = raw["archetype"]
         merged["niche"] = str(raw.get("niche") or fallback_niche).strip()
 
-    for top_key in ("detected_category", "style_summary", "target_audience", "editorial_direction", "hook_formula", "analysis_source"):
+    for top_key in (
+        "detected_category",
+        "style_summary",
+        "target_audience",
+        "editorial_direction",
+        "hook_formula",
+        "reference_style",
+        "visual_treatment_notes",
+        "analysis_source",
+    ):
         if isinstance(raw.get(top_key), str) and raw[top_key].strip():
             merged[top_key] = raw[top_key].strip()[:500]
+
+    if raw.get("animation_preset") in VALID_ANIMATION_PRESETS:
+        merged["animation_preset"] = raw["animation_preset"]
+
+    if isinstance(raw.get("palette_colors"), dict):
+        pal_out = copy.deepcopy(merged.get("palette_colors") or DEFAULT_PALETTE_BY_ARCHETYPE["custom_editorial"])
+        for k in ("bg", "bg_alt", "ink", "ink_alt", "accent", "secondary"):
+            v = raw["palette_colors"].get(k)
+            if isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v):
+                pal_out[k] = v
+        merged["palette_colors"] = pal_out
+
+    if isinstance(raw.get("style_sources"), list):
+        safe_sources = []
+        for src in raw["style_sources"][:8]:
+            if isinstance(src, dict) and src.get("title") and src.get("url"):
+                safe_sources.append(
+                    {
+                        "title": str(src["title"])[:160],
+                        "url": str(src["url"])[:400],
+                        "source": str(src.get("source") or "Web")[:40],
+                        "duration": str(src.get("duration") or "")[:20],
+                        "snippet": str(src.get("snippet") or "")[:360],
+                    }
+                )
+        merged["style_sources"] = safe_sources
 
     p_in = raw.get("pacing_profile") if isinstance(raw.get("pacing_profile"), dict) else {}
     p_out = merged["pacing_profile"]
@@ -683,7 +850,7 @@ def _sanitize_blueprint(raw: dict[str, Any], fallback_niche: str) -> dict[str, A
 
 
 class NicheBlueprintAnalyzer:
-    """Analyzes a user's niche and returns a complete editing, voice, cut, color, SFX, and caption blueprint."""
+    """Researches a requested niche & video style online, then builds a reproducible editing, palette, voice & SFX blueprint."""
 
     def __init__(self, use_mock: bool = False):
         self.use_mock = use_mock
@@ -693,44 +860,87 @@ class NicheBlueprintAnalyzer:
         niche: str,
         description: str = "",
         visual_style_hint: str = "",
+        reference_style: str = "",
     ) -> dict[str, Any]:
-        bp = build_deterministic_blueprint(niche, description=description, visual_hint=visual_style_hint)
+        combined_hint = " ".join(x for x in (reference_style, visual_style_hint) if x and x.strip()).strip()
+        bp = build_deterministic_blueprint(niche, description=description, visual_hint=combined_hint)
+        effective_style = (reference_style or visual_style_hint or niche).strip()
+        bp["reference_style"] = (reference_style or visual_style_hint or "").strip()
+
+        from app.workers.style_researcher import VideoStyleResearcher
+
+        research_bundle: dict[str, Any] = {"sources": [], "summary_text": ""}
+        try:
+            research_bundle = VideoStyleResearcher(use_mock=self.use_mock).research(
+                style_query=effective_style,
+                niche=niche,
+                description=description,
+            )
+            bp["style_sources"] = research_bundle.get("sources") or []
+        except Exception as exc:
+            logger.info("Online video-style research skipped cleanly: %s", exc)
+
         if self.use_mock:
-            return bp
+            if bp.get("style_sources"):
+                bp["analysis_source"] = "mock_online_style_research"
+            return _sanitize_blueprint(bp, fallback_niche=niche)
 
         try:
             llm = get_llm_provider(use_mock=False)
             if llm.is_mock:
-                return bp
+                return _sanitize_blueprint(bp, fallback_niche=niche)
+            sources_ctx = research_bundle.get("summary_text") or "No external articles retrieved."
             prompt = (
-                f"Analyze this YouTube Shorts niche and tailor the most intriguing, high-retention editing style for it.\n"
-                f"Niche: {niche}\n"
-                f"Creator vision: {description or 'Not provided'}\n"
-                f"Visual hint: {visual_style_hint or 'Auto-detect'}\n"
-                f"Matched baseline archetype: {bp['archetype']} ({bp['detected_category']})\n"
-                f"Is 3D Voxel requested: {bp['visual_style']['is_voxel']}\n\n"
-                f"Return JSON matching NicheRefinementOutput. Keep visual_style_guide suitable for 9:16 vertical framing "
-                f"(mention 'no text, no watermarks'). Keep music_mood_query strictly 2 words suitable for Openverse search. "
-                f"cut_style must be one of {sorted(VALID_CUT_STYLES)}. sfx_palette must be one of {sorted(VALID_SFX_PALETTES)}."
+                f"Research & replicate the exact video aesthetic, animation motion, pacing, color palette, typography, "
+                f"and editing style requested by the creator.\n"
+                f"Channel Niche: {niche}\n"
+                f"Requested Reference Video / Editing Style: {effective_style}\n"
+                f"Creator Vision: {description or 'Not provided'}\n"
+                f"Baseline Archetype: {bp['archetype']} ({bp['detected_category']})\n\n"
+                f"LIVE ONLINE STYLE RESEARCH FINDINGS:\n{sources_ctx}\n\n"
+                f"Return JSON matching NicheRefinementOutput so our multi-layer SVG/motion-graphics animator & FFmpeg editor replicate this exact style:\n"
+                f"- animation_preset MUST be one of {sorted(VALID_ANIMATION_PRESETS)}.\n"
+                f"- cut_style MUST be one of {sorted(VALID_CUT_STYLES)}.\n"
+                f"- sfx_palette MUST be one of {sorted(VALID_SFX_PALETTES)}.\n"
+                f"- palette_bg_hex, palette_ink_hex, palette_accent_hex, palette_secondary_hex MUST be valid 6-digit hex colors (#RRGGBB) matching that researched style.\n"
+                f"- visual_treatment_notes: concrete instructions telling our vector/motion artist EXACTLY how to illustrate & animate scenes like {effective_style}.\n"
+                f"- Keep music_mood_query strictly 2 words suitable for Openverse search."
             )
             res = llm.generate(
                 prompt=prompt,
                 system_instruction=(
-                    "You are a viral YouTube Shorts creative director who studies niche editing styles, "
-                    "pacing, cut rhythms, voice delivery, and retention hooks."
+                    "You are a viral YouTube Shorts creative director who studies creator editing breakdowns online "
+                    "and translates them into concrete multi-layer motion graphics, color palettes, cut rhythms, and sound design."
                 ),
                 response_schema=NicheRefinementOutput,
             )
             refined = res.parsed_json if isinstance(res.parsed_json, dict) else {}
             if isinstance(refined, dict) and refined:
                 bp["detected_category"] = str(refined.get("detected_category") or bp["detected_category"])[:80]
-                bp["style_summary"] = str(refined.get("style_summary") or bp["style_summary"])[:320]
+                bp["style_summary"] = str(refined.get("style_summary") or bp["style_summary"])[:360]
                 bp["target_audience"] = str(refined.get("target_audience") or bp["target_audience"])[:260]
                 bp["editorial_direction"] = str(refined.get("editorial_direction") or bp["editorial_direction"])[:400]
                 bp["hook_formula"] = str(refined.get("hook_formula") or bp["hook_formula"])[:240]
                 bp["visual_style"]["visual_style_guide"] = str(
                     refined.get("visual_style_guide") or bp["visual_style"]["visual_style_guide"]
                 )[:400]
+                if isinstance(refined.get("visual_treatment_notes"), str) and refined["visual_treatment_notes"].strip():
+                    bp["visual_treatment_notes"] = refined["visual_treatment_notes"].strip()[:450]
+                if refined.get("animation_preset") in VALID_ANIMATION_PRESETS:
+                    bp["animation_preset"] = refined["animation_preset"]
+                pal = dict(bp.get("palette_colors") or {})
+                for p_src, p_dst in (
+                    ("palette_bg_hex", "bg"),
+                    ("palette_ink_hex", "ink"),
+                    ("palette_accent_hex", "accent"),
+                    ("palette_secondary_hex", "secondary"),
+                ):
+                    hex_val = refined.get(p_src)
+                    if isinstance(hex_val, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", hex_val):
+                        pal[p_dst] = hex_val
+                bp["palette_colors"] = pal
+                if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(pal.get("accent") or "")):
+                    bp["visual_style"]["progress_bar_hex"] = pal["accent"]
                 bp["voice_profile"]["tone_keywords"] = str(
                     refined.get("tone_keywords") or bp["voice_profile"]["tone_keywords"]
                 )[:140]
@@ -754,9 +964,9 @@ class NicheBlueprintAnalyzer:
                     bp["audio_and_sfx"]["music_mood_query"] = " ".join(
                         refined["music_mood_query"].strip().split()[:3]
                     )
-                bp["analysis_source"] = "ai_refined"
+                bp["analysis_source"] = "online_researched" if bp.get("style_sources") else "ai_refined"
         except Exception as exc:
-            logger.info("Niche blueprint LLM refinement skipped, using archetype engine: %s", exc)
+            logger.info("Niche blueprint LLM refinement skipped, using researched/archetype engine: %s", exc)
 
         return _sanitize_blueprint(bp, fallback_niche=niche)
 

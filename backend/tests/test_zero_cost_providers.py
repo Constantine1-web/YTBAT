@@ -44,6 +44,7 @@ def test_edge_tts_voice_mapping_and_zero_cost_audio_worker(db_session, seeded_ch
         database_url=test_settings.database_url,
         local_media_directory=test_settings.local_media_directory,
         voice_provider="edge_tts",
+        kokoro_enabled=False,
         edge_tts_enabled=True,
         google_cloud_tts_enabled=False,
         allow_paid_api_calls=False,
@@ -64,7 +65,7 @@ def test_edge_tts_voice_mapping_and_zero_cost_audio_worker(db_session, seeded_ch
     ResearchWorker(db_session, use_mock=True).run(prod)
     script = ScriptwriterWorker(db_session, use_mock=True).generate_script(prod, seeded_channel)
 
-    monkeypatch.setattr("app.workers.audio_worker.get_voice_provider", lambda settings=None, use_mock=False: voice_provider)
+    monkeypatch.setattr("app.workers.audio_worker.get_voice_provider", lambda *a, **kw: voice_provider)
     monkeypatch.setattr(AudioWorker, "select_licensed_music", lambda self, uid: None)
     monkeypatch.setattr("app.workers.music_fetcher.RoyaltyFreeMusicFetcher.fetch_best_for_production", lambda *a, **kw: None)
     asset = AudioWorker(db_session, settings=cfg, use_mock=False).generate_narration(prod, seeded_channel, script)
@@ -167,7 +168,9 @@ def test_free_media_fallback_runs_at_zero_cost_when_paid_generation_disabled(
     monkeypatch.setattr(FreeMediaProvider, "fetch_visual_for_scene", _mock_fetch)
     asset = VideoGenerationWorker(db_session, settings=free_cfg, use_mock=False).generate_scene_asset(prod, scene)
     assert asset.provider == "openverse"
-    assert asset.asset_type == "scene_image"
+    # Scene visual_type='ai_video' automatically upgrades fetched stills into animated MP4 clips!
+    assert asset.asset_type == "scene_video"
+    assert asset.mime_type == "video/mp4"
     rights = db_session.get(AssetRights, asset.rights_id)
     assert rights is not None and rights.commercial_use_allowed is True
     assert "National Archives" in (prod.proposed_youtube_description or "")

@@ -50,6 +50,30 @@ export function YouTubeConnectionBar({
     );
   }
 
+  if (conn.needs_reauth) {
+    return (
+      <section className="studio-card p-4 border-[#F0BD70]/40 bg-[#F0BD70]/10 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-9 w-9 rounded-[8px] bg-[#F0BD70]/15 border border-[#F0BD70]/30 flex items-center justify-center text-[#F0BD70] shrink-0">
+            <Youtube className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-studio-text">
+              Reconnect YouTube ({conn.channel_title || conn.channel_id})
+            </div>
+            <p className="text-[12px] text-studio-muted">
+              {conn.auth_error ||
+                "Your Google OAuth refresh token expired (7-day Testing mode limit). Reconnect in one click before uploading."}
+            </p>
+          </div>
+        </div>
+        <Button variant="primary" size="sm" onClick={onConnect} icon={<Youtube className="h-3.5 w-3.5" />}>
+          Reconnect YouTube
+        </Button>
+      </section>
+    );
+  }
+
   return (
     <section className="studio-card p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">

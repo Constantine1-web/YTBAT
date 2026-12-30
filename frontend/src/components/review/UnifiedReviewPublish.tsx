@@ -67,7 +67,7 @@ export function UnifiedReviewPublish({
       })
       .catch(() => null);
     apiRequest<PeakSlot[]>("/api/v1/analytics/peak-slots?count=4").then(setPeakSlots).catch(() => null);
-    apiRequest<Record<string, any>>("/api/v1/youtube/connection")
+    apiRequest<Record<string, any>>("/api/v1/youtube/connection?verify=true")
       .then((data) => {
         setConn(data);
         if (data?.latest_analysis) setAnalysis(data.latest_analysis);

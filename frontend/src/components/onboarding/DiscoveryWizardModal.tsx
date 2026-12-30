@@ -124,7 +124,16 @@ export function DiscoveryWizardModal({
   const [niche, setNiche] = useState("");
   const [editorialDirection, setEditorialDirection] = useState("");
   const [targetAudience, setTargetAudience] = useState("");
+const REFERENCE_STYLE_CHIPS = [
+  "Vox Investigative Explainers",
+  "Kurzgesagt Flat Vector",
+  "Johnny Harris Map Storytelling",
+  "MagnatesMedia Dark Finance",
+  "3D Voxel Diorama",
+];
+
   const [visualStyleId, setVisualStyleId] = useState("vox");
+  const [referenceStyle, setReferenceStyle] = useState("Vox Investigative Explainers");
   const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
   const [voiceTone, setVoiceTone] = useState("clear, engaging, punchy");
   const [durationSec, setDurationSec] = useState(55);
@@ -167,6 +176,7 @@ export function DiscoveryWizardModal({
     setEditorialDirection(tpl.description);
     setTargetAudience(tpl.audience);
     setVisualStyleId(tpl.style);
+    setReferenceStyle(tpl.label);
     setVoiceTone(tpl.tone);
     if (!channelName.trim()) {
       setChannelName(tpl.label.replace(/^Vox /, "Vox Explain · "));
@@ -198,10 +208,11 @@ export function DiscoveryWizardModal({
           niche: niche.trim(),
           description: editorialDirection.trim(),
           visual_style_hint: visualStyleId === "vox" ? "vox animation" : "",
+          reference_style: referenceStyle.trim(),
         }),
       });
       applyBlueprintFields(res.blueprint);
-      showToast(`Detected "${res.blueprint.detected_category}" — editing style, cuts & voice matched.`, "success");
+      showToast(`Researched & matched "${res.blueprint.detected_category}" — editing style, cuts & palette updated.`, "success");
       if (advanceToStep2) setStep(2);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Could not analyze niche.", "error");
@@ -409,6 +420,40 @@ export function DiscoveryWizardModal({
                 placeholder="e.g. Vox-style investigative explainers about borders, tech & history"
                 className="studio-input"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-medium text-studio-muted">
+                Video / Editing Style to Research Online (optional)
+              </label>
+              <input
+                value={referenceStyle}
+                onChange={(e) => {
+                  setReferenceStyle(e.target.value);
+                  setBlueprint(null);
+                }}
+                placeholder="e.g. Kurzgesagt, Vox Darkroom, Johnny Harris Maps, MagnatesMedia..."
+                className="studio-input"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {REFERENCE_STYLE_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setReferenceStyle(chip);
+                      setBlueprint(null);
+                    }}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
+                      referenceStyle === chip
+                        ? "border-[#2CE5A0]/50 bg-[#2CE5A0]/15 text-[#2CE5A0]"
+                        : "border-[#242429] bg-[#141417] text-studio-muted hover:text-studio-text"
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {blueprint && <NicheBlueprintCard blueprint={blueprint} />}

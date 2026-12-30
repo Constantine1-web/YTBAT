@@ -239,13 +239,14 @@ def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
         return False
 
 
-def build_vox_callout_filter(headline: str, font_file: str, y_top: int = 235) -> str:
-    """Animated left-to-right Vox yellow (#FACC15) highlighter wipe behind bold journalistic headline."""
+def build_vox_callout_filter(headline: str, font_file: str, y_top: int = 235, accent_hex: str = "#FACC15") -> str:
+    """Animated left-to-right editorial highlighter wipe behind bold journalistic headline."""
     clean_callout = textwrap.shorten(headline.strip().upper(), width=30, placeholder="...")
     f_esc = font_file.replace(":", "\\:")
     t_esc = _escape_drawtext(clean_callout)
+    box_hex = accent_hex if (accent_hex and accent_hex.startswith("#") and len(accent_hex) == 7) else "#FACC15"
     return (
-        f",drawbox=x=90:y={y_top}:w='min(900,max(24,900*min(1,t/0.35)))':h=92:color=#FACC15@0.96:t=fill"
+        f",drawbox=x=90:y={y_top}:w='min(900,max(24,900*min(1,t/0.35)))':h=92:color={box_hex}@0.96:t=fill"
         f",drawbox=x=90:y={y_top}:w=10:h=92:color=#111111@0.95:t=fill"
         f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=#111111:"
         f"fontsize=38:x=(w-text_w)/2:y={y_top + 27}:alpha='min(1,max(0,(t-0.08)/0.20))'"
@@ -509,6 +510,7 @@ class EditingWorker:
         scene_index: int,
         zoom_intensity: float = 0.12,
         vox_mode: bool = False,
+        accent_hex: str = "#FACC15",
         fallback_real_assets: list[tuple[MediaAsset, Path]] | None = None,
     ) -> tuple[Path, float]:
         """Normalize each scene asset into a 1080x1920 30fps H.264 clip with Vox/Ken Burns motion & zero blank frames."""
@@ -545,14 +547,15 @@ class EditingWorker:
         is_fallback_card = asset is not None and asset.provider == "ffmpeg_editorial"
         if not is_fallback_card and scene.on_screen_text and scene.on_screen_text.strip() and font_file:
             if vox_mode:
-                callout_filter = build_vox_callout_filter(scene.on_screen_text, font_file, y_top=245)
+                callout_filter = build_vox_callout_filter(scene.on_screen_text, font_file, y_top=245, accent_hex=accent_hex)
             else:
                 clean_callout = textwrap.shorten(scene.on_screen_text.strip().upper(), width=34, placeholder="...")
                 f_esc = font_file.replace(":", "\\:")
                 t_esc = _escape_drawtext(clean_callout)
+                box_hex = accent_hex if (accent_hex and accent_hex.startswith("#") and len(accent_hex) == 7) else "#ef4444"
                 callout_filter = (
                     f",drawbox=x=90:y=250:w=900:h=86:color=black@0.58:t=fill"
-                    f",drawbox=x=90:y=250:w=8:h=86:color=#ef4444@0.92:t=fill"
+                    f",drawbox=x=90:y=250:w=8:h=86:color={box_hex}@0.92:t=fill"
                     f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=white:"
                     f"fontsize=38:borderw=2:bordercolor=black:x=(w-text_w)/2:y=274"
                 )
@@ -631,14 +634,15 @@ class EditingWorker:
             return clip_out, actual_dur
 
         if is_valid_video:
-            # Skip opening 0.8s on longer archival footage to avoid black head frames; loop if shorter than target scene
+            # Skip opening 0.8s ONLY on external long stock footage; AI-animated scene_video clips start cleanly at t=0.0s!
             src_vid_dur = self._safe_probe_duration(src_path, dur)
-            ss_offset = 0.8 if src_vid_dur > dur + 2.0 else 0.0
+            ss_offset = 0.8 if (asset is not None and asset.asset_type == "stock_video" and src_vid_dur > dur + 2.0) else 0.0
+            is_ai_animated = asset is not None and asset.asset_type == "scene_video"
+            stream_args = (["-stream_loop", "-1"] if (not is_ai_animated or src_vid_dur + 0.15 < dur) else [])
             cmd = [
                 ffmpeg,
                 "-y",
-                "-stream_loop",
-                "-1",
+                *stream_args,
                 *(["-ss", f"{ss_offset:.2f}"] if ss_offset > 0 else []),
                 "-i",
                 str(src_path),
@@ -912,6 +916,7 @@ class EditingWorker:
                         scene_index=idx,
                         zoom_intensity=niche_zoom,
                         vox_mode=niche_is_vox,
+                        accent_hex=niche_progress_hex,
                         fallback_real_assets=fallback_real_assets,
                     )
                     clips.append(clip_path)

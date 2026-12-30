@@ -178,21 +178,135 @@ def get_image_provider(
     return GeminiImageProvider(model_name=model_name, settings=cfg)
 
 
+class ResilientVoiceProvider:
+    """Tries configured primary free expressive voice engine and fails over safely if unavailable or quota-limited."""
+
+    is_mock = False
+
+    def __init__(self, providers: list[VoiceProvider]):
+        if not providers:
+            raise ValueError("ResilientVoiceProvider requires at least one VoiceProvider.")
+        self.providers = providers
+        self.provider_name = providers[0].provider_name
+        self.model_name = providers[0].model_name
+
+    def synthesize(
+        self,
+        text: str,
+        voice_name: str = "am_michael",
+        speaking_rate: float = 1.0,
+        pitch: float = 0.0,
+    ):
+        last_exc: Exception | None = None
+        for idx, prov in enumerate(self.providers):
+            try:
+                res = prov.synthesize(
+                    text=text,
+                    voice_name=voice_name,
+                    speaking_rate=speaking_rate,
+                    pitch=pitch,
+                )
+                self.provider_name = res.provider or prov.provider_name
+                self.model_name = res.model or prov.model_name
+                return res
+            except Exception as exc:
+                last_exc = exc
+                if idx < len(self.providers) - 1:
+                    logger.warning(
+                        "Voice provider '%s' failed (%s); falling back to '%s'.",
+                        prov.provider_name,
+                        exc,
+                        self.providers[idx + 1].provider_name,
+                    )
+        assert last_exc is not None
+        raise last_exc
+
+
 def get_voice_provider(
     settings: Settings | None = None,
     use_mock: bool = False,
     tts_enabled_override: bool | None = None,
+    provider_override: str | None = None,
+    db: Any = None,
+    owner_user_id: Any = None,
 ) -> VoiceProvider:
     if use_mock:
         return MockVoiceProvider()
     cfg = settings or get_settings()
-    if cfg.voice_provider == "edge_tts" and cfg.edge_tts_enabled:
-        from app.providers.voice_edge import EdgeTTSProvider
+    chosen = (provider_override or cfg.voice_provider or "kokoro_tts").strip().lower()
 
-        return EdgeTTSProvider(settings=cfg)
+    if chosen == "google_cloud_tts":
+        tts_enabled = cfg.google_cloud_tts_enabled if tts_enabled_override is None else tts_enabled_override
+        if not tts_enabled:
+            raise PaidIntegrationDisabledError("google_cloud_tts (GOOGLE_CLOUD_TTS_ENABLED=false)")
+        from app.providers.image_gemini import GoogleCloudTTSProvider
+
+        return GoogleCloudTTSProvider(settings=cfg)
+
+    chain: list[VoiceProvider] = []
+    from app.providers.cloudflare_creds import get_cloudflare_credentials, get_elevenlabs_api_key
+
+    cf = get_cloudflare_credentials(db, owner_user_id, cfg) if (db and owner_user_id) else {
+        "account_id": cfg.cloudflare_account_id,
+        "ai_api_token": cfg.cloudflare_ai_api_token,
+    }
+    el_key = get_elevenlabs_api_key(db, owner_user_id, cfg) if (db and owner_user_id) else cfg.elevenlabs_api_key
+
+    def _add_kokoro():
+        if cfg.kokoro_enabled:
+            from app.providers.voice_kokoro import KokoroTTSProvider
+
+            chain.append(KokoroTTSProvider(settings=cfg))
+
+    def _add_aura():
+        if cf.get("account_id") and cf.get("ai_api_token"):
+            from app.providers.voice_cloudflare import CloudflareAuraTTSProvider
+
+            aura = CloudflareAuraTTSProvider(
+                settings=cfg,
+                account_id_override=cf["account_id"],
+                api_token_override=cf["ai_api_token"],
+            )
+            if aura.is_configured:
+                chain.append(aura)
+
+    def _add_elevenlabs():
+        if el_key:
+            from app.providers.voice_elevenlabs import ElevenLabsFreeTTSProvider
+
+            chain.append(ElevenLabsFreeTTSProvider(settings=cfg, api_key_override=el_key))
+
+    def _add_edge():
+        if cfg.edge_tts_enabled:
+            from app.providers.voice_edge import EdgeTTSProvider
+
+            chain.append(EdgeTTSProvider(settings=cfg))
+
+    if chosen == "elevenlabs_free":
+        _add_elevenlabs()
+        _add_kokoro()
+        _add_aura()
+        _add_edge()
+    elif chosen == "cloudflare_aura":
+        _add_aura()
+        _add_kokoro()
+        _add_edge()
+    elif chosen == "edge_tts":
+        _add_edge()
+        _add_kokoro()
+    else:  # default: kokoro_tts unlimited expressive open-weight voice -> Cloudflare Aura -> Edge TTS
+        _add_kokoro()
+        _add_aura()
+        _add_edge()
+
+    if len(chain) == 1:
+        return chain[0]
+    if len(chain) > 1:
+        return ResilientVoiceProvider(chain)
+
     tts_enabled = cfg.google_cloud_tts_enabled if tts_enabled_override is None else tts_enabled_override
     if not tts_enabled:
-        raise PaidIntegrationDisabledError("google_cloud_tts (GOOGLE_CLOUD_TTS_ENABLED=false)")
+        raise PaidIntegrationDisabledError("google_cloud_tts (all free voice providers disabled)")
     from app.providers.image_gemini import GoogleCloudTTSProvider
 
     return GoogleCloudTTSProvider(settings=cfg)

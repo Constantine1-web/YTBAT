@@ -111,29 +111,34 @@ class VisualDirectorWorker:
             voxel_mode = (not vox_mode) and (is_voxel_channel(channel) or bool(blueprint["visual_style"].get("is_voxel")))
             if vox_mode:
                 visual_directive = (
-                    "3. VOX INVESTIGATIVE EXPLAINER MODE (100% ORIGINAL ART — NO STOCK): Every scene MUST describe a concrete, "
-                    "custom-drawn original illustration, cutaway diagram, editorial map, comparative chart, or stylized visual metaphor "
-                    "to CREATE specifically for that spoken narration line (never ask for stock photos or blank text cards!). "
-                    "Cycle visual_type across ['motion_graphic', 'animated_map', 'data_viz', 'historical_illustration', 'ai_image'] "
-                    "so consecutive scenes feel varied and dynamic. Include a punchy 2-5 word journalistic on_screen_text callout "
-                    "on key beats (our FFmpeg engine animates it as a Vox yellow highlighter strip above the safe-zone artwork)."
+                    "3. VOX INVESTIGATIVE EXPLAINER MODE (100% ORIGINAL ANIMATED MOTION — NO STOCK): Every scene MUST describe a concrete, "
+                    "multi-layer custom animated illustration, cutaway diagram, editorial map, comparative chart, or stylized visual metaphor "
+                    "for that exact spoken narration line. Cycle visual_type across ['motion_graphic', 'animated_map', 'data_viz', "
+                    "'historical_illustration', 'ai_video'] so every scene renders as a lively animated clip with varied treatments. "
+                    "Include a punchy 2-5 word journalistic on_screen_text callout on key beats."
                 )
             elif voxel_mode:
                 visual_directive = (
                     "3. VOXEL ANIMATION MODE: This channel produces 3D VOXEL ANIMATED Shorts. "
-                    "Set visual_type='ai_image' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
+                    "Set visual_type='ai_video' for EVERY scene and craft every generation_prompt as a vivid 3D isometric voxel art diorama "
                     "(crisp cubic blocks, stylized miniature lighting, expressive voxel characters/props, center-framed 9:16 composition, no text, no watermarks)."
                 )
             else:
+                ref_style_note = (
+                    f" Replicate aesthetic '{blueprint.get('reference_style') or blueprint.get('detected_category')}' "
+                    f"({blueprint.get('visual_treatment_notes') or ''})."
+                )
                 visual_directive = (
-                    f"3. VISUAL DIVERSITY (100% ORIGINAL ART): Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style, "
-                    "and describe concrete, original visual scenes, diagrams, maps, or illustrations to generate specifically for each narration line."
+                    f"3. VISUAL DIVERSITY (100% ORIGINAL ANIMATED SCENES): Mix visual_type values across {sorted(SUPPORTED_VISUAL_TYPES)} rather than repeating one style,"
+                    f" and describe concrete multi-layer animated scenes, diagrams, maps, or illustrations to generate specifically for each narration line.{ref_style_note}"
                 )
 
             prompt = (
                 f"TASK: storyboard scenes\n"
                 f"Detected Niche Style: {blueprint['detected_category']} ({cut_style}, ~{avg_scene_sec:.1f}s/cut)\n"
-                f"Style Summary: {blueprint['style_summary']}\n"
+                f"Reference Style to Replicate: {blueprint.get('reference_style') or blueprint['detected_category']}\n"
+                f"Animation Style Spec: {blueprint.get('visual_treatment_notes') or blueprint['style_summary']}\n"
+                f"Style Palette: {json.dumps(blueprint.get('palette_colors') or {})}\n"
                 f"Channel Visual Style Guide: {channel.visual_style_guide or blueprint['visual_style']['visual_style_guide']}\n"
                 f"Channel Brand Colors: {json.dumps(channel.brand_colors or {})}\n"
                 f"Topic: {production.working_topic}\n"

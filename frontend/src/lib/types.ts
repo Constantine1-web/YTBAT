@@ -174,6 +174,14 @@ export interface PipelineProgress {
   steps: PipelineProgressStep[];
 }
 
+export interface NicheStyleSource {
+  title: string;
+  url: string;
+  source: string;
+  duration?: string;
+  snippet?: string;
+}
+
 export interface NicheBlueprint {
   niche: string;
   archetype: string;
@@ -182,6 +190,11 @@ export interface NicheBlueprint {
   target_audience: string;
   editorial_direction: string;
   hook_formula: string;
+  reference_style?: string;
+  animation_preset?: string;
+  palette_colors?: Record<string, string>;
+  visual_treatment_notes?: string;
+  style_sources?: NicheStyleSource[];
   analysis_source?: string;
   pacing_profile: {
     avg_scene_duration_sec: number;

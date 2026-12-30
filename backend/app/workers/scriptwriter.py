@@ -123,11 +123,15 @@ class ScriptwriterWorker:
 
             blueprint = get_channel_niche_blueprint(channel)
             pacing = blueprint["pacing_profile"]
+            style_refs = ", ".join(s.get("title", "") for s in (blueprint.get("style_sources") or [])[:3] if s.get("title"))
             niche_block = (
                 f"NICHE STYLE & HOOK BLUEPRINT:\n"
                 f"- Detected Niche Archetype: {blueprint['detected_category']}\n"
+                f"- Reference Video Style to Replicate: {blueprint.get('reference_style') or blueprint['detected_category']}\n"
                 f"- Style Summary: {blueprint['style_summary']}\n"
-                f"- Opening Hook Formula (match this exact cadence): {blueprint['hook_formula']}\n"
+                f"- Visual & Narrative Recipe: {blueprint.get('visual_treatment_notes') or blueprint['style_summary']}\n"
+                + (f"- Researched Online References: {style_refs}\n" if style_refs else "")
+                + f"- Opening Hook Formula (match this exact cadence): {blueprint['hook_formula']}\n"
                 f"- Target Rhythm: ~{pacing['avg_scene_duration_sec']}s per visual cut ({pacing['cut_style']})\n"
                 f"- Tone Keywords: {blueprint['voice_profile']['tone_keywords']}\n"
                 f"- Preferred Music Mood: {blueprint['audio_and_sfx']['music_mood_query']}\n\n"

@@ -52,6 +52,9 @@ export function AuthorizedVideo({
   className,
   videoRef,
   controls = true,
+  muted = false,
+  playsInline = false,
+  preload = "metadata",
   onTimeUpdate,
   onLoadedMetadata,
   onPlay,
@@ -62,6 +65,9 @@ export function AuthorizedVideo({
   className?: string;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   controls?: boolean;
+  muted?: boolean;
+  playsInline?: boolean;
+  preload?: "none" | "metadata" | "auto";
   onTimeUpdate?: React.ReactEventHandler<HTMLVideoElement>;
   onLoadedMetadata?: React.ReactEventHandler<HTMLVideoElement>;
   onPlay?: React.ReactEventHandler<HTMLVideoElement>;
@@ -80,6 +86,9 @@ export function AuthorizedVideo({
     <video
       ref={videoRef}
       controls={controls}
+      muted={muted}
+      playsInline={playsInline}
+      preload={preload}
       className={className}
       src={src}
       onTimeUpdate={onTimeUpdate}

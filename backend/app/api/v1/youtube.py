@@ -30,6 +30,7 @@ class PublishRequest(BaseModel):
 
 @router.get("/connection")
 def get_youtube_connection(
+    verify: bool = False,
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -42,13 +43,32 @@ def get_youtube_connection(
     if cred is None:
         return {
             "connected": False,
+            "needs_reauth": False,
+            "auth_error": None,
             "channel_id": None,
             "channel_title": None,
             "scopes": [],
             "latest_analysis": None,
         }
+
+    needs_reauth = False
+    auth_error: str | None = None
+    if verify:
+        try:
+            YouTubeOAuthManager(db).get_credentials(owner.user_id, force_refresh=True)
+        except Exception as exc:
+            needs_reauth = True
+            auth_error = (
+                "YouTube OAuth refresh token expired or was revoked (common every 7 days in Testing mode). "
+                "Click Reconnect YouTube to authorize again."
+                if "invalid_grant" in str(exc).lower()
+                else str(exc)[:220]
+            )
+
     return {
         "connected": True,
+        "needs_reauth": needs_reauth,
+        "auth_error": auth_error,
         "channel_id": cred.channel_id,
         "channel_title": cred.channel_title,
         "scopes": cred.scopes,

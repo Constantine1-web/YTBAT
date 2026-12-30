@@ -118,3 +118,30 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 export function getMediaAssetUrl(assetId: string): string {
   return `${API_BASE}/api/v1/assets/${assetId}/download`;
 }
+
+export async function apiRequestBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  const token = await getAccessToken();
+  const headers = new Headers(init.headers || {});
+  if (!headers.has("Content-Type") && !(init.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const p = await res.json();
+      if (typeof p?.detail === "string") msg = p.detail;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(msg, res.status);
+  }
+  return res.blob();
+}

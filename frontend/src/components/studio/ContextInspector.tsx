@@ -11,7 +11,7 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import { AuthorizedAudio, AuthorizedImage } from "@/components/media/AuthorizedMedia";
+import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/media/AuthorizedMedia";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { formatShortTime, getMusicLicenseInfo } from "@/lib/status";
@@ -202,9 +202,18 @@ export function ContextInspector({
                   </div>
                 </div>
 
-                {selectedScene.selected_asset_id &&
-                  selectedScene.asset_type !== "scene_video" &&
-                  selectedScene.asset_type !== "stock_video" && (
+                {selectedScene.selected_asset_id && (
+                  selectedScene.asset_type === "scene_video" || selectedScene.asset_type === "stock_video" ? (
+                    <div className="h-36 rounded-[8px] overflow-hidden border border-studio-border bg-black">
+                      <AuthorizedVideo
+                        assetId={selectedScene.selected_asset_id}
+                        controls
+                        muted
+                        playsInline
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : (
                     <div className="h-32 rounded-[8px] overflow-hidden border border-studio-border bg-studio-bg">
                       <AuthorizedImage
                         assetId={selectedScene.selected_asset_id}
@@ -212,7 +221,8 @@ export function ContextInspector({
                         className="w-full h-full object-cover"
                       />
                     </div>
-                  )}
+                  )
+                )}
 
                 {selectedScene.narration_segment && (
                   <div className="studio-subcard p-3 text-[12px] text-studio-muted leading-relaxed">

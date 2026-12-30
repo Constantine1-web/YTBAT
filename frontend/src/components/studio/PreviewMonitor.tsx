@@ -158,10 +158,13 @@ export function PreviewMonitor({
                 assetId={selectedScene.selected_asset_id}
                 videoRef={videoRef}
                 controls={false}
+                playsInline
+                onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget.duration || 0)}
+                onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime, e.currentTarget.duration || 0)}
                 onPlay={() => onPlayStateChange(true)}
                 onPause={() => onPlayStateChange(false)}
                 onEnded={() => onPlayStateChange(false)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain bg-black"
               />
             ) : (
               <AuthorizedImage

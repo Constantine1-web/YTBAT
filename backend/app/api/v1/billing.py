@@ -5,6 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -216,6 +217,16 @@ def reset_llm_cooldowns(
     return {"reset": True, "pool": get_llm_pool_status()}
 
 
+class CloudflareConfigRequest(BaseModel):
+    account_id: str = Field(min_length=6, max_length=128)
+    ai_api_token: str | None = Field(default=None, max_length=300)
+    r2_access_key_id: str | None = Field(default=None, max_length=200)
+    r2_secret_access_key: str | None = Field(default=None, max_length=300)
+    r2_bucket_name: str | None = Field(default=None, max_length=128)
+    r2_public_base_url: str | None = Field(default=None, max_length=300)
+    verify_flux: bool = True
+
+
 @router.get("/visual-engine")
 def read_visual_engine_status(
     owner: AuthenticatedOwner = Depends(get_current_owner),
@@ -223,29 +234,39 @@ def read_visual_engine_status(
 ) -> dict:
     """Inspect active zero-stock original AI visual engines and optional free-tier raster providers."""
     from app.config import get_settings
+    from app.providers.cloudflare_creds import get_cloudflare_credentials
 
     settings = get_settings()
     budget = CostEngine(db).get_or_create_budget_settings(owner.user_id)
-    cf_ready = bool(settings.cloudflare_account_id.strip() and settings.cloudflare_ai_api_token.strip())
+    cf = get_cloudflare_credentials(db, owner.user_id, settings)
+    cf_ready = bool(cf["account_id"] and cf["ai_api_token"])
+    r2_ready = bool(cf["account_id"] and cf["r2_access_key_id"] and cf["r2_secret_access_key"] and cf["r2_bucket_name"])
     hf_ready = bool(settings.huggingface_api_key.strip())
     paid_img_ready = bool(budget.image_generation_enabled and budget.allow_paid_api_calls)
 
     return {
         "original_visuals_only": bool(settings.original_visuals_only),
+        "cloudflare": {
+            "account_id_masked": f"...{cf['account_id'][-6:]}" if len(cf["account_id"]) > 6 else "",
+            "ai_configured": cf_ready,
+            "r2_configured": r2_ready,
+            "r2_bucket_name": cf["r2_bucket_name"],
+            "source": cf["source"],
+        },
         "engines": [
             {
                 "id": "gemini_vox_svg",
-                "name": "Gemini Vox SVG Illustrator",
+                "name": "3-Layer Animated Motion Graphics (Gemini)",
                 "cost_label": "$0.00 · Active",
                 "status": "active" if settings.ai_svg_illustration_enabled else "disabled",
-                "description": "Authors bespoke 1080×1920 vector editorial diagrams, maps, charts & scenes matched to every spoken line and rasterized locally via FFmpeg librsvg.",
+                "description": "Generates bespoke 3-layer 1080×1920 scenes animated into real 30fps MP4 clips with parallax & timed callout reveals.",
             },
             {
                 "id": "cloudflare_flux",
                 "name": "Cloudflare Workers AI (FLUX.1-schnell)",
                 "cost_label": "$0.00 · No card (10k neurons/day)",
                 "status": "configured" if cf_ready else "optional_free_no_card",
-                "description": "Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_API_TOKEN for crisp raster AI illustrations on non-diagram scenes (~150+ images/day free).",
+                "description": "Connect Cloudflare Account ID & Workers AI token for painterly FLUX illustrations animated into MP4 scenes (~150+ images/day free).",
             },
             {
                 "id": "huggingface_flux",
@@ -263,3 +284,179 @@ def read_visual_engine_status(
             },
         ],
     }
+
+
+@router.post("/cloudflare/configure")
+def configure_cloudflare_integration(
+    payload: CloudflareConfigRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Encrypt & store Cloudflare Workers AI (FLUX.1-schnell) and optional R2 credentials with optional live check."""
+    from app.config import get_settings
+    from app.providers.cloudflare_creds import get_cloudflare_credentials, save_cloudflare_credentials
+    from app.providers.original_visuals import CloudflareFluxGenerator
+
+    settings = get_settings()
+    saved = save_cloudflare_credentials(
+        db,
+        owner.user_id,
+        account_id=payload.account_id,
+        ai_api_token=payload.ai_api_token,
+        r2_access_key_id=payload.r2_access_key_id,
+        r2_secret_access_key=payload.r2_secret_access_key,
+        r2_bucket_name=payload.r2_bucket_name,
+        r2_public_base_url=payload.r2_public_base_url,
+        settings=settings,
+    )
+    verified = False
+    verify_detail = "Saved encrypted credentials."
+    if payload.verify_flux and saved["ai_configured"]:
+        creds = get_cloudflare_credentials(db, owner.user_id, settings)
+        try:
+            res = CloudflareFluxGenerator(
+                settings=settings,
+                account_id_override=creds["account_id"],
+                api_token_override=creds["ai_api_token"],
+            ).generate(prompt="Minimalist glowing paper cutout lighthouse icon, dark slate backdrop, clean shapes", num_steps=2)
+            verified = len(res.media_bytes) > 4096
+            verify_detail = f"Cloudflare FLUX.1-schnell verified ({len(res.media_bytes)} bytes, $0.00 free tier)."
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Saved Account ID, but FLUX verification failed: {exc}") from exc
+
+    return {
+        "status": "configured",
+        "verified": verified,
+        "detail": verify_detail,
+        **saved,
+    }
+
+
+class ElevenLabsConfigRequest(BaseModel):
+    api_key: str = Field(min_length=10, max_length=256)
+
+
+class VoicePreviewRequest(BaseModel):
+    provider: str = Field(default="kokoro_tts", max_length=40)
+    voice_name: str = Field(default="am_michael", max_length=120)
+    speaking_rate: float = Field(default=1.02, ge=0.75, le=1.35)
+    pitch: float = Field(default=0.0, ge=-4.0, le=4.0)
+    sample_text: str = Field(
+        default="Wait — why does every modern airplane window have rounded corners? Look closely at 1954.",
+        max_length=320,
+    )
+
+
+@router.get("/voice-engine")
+def read_voice_engine_status(
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """List $0 expressive voice engines, configured credentials, and studio voice catalogs."""
+    from app.config import get_settings
+    from app.providers.cloudflare_creds import get_cloudflare_credentials, get_elevenlabs_api_key
+    from app.providers.voice_cloudflare import AURA_SPEAKER_CATALOG
+    from app.providers.voice_elevenlabs import ELEVENLABS_DEFAULT_VOICES
+    from app.providers.voice_kokoro import KOKORO_VOICE_CATALOG
+
+    settings = get_settings()
+    cf = get_cloudflare_credentials(db, owner.user_id, settings)
+    cf_ready = bool(cf["account_id"] and cf["ai_api_token"])
+    el_ready = bool(get_elevenlabs_api_key(db, owner.user_id, settings))
+
+    return {
+        "default_provider": settings.voice_provider,
+        "providers": [
+            {
+                "id": "kokoro_tts",
+                "name": "Kokoro-82M Studio Neural",
+                "cost_label": "$0.00 · Unlimited (Built-in)",
+                "status": "active" if settings.kokoro_enabled else "disabled",
+                "commercial_safe": True,
+                "description": "Consistent, warm open-weight neural voice with beat-by-beat emotional prosody and zero daily limits or speaker switching.",
+                "voices": KOKORO_VOICE_CATALOG,
+            },
+            {
+                "id": "cloudflare_aura",
+                "name": "Cloudflare Deepgram Aura-2",
+                "cost_label": "$0.00 · 10k neurons/day (No card)",
+                "status": "configured" if cf_ready else "optional_free_no_card",
+                "commercial_safe": True,
+                "description": "Natural conversational & documentary voices powered by your free Cloudflare Workers AI token (~8-10 Shorts/day free).",
+                "voices": AURA_SPEAKER_CATALOG,
+            },
+            {
+                "id": "elevenlabs_free",
+                "name": "ElevenLabs Expressive Free Tier",
+                "cost_label": "$0.00 · 10k chars/mo (Free key)",
+                "status": "configured" if el_ready else "optional_free_no_card",
+                "commercial_safe": False,
+                "description": "Studio-grade emotional delivery via your optional ElevenLabs free-tier key (non-commercial attribution on free plan).",
+                "voices": ELEVENLABS_DEFAULT_VOICES,
+            },
+            {
+                "id": "edge_tts",
+                "name": "Microsoft Edge Neural (Voice-Locked)",
+                "cost_label": "$0.00 · Unlimited",
+                "status": "active" if settings.edge_tts_enabled else "disabled",
+                "commercial_safe": True,
+                "description": "Voice-locked cloud neural fallback with beat-by-beat pacing (no longer swaps accents across retries).",
+                "voices": [
+                    {"id": "en-US-AndrewMultilingualNeural", "label": "Andrew · Warm Storyteller"},
+                    {"id": "en-US-BrianMultilingualNeural", "label": "Brian · Natural Documentary"},
+                    {"id": "en-US-ChristopherNeural", "label": "Christopher · Deep Suspense"},
+                    {"id": "en-US-GuyNeural", "label": "Guy · Energetic Creator"},
+                    {"id": "en-US-AvaMultilingualNeural", "label": "Ava · Crisp Host"},
+                    {"id": "en-US-AriaNeural", "label": "Aria · Bright Lifestyle"},
+                    {"id": "en-GB-RyanNeural", "label": "Ryan · British Documentary"},
+                ],
+            },
+        ],
+    }
+
+
+@router.post("/elevenlabs/configure")
+def configure_elevenlabs_key(
+    payload: ElevenLabsConfigRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Encrypt & store optional owner ElevenLabs free-tier API key."""
+    from app.providers.cloudflare_creds import save_elevenlabs_api_key
+
+    save_elevenlabs_api_key(db, owner.user_id, payload.api_key)
+    return {"status": "configured", "detail": "ElevenLabs API key encrypted and saved ($0 free tier ready)."}
+
+
+@router.post("/voice-preview")
+def preview_voice_sample(
+    payload: VoicePreviewRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Synthesize a short expressive voice sample in real time so the owner can audition voices in Settings."""
+    from app.config import get_settings
+    from app.providers.factory import get_voice_provider
+
+    settings = get_settings()
+    try:
+        provider = get_voice_provider(
+            settings=settings,
+            use_mock=False,
+            provider_override=payload.provider,
+            db=db,
+            owner_user_id=owner.user_id,
+        )
+        res = provider.synthesize(
+            text=payload.sample_text,
+            voice_name=payload.voice_name,
+            speaking_rate=payload.speaking_rate,
+            pitch=payload.pitch,
+        )
+        return Response(
+            content=res.audio_bytes,
+            media_type=res.mime_type or "audio/wav",
+            headers={"X-YTBAT-Voice-Provider": str(res.provider), "X-YTBAT-Voice-Model": str(res.model)},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Voice audition failed: {exc}") from exc

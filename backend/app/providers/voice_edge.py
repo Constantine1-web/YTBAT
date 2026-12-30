@@ -19,6 +19,36 @@ GOOGLE_TO_EDGE_VOICE_MAP = {
     "en-US-Neural2-C": "en-US-AriaNeural",
     "en-GB-Neural2-B": "en-GB-RyanNeural",
     "en-GB-Neural2-A": "en-GB-SoniaNeural",
+    # Kokoro & Aura reverse-mapping so switching providers never breaks channel voice profiles
+    "am_michael": "en-US-AndrewMultilingualNeural",
+    "am_adam": "en-US-GuyNeural",
+    "am_fenrir": "en-US-ChristopherNeural",
+    "bm_george": "en-GB-RyanNeural",
+    "bm_daniel": "en-GB-RyanNeural",
+    "af_heart": "en-US-EmmaMultilingualNeural",
+    "af_bella": "en-US-AriaNeural",
+    "af_nova": "en-US-AvaMultilingualNeural",
+    "bf_emma": "en-GB-SoniaNeural",
+    "apollo": "en-US-AndrewMultilingualNeural",
+    "orion": "en-US-ChristopherNeural",
+    "arcas": "en-US-GuyNeural",
+    "odysseus": "en-GB-RyanNeural",
+    "thalia": "en-US-AvaMultilingualNeural",
+    "athena": "en-US-EmmaMultilingualNeural",
+    "luna": "en-US-AriaNeural",
+}
+
+
+SAME_FAMILY_FALLBACK: dict[str, list[str]] = {
+    "en-US-AndrewMultilingualNeural": ["en-US-BrianMultilingualNeural"],
+    "en-US-BrianMultilingualNeural": ["en-US-AndrewMultilingualNeural"],
+    "en-US-ChristopherNeural": ["en-US-GuyNeural"],
+    "en-US-GuyNeural": ["en-US-ChristopherNeural"],
+    "en-GB-RyanNeural": ["en-GB-ThomasNeural"],
+    "en-US-AvaMultilingualNeural": ["en-US-EmmaMultilingualNeural"],
+    "en-US-EmmaMultilingualNeural": ["en-US-AvaMultilingualNeural"],
+    "en-US-AriaNeural": ["en-US-JennyNeural"],
+    "en-GB-SoniaNeural": ["en-GB-LibbyNeural"],
 }
 
 
@@ -108,20 +138,14 @@ class EdgeTTSProvider:
             mp3_path = tmp_dir / "voice.mp3"
             wav_path = tmp_dir / "voice.wav"
 
-            candidate_voices: list[str] = []
-            for v in (
-                resolved,
-                "en-US-ChristopherNeural",
-                "en-US-GuyNeural",
-                "en-GB-RyanNeural",
-                "en-US-AvaMultilingualNeural",
-                "en-US-AriaNeural",
-            ):
-                if v and v not in candidate_voices:
-                    candidate_voices.append(v)
+            # Retry the EXACT locked voice first (up to 3 times) so voice identity never silently swaps accents
+            candidate_voices: list[str] = [resolved, resolved, resolved]
+            for alt in SAME_FAMILY_FALLBACK.get(resolved, []):
+                if alt and alt not in candidate_voices:
+                    candidate_voices.append(alt)
 
             last_exc: Exception | None = None
-            for idx, voice_try in enumerate(candidate_voices[:4]):
+            for idx, voice_try in enumerate(candidate_voices):
                 try:
                     self._run_coro(self._synthesize_mp3(spoken_text, voice_try, rate_str, pitch_str, mp3_path))
                     if mp3_path.exists() and mp3_path.stat().st_size > 0:
@@ -135,10 +159,10 @@ class EdgeTTSProvider:
                     if mp3_path.exists():
                         mp3_path.unlink(missing_ok=True)
                     import time
-                    time.sleep(1.2 * (idx + 1))
+                    time.sleep(1.0 * (idx + 1))
 
             if last_exc is not None or not mp3_path.exists() or mp3_path.stat().st_size == 0:
-                raise last_exc or RuntimeError("Edge TTS returned empty audio across all fallback voices.")
+                raise last_exc or RuntimeError("Edge TTS returned empty audio across locked voice retries.")
 
             if shutil.which(self.settings.ffmpeg_bin):
                 subprocess.run(
@@ -148,7 +172,7 @@ class EdgeTTSProvider:
                         "-i",
                         str(mp3_path),
                         "-af",
-                        "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:stop_periods=-1:stop_duration=0.85:stop_threshold=-45dB:stop_silence=0.52,asetpts=PTS-STARTPTS",
+                        "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-54dB:stop_periods=-1:stop_duration=0.45:stop_threshold=-54dB:stop_silence=0.35,asetpts=PTS-STARTPTS",
                         "-ar",
                         "48000",
                         "-ac",

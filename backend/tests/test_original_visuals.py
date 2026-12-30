@@ -111,8 +111,10 @@ def test_original_visual_generator_uses_gemini_svg_and_never_stock():
         )
     assert res.provider == "gemini_vox_svg"
     assert res.source_type == "ai_generated"
-    assert res.mime_type == "image/png"
-    assert res.media_bytes.startswith(b"\x89PNG")
+    assert res.asset_type == "scene_video"
+    assert res.mime_type == "video/mp4"
+    assert b"ftyp" in res.media_bytes[:64]
+    assert res.preview_image_bytes is not None and res.preview_image_bytes.startswith(b"\x89PNG")
     assert fake_llm.generate.call_count == 1
 
 
@@ -137,7 +139,8 @@ def test_original_visual_generator_falls_back_to_procedural_svg_on_invalid_xml()
             vox_mode=True,
         )
     assert res.provider == "procedural_vox_svg"
-    assert res.media_bytes.startswith(b"\x89PNG")
+    assert res.asset_type == "scene_video"
+    assert b"ftyp" in res.media_bytes[:64]
     assert bad_llm.generate.call_count == 2
 
 
@@ -249,6 +252,8 @@ def test_video_worker_original_ai_only_never_calls_free_media(db_session):
 
     rights = db_session.get(AssetRights, asset.rights_id)
     assert asset.provider == "gemini_vox_svg"
+    assert asset.asset_type == "scene_video"
+    assert asset.mime_type == "video/mp4"
     assert classify_visual_source_tier(asset, rights) == "ai_generated"
 
     ledger = list(db_session.scalars(select(UsageLedger).where(UsageLedger.production_id == prod.id)))

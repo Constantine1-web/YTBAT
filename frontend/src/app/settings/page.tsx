@@ -12,8 +12,9 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  Volume2,
 } from "lucide-react";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, apiRequestBlob } from "@/lib/api";
 import { AuthorizedAudio } from "@/components/media/AuthorizedMedia";
 import { WorkspaceHeader } from "@/components/ui/WorkspaceHeader";
 import { SearchInput } from "@/components/ui/SearchInput";
@@ -24,6 +25,17 @@ import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { useToast } from "@/components/ui/ToastProvider";
 import { getMusicLicenseInfo } from "@/lib/status";
 import type { ChannelProfile, MusicTrackItem } from "@/lib/types";
+
+const KOKORO_FALLBACK_VOICES = [
+  { id: "am_michael", label: "Michael · Warm Storyteller (US Male)" },
+  { id: "am_adam", label: "Adam · Crisp Authority (US Male)" },
+  { id: "am_fenrir", label: "Fenrir · Deep Dramatic (US Male)" },
+  { id: "bm_george", label: "George · British Documentary (UK Male)" },
+  { id: "af_heart", label: "Heart · Expressive Lead (US Female)" },
+  { id: "af_bella", label: "Bella · Conversational Bright (US Female)" },
+  { id: "af_nova", label: "Nova · Crisp Modern Host (US Female)" },
+  { id: "bf_emma", label: "Emma · Refined British Host (UK Female)" },
+];
 
 type SettingsSection = "identity" | "creative" | "checkpoints" | "freemode" | "music";
 
@@ -54,8 +66,8 @@ export default function SettingsPage() {
   const [visualStyleGuide, setVisualStyleGuide] = useState(
     "Documentary 9:16 pacing with crisp text callouts and varied visual treatments"
   );
-  const [voiceProvider, setVoiceProvider] = useState("edge_tts");
-  const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
+  const [voiceProvider, setVoiceProvider] = useState("kokoro_tts");
+  const [voiceName, setVoiceName] = useState("am_michael");
   const [speakingRate, setSpeakingRate] = useState(1.0);
   const [pitch, setPitch] = useState(0.0);
   const [visualSourceMode, setVisualSourceMode] = useState<"original_ai_only" | "stock_archive">("original_ai_only");
@@ -74,6 +86,18 @@ export default function SettingsPage() {
   const [pricing, setPricing] = useState<Array<Record<string, any>>>([]);
   const [llmPool, setLlmPool] = useState<Record<string, any> | null>(null);
   const [visualEngine, setVisualEngine] = useState<Record<string, any> | null>(null);
+  const [voiceEngine, setVoiceEngine] = useState<Record<string, any> | null>(null);
+  const [auditioning, setAuditioning] = useState(false);
+  const [auditionUrl, setAuditionUrl] = useState<string | null>(null);
+  const [elApiKey, setElApiKey] = useState("");
+  const [savingEl, setSavingEl] = useState(false);
+
+  const [cfAccountId, setCfAccountId] = useState("");
+  const [cfAiToken, setCfAiToken] = useState("");
+  const [cfR2AccessKey, setCfR2AccessKey] = useState("");
+  const [cfR2SecretKey, setCfR2SecretKey] = useState("");
+  const [cfR2Bucket, setCfR2Bucket] = useState("");
+  const [savingCf, setSavingCf] = useState(false);
 
   const [music, setMusic] = useState<MusicTrackItem[]>([]);
   const [musicSearch, setMusicSearch] = useState("");
@@ -100,8 +124,8 @@ export default function SettingsPage() {
         setEditorialDirection(ch.editorial_direction);
         setBrandVoiceTone(ch.brand_voice_tone);
         setVisualStyleGuide(ch.visual_style_guide);
-        setVoiceProvider(String(ch.default_voice_profile?.provider || "edge_tts"));
-        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-AndrewMultilingualNeural"));
+        setVoiceProvider(String(ch.default_voice_profile?.provider || "kokoro_tts"));
+        setVoiceName(String(ch.default_voice_profile?.voice_name || "am_michael"));
         setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
         setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
         setVisualSourceMode(
@@ -119,6 +143,7 @@ export default function SettingsPage() {
     apiRequest<MusicTrackItem[]>("/api/v1/assets/music-library").then(setMusic).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/llm-pool").then(setLlmPool).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/billing/visual-engine").then(setVisualEngine).catch(() => null);
+    apiRequest<Record<string, any>>("/api/v1/billing/voice-engine").then(setVoiceEngine).catch(() => null);
   };
 
   useEffect(() => {
@@ -244,6 +269,77 @@ export default function SettingsPage() {
       showToast("Free model pool reset.", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Reset failed.", "error");
+    }
+  };
+
+  const handleSaveCloudflare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cfAccountId.trim()) return;
+    setSavingCf(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ detail?: string; verified?: boolean }>("/api/v1/billing/cloudflare/configure", {
+        method: "POST",
+        body: JSON.stringify({
+          account_id: cfAccountId.trim(),
+          ai_api_token: cfAiToken.trim() || null,
+          r2_access_key_id: cfR2AccessKey.trim() || null,
+          r2_secret_access_key: cfR2SecretKey.trim() || null,
+          r2_bucket_name: cfR2Bucket.trim() || null,
+          verify_flux: Boolean(cfAiToken.trim()),
+        }),
+      });
+      setCfAiToken("");
+      setCfR2SecretKey("");
+      showToast(res.detail || "Cloudflare credentials encrypted and saved.", "success");
+      loadAll();
+    } catch (err) {
+      const m = err instanceof Error ? err.message : "Cloudflare configuration failed.";
+      setErrorMsg(m);
+      showToast(m, "error");
+    } finally {
+      setSavingCf(false);
+    }
+  };
+
+  const handleSaveElevenLabs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (elApiKey.trim().length < 10) return;
+    setSavingEl(true);
+    try {
+      const res = await apiRequest<{ detail?: string }>("/api/v1/billing/elevenlabs/configure", {
+        method: "POST",
+        body: JSON.stringify({ api_key: elApiKey.trim() }),
+      });
+      setElApiKey("");
+      showToast(res.detail || "ElevenLabs free-tier key saved.", "success");
+      loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save ElevenLabs key.", "error");
+    } finally {
+      setSavingEl(false);
+    }
+  };
+
+  const handleAuditionVoice = async () => {
+    setAuditioning(true);
+    try {
+      const blob = await apiRequestBlob("/api/v1/billing/voice-preview", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: voiceProvider,
+          voice_name: voiceName,
+          speaking_rate: Number(speakingRate),
+          pitch: Number(pitch),
+        }),
+      });
+      if (auditionUrl) URL.revokeObjectURL(auditionUrl);
+      const nextUrl = URL.createObjectURL(blob);
+      setAuditionUrl(nextUrl);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Voice audition failed.", "error");
+    } finally {
+      setAuditioning(false);
     }
   };
 
@@ -506,24 +602,50 @@ export default function SettingsPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice provider</label>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">Expressive Voice Engine</label>
               <select
                 value={voiceProvider}
-                onChange={(e) => setVoiceProvider(e.target.value)}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setVoiceProvider(nextProv);
+                  const provObj = (voiceEngine?.providers || []).find((p: any) => p.id === nextProv);
+                  const firstVoice = provObj?.voices?.[0]?.id;
+                  if (firstVoice) setVoiceName(firstVoice);
+                }}
                 className="studio-input"
               >
-                <option value="edge_tts">Edge Neural TTS (Free)</option>
-                <option value="google_cloud_tts">Google Cloud TTS (Opt-in)</option>
+                <option value="kokoro_tts">Kokoro-82M Studio Neural ($0 Unlimited · Recommended)</option>
+                <option value="cloudflare_aura">Cloudflare Deepgram Aura-2 ($0 Free Tier)</option>
+                <option value="elevenlabs_free">ElevenLabs Free Tier ($0 · 10k chars/mo)</option>
+                <option value="edge_tts">Edge Neural TTS ($0 Voice-Locked)</option>
+                <option value="google_cloud_tts">Google Cloud TTS (Paid Opt-in)</option>
               </select>
             </div>
             <div>
               <label className="block text-[11px] font-medium text-studio-subtle mb-1">Narrator voice</label>
               <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="studio-input">
-                {VOICE_OPTIONS.map((v) => (
-                  <option key={v.value} value={v.value}>
-                    {v.label}
-                  </option>
-                ))}
+                {(() => {
+                  const provObj = (voiceEngine?.providers || []).find((p: any) => p.id === voiceProvider);
+                  const list =
+                    provObj?.voices?.length > 0
+                      ? provObj.voices
+                      : voiceProvider === "kokoro_tts"
+                        ? KOKORO_FALLBACK_VOICES
+                        : VOICE_OPTIONS.map((v) => ({ id: v.value, label: v.label }));
+                  const hasSelected = list.some((v: any) => v.id === voiceName);
+                  return (
+                    <>
+                      {!hasSelected && voiceName && (
+                        <option value={voiceName}>{voiceName} (Saved · Auto-mapped)</option>
+                      )}
+                      {list.map((v: any) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </>
+                  );
+                })()}
               </select>
             </div>
             <div>
@@ -553,6 +675,24 @@ export default function SettingsPage() {
                 className="studio-input font-mono"
               />
             </div>
+          </div>
+
+          <div className="studio-subcard p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-[12px] font-semibold text-studio-text flex items-center gap-1.5">
+                <Volume2 className="h-3.5 w-3.5 text-studio-emerald" />
+                <span>Audition Expressive Voiceover</span>
+              </div>
+              <p className="text-[11px] text-studio-muted">
+                Every Short uses beat-by-beat Hook/Facts/Conclusion inflection + studio vocal mastering with locked speaker identity.
+              </p>
+            </div>
+            <Button size="sm" loading={auditioning} onClick={handleAuditionVoice} icon={<Volume2 className="h-3.5 w-3.5" />}>
+              Audition Voice
+            </Button>
+            {auditionUrl && (
+              <audio controls autoPlay src={auditionUrl} className="w-full h-8 mt-1" />
+            )}
           </div>
 
           <div>
@@ -825,6 +965,107 @@ export default function SettingsPage() {
                 })}
               </div>
             )}
+
+            {/* Turnkey Cloudflare Workers AI FLUX + R2 Setup (No manual .env editing required) */}
+            <form onSubmit={handleSaveCloudflare} className="studio-subcard p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-semibold text-studio-text">
+                    Connect Free Cloudflare Workers AI (FLUX.1-schnell) &amp; R2
+                  </div>
+                  <div className="text-[11px] text-studio-muted">
+                    $0.00 · No credit card required for Workers AI (10,000 free neurons/day). Encrypted in your database.
+                  </div>
+                </div>
+                {visualEngine?.cloudflare?.ai_configured && (
+                  <StatusBadge tone="green" dot>
+                    FLUX Connected ({visualEngine.cloudflare.account_id_masked})
+                  </StatusBadge>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  required={!visualEngine?.cloudflare?.ai_configured}
+                  value={cfAccountId}
+                  onChange={(e) => setCfAccountId(e.target.value)}
+                  placeholder="Cloudflare Account ID"
+                  className="studio-input !text-[12px] font-mono"
+                />
+                <input
+                  type="password"
+                  value={cfAiToken}
+                  onChange={(e) => setCfAiToken(e.target.value)}
+                  placeholder="Workers AI API Token (Workers AI: Read)"
+                  className="studio-input !text-[12px] font-mono"
+                />
+              </div>
+
+              <details className="text-[11px]">
+                <summary className="cursor-pointer text-studio-muted hover:text-studio-text">
+                  Optional Cloudflare R2 Storage credentials (for cloud hosting)
+                </summary>
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    value={cfR2Bucket}
+                    onChange={(e) => setCfR2Bucket(e.target.value)}
+                    placeholder="R2 Bucket Name"
+                    className="studio-input !text-[11px] font-mono"
+                  />
+                  <input
+                    value={cfR2AccessKey}
+                    onChange={(e) => setCfR2AccessKey(e.target.value)}
+                    placeholder="R2 Access Key ID"
+                    className="studio-input !text-[11px] font-mono"
+                  />
+                  <input
+                    type="password"
+                    value={cfR2SecretKey}
+                    onChange={(e) => setCfR2SecretKey(e.target.value)}
+                    placeholder="R2 Secret Access Key"
+                    className="studio-input !text-[11px] font-mono"
+                  />
+                </div>
+              </details>
+
+              <div className="flex justify-end">
+                <Button type="submit" size="sm" variant="primary" loading={savingCf}>
+                  Save &amp; Verify Free FLUX ($0)
+                </Button>
+              </div>
+            </form>
+
+            {/* Optional ElevenLabs Free Tier Key */}
+            <form onSubmit={handleSaveElevenLabs} className="studio-subcard p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-semibold text-studio-text">
+                    Optional: ElevenLabs Free Tier Key (10,000 chars/mo · No card)
+                  </div>
+                  <div className="text-[11px] text-studio-muted">
+                    Kokoro-82M is built-in and unlimited at $0. Add an optional ElevenLabs free key for non-commercial emotional narration experiments.
+                  </div>
+                </div>
+                {voiceEngine?.providers?.find((p: any) => p.id === "elevenlabs_free")?.status === "configured" && (
+                  <StatusBadge tone="green" dot>
+                    Key Saved
+                  </StatusBadge>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="password"
+                  required
+                  value={elApiKey}
+                  onChange={(e) => setElApiKey(e.target.value)}
+                  placeholder="xi-api-key (ElevenLabs)"
+                  className="studio-input !text-[12px] font-mono flex-1"
+                />
+                <Button type="submit" size="sm" loading={savingEl}>
+                  Save Encrypted Key
+                </Button>
+              </div>
+            </form>
           </div>
 
           {/* Free AI Model Pool */}

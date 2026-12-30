@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from uuid import UUID
 
 from sqlalchemy import select
@@ -26,8 +27,163 @@ from app.db.models import (
     ScriptVersion,
 )
 from app.providers.factory import get_voice_provider
+from app.providers.interfaces import VoiceGenResult
 from app.providers.storage_r2 import get_storage_provider
 from app.workers.niche_blueprint import get_channel_niche_blueprint
+
+BEAT_PROSODY_PROFILE: tuple[tuple[str, str, float, float, float], ...] = (
+    # (field_name, beat_label, rate_mult, pitch_offset_st, trailing_pause_sec)
+    ("hook", "hook", 1.05, 0.7, 0.30),
+    ("context", "context", 1.00, 0.0, 0.22),
+    ("development", "development", 1.02, 0.2, 0.22),
+    ("supporting_facts", "supporting_facts", 0.98, -0.3, 0.28),
+    ("conclusion", "conclusion", 0.95, -0.7, 0.12),
+)
+
+
+def synthesize_expressive_narration(
+    *,
+    provider,
+    script: ScriptVersion,
+    voice_name: str,
+    speaking_rate: float,
+    pitch: float,
+    pronunciation_notes: dict | None,
+    ffmpeg_bin: str = "ffmpeg",
+) -> tuple[VoiceGenResult, dict]:
+    """Synthesize beat-by-beat with dynamic emotion/pacing + studio vocal mastering chain."""
+    if getattr(provider, "is_mock", False) or shutil.which(ffmpeg_bin) is None:
+        spoken_text = apply_pronunciation_notes(script.full_narration, pronunciation_notes)
+        res = provider.synthesize(
+            text=spoken_text,
+            voice_name=voice_name,
+            speaking_rate=speaking_rate,
+            pitch=pitch,
+        )
+        return res, {"mode": "single_pass", "beats": 1}
+
+    beats: list[tuple[str, str, float, float, float]] = []
+    for field_name, label, r_mult, p_delta, pause_sec in BEAT_PROSODY_PROFILE:
+        raw_val = re.sub(r"\s+", " ", str(getattr(script, field_name, "") or "")).strip()
+        if not raw_val:
+            continue
+        if raw_val[-1] not in ".?!:…—\"'”":
+            raw_val += "."
+        clean_txt = apply_pronunciation_notes(raw_val, pronunciation_notes)
+        beats.append((label, clean_txt, r_mult, p_delta, pause_sec))
+
+    # Fallback if script wasn't populated cleanly across individual beats
+    if len(beats) < 2:
+        spoken_text = apply_pronunciation_notes(script.full_narration, pronunciation_notes)
+        res = provider.synthesize(
+            text=spoken_text,
+            voice_name=voice_name,
+            speaking_rate=speaking_rate,
+            pitch=pitch,
+        )
+        return res, {"mode": "single_pass", "beats": 1}
+
+    with tempfile.TemporaryDirectory(prefix="ytbat_prosody_") as tmp:
+        tmp_dir = Path(tmp)
+        beat_files: list[Path] = []
+        locked_model = ""
+        resolved_provider = provider.provider_name
+        total_chars = 0
+        total_est_dur = 0.0
+
+        # Lock to whichever concrete provider succeeds on Beat 1 (Hook) so all beats share one identical voice!
+        active_provider = provider
+        for idx, (label, b_text, r_mult, p_delta, pause_sec) in enumerate(beats):
+            b_rate = max(0.82, min(1.25, float(speaking_rate) * r_mult))
+            b_pitch = max(-3.0, min(3.0, float(pitch) + p_delta))
+            res_beat = active_provider.synthesize(
+                text=b_text,
+                voice_name=voice_name,
+                speaking_rate=b_rate,
+                pitch=b_pitch,
+            )
+            if idx == 0:
+                resolved_provider = res_beat.provider or active_provider.provider_name
+                locked_model = res_beat.model or voice_name
+                # Unwrap ResilientVoiceProvider after Beat 1 succeeds so Beat 2..5 stay on the EXACT same engine & speaker
+                for sub in getattr(active_provider, "providers", []) or []:
+                    if getattr(sub, "provider_name", None) == resolved_provider:
+                        active_provider = sub
+                        break
+
+            raw_ext = "wav" if "wav" in (res_beat.mime_type or "").lower() else "mp3"
+            seg_raw = tmp_dir / f"beat_{idx:02d}_{label}.{raw_ext}"
+            seg_raw.write_bytes(res_beat.audio_bytes)
+            seg_padded = tmp_dir / f"beat_{idx:02d}_pad.wav"
+            # Convert cleanly to 48kHz mono PCM + append natural calibrated breathing pause via apad
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(seg_raw),
+                    "-af",
+                    f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=mono,apad=pad_dur={pause_sec:.2f}",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(seg_padded),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            beat_files.append(seg_padded)
+            total_chars += res_beat.character_count
+            total_est_dur += float(res_beat.duration_sec or 0.0) + pause_sec
+
+        # Stitch beats + apply broadcast warmth EQ & dynamic smoothing
+        master_wav = tmp_dir / "master_expressive.wav"
+        cmd = [ffmpeg_bin, "-y"]
+        for bf in beat_files:
+            cmd.extend(["-i", str(bf)])
+        n = len(beat_files)
+        inputs_tag = "".join(f"[{i}:a]" for i in range(n))
+        master_filter = (
+            f"{inputs_tag}concat=n={n}:v=0:a=1,"
+            f"highpass=f=75,lowshelf=g=2.5:f=140,treble=g=1.5:f=6000,"
+            f"acompressor=threshold=-18dB:ratio=3:attack=8:release=120,"
+            f"loudnorm=I=-16:TP=-1.5:LRA=8[vout]"
+        )
+        cmd.extend(
+            [
+                "-filter_complex",
+                master_filter,
+                "-map",
+                "[vout]",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(master_wav),
+            ]
+        )
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        final_res = VoiceGenResult(
+            audio_bytes=master_wav.read_bytes(),
+            mime_type="audio/wav",
+            character_count=total_chars,
+            duration_sec=max(1.0, total_est_dur),
+            provider=resolved_provider,
+            model=locked_model or voice_name,
+            is_mock=False,
+        )
+        return final_res, {
+            "mode": "expressive_beat_prosody",
+            "beats": len(beats),
+            "locked_provider": resolved_provider,
+            "locked_voice": locked_model,
+        }
 
 
 def build_sidechain_mix_filter(duration_sec: float, music_volume: float = 0.35) -> str:
@@ -162,9 +318,21 @@ class AudioWorker:
         cost_engine = CostEngine(self.db, self.settings)
         budget = cost_engine.get_or_create_budget_settings(production.owner_user_id)
         effective_settings = self.settings.model_copy(update={"google_cloud_tts_enabled": bool(budget.tts_enabled)})
-        provider = get_voice_provider(settings=effective_settings, use_mock=self.use_mock)
         voice_profile = channel.default_voice_profile or {}
-        voice_name = str(voice_profile.get("voice_name", "en-US-Neural2-J"))
+        raw_pref_provider = str(voice_profile.get("provider") or "").strip().lower()
+        provider_override = (
+            raw_pref_provider
+            if raw_pref_provider in {"kokoro_tts", "cloudflare_aura", "elevenlabs_free", "edge_tts", "google_cloud_tts"}
+            else None
+        )
+        provider = get_voice_provider(
+            settings=effective_settings,
+            use_mock=self.use_mock,
+            provider_override=provider_override,
+            db=self.db,
+            owner_user_id=production.owner_user_id,
+        )
+        voice_name = str(voice_profile.get("voice_name", self.settings.kokoro_voice))
         speaking_rate = float(voice_profile.get("speaking_rate", 1.0))
         pitch = float(voice_profile.get("pitch", 0.0))
 
@@ -208,19 +376,23 @@ class AudioWorker:
             self.db.add(gen_job)
             self.db.flush()
 
-            spoken_text = apply_pronunciation_notes(script.full_narration, script.pronunciation_notes)
-            voice_res = provider.synthesize(
-                text=spoken_text,
+            voice_res, prosody_meta = synthesize_expressive_narration(
+                provider=provider,
+                script=script,
                 voice_name=voice_name,
                 speaking_rate=speaking_rate,
                 pitch=pitch,
+                pronunciation_notes=script.pronunciation_notes,
+                ffmpeg_bin=self.settings.ffmpeg_bin,
             )
+            actual_voice_provider = voice_res.provider or provider.provider_name
+            actual_voice_model = voice_res.model or voice_name
 
             rights = AssetRights(
                 owner_user_id=production.owner_user_id,
                 source_type="ai_generated",
-                licensor_name=provider.provider_name,
-                license_name=f"TTS voice synthesis ({voice_name})",
+                licensor_name=actual_voice_provider,
+                license_name=f"Expressive AI voice narration ({actual_voice_provider}:{actual_voice_model})",
                 commercial_use_allowed=True,
                 verified_by_owner=True,
             )
@@ -246,14 +418,17 @@ class AudioWorker:
                 file_size_bytes=len(voice_res.audio_bytes),
                 duration_sec=Decimal(str(round(actual_narr_dur, 3))),
                 sha256=hashlib.sha256(voice_res.audio_bytes).hexdigest(),
-                provider=provider.provider_name,
-                model=voice_res.model or voice_name,
+                provider=actual_voice_provider,
+                model=actual_voice_model,
                 is_intermediate=True,
                 expires_at=datetime.now(timezone.utc) + timedelta(days=self.settings.intermediate_retention_days),
+                ffprobe_metadata={"prosody": prosody_meta},
             )
             self.db.add(narration_asset)
             self.db.flush()
 
+            gen_job.provider = actual_voice_provider
+            gen_job.model = actual_voice_model
             gen_job.status = "completed"
             gen_job.output_asset_id = narration_asset.id
             gen_job.completed_at = datetime.now(timezone.utc)
@@ -262,8 +437,8 @@ class AudioWorker:
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,
                 generation_job_id=gen_job.id,
-                provider=provider.provider_name,
-                model=voice_res.model or voice_name,
+                provider=actual_voice_provider,
+                model=actual_voice_model,
                 operation_type="voice_narration",
                 usage_units=char_count,
                 unit_type="character",

@@ -132,6 +132,7 @@ class NicheAnalyzeRequest(BaseModel):
     niche: str = Field(min_length=2, max_length=200)
     description: str = Field(default="", max_length=2000)
     visual_style_hint: str = Field(default="", max_length=500)
+    reference_style: str = Field(default="", max_length=300)
     use_mock: bool = False
 
 
@@ -140,12 +141,13 @@ def analyze_channel_niche(
     payload: NicheAnalyzeRequest,
     owner: AuthenticatedOwner = Depends(get_current_owner),
 ) -> dict[str, Any]:
-    """Deeply analyze any niche input and return its recommended editing style, cuts, voice, color grade, music mood & SFX blueprint."""
+    """Research any requested video style online and return its matched editing, palette, voice & SFX blueprint."""
     _ = owner
     blueprint = NicheBlueprintAnalyzer(use_mock=payload.use_mock).analyze(
         niche=payload.niche.strip(),
         description=payload.description.strip(),
         visual_style_hint=payload.visual_style_hint.strip(),
+        reference_style=payload.reference_style.strip(),
     )
     return {"blueprint": blueprint}
 
@@ -156,6 +158,7 @@ class NicheSwitchRequest(BaseModel):
     editorial_direction: str | None = Field(default=None, max_length=2000)
     brand_voice_tone: str | None = Field(default=None, max_length=300)
     visual_style_guide: str | None = Field(default=None, max_length=2000)
+    reference_style: str | None = Field(default=None, max_length=300)
     channel_name: str | None = Field(default=None, min_length=2, max_length=120)
     youtube_channel_id: str | None = None
     youtube_channel_title: str | None = None
@@ -284,6 +287,7 @@ def switch_channel_niche(
             niche=new_niche,
             description=payload.editorial_direction or "",
             visual_style_hint=payload.visual_style_guide or "",
+            reference_style=payload.reference_style or "",
         )
         applied_blueprint = apply_blueprint_to_channel(
             profile,

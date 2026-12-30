@@ -59,10 +59,15 @@ class Settings(BaseSettings):
     video_model: str = "gemini-omni-1.2-flash"
     video_generation_enabled: bool = False
 
-    # Voice generation ($0 edge_tts needs no API key/card; google_cloud_tts requires GCP billing)
-    voice_provider: str = "edge_tts"
+    # Voice generation ($0 kokoro_tts unlimited expressive studio voice, cloudflare_aura, edge_tts, or optional elevenlabs)
+    voice_provider: str = "kokoro_tts"
+    kokoro_enabled: bool = True
+    kokoro_voice: str = "am_michael"
+    kokoro_cache_dir: str = "/app/whisper_cache/kokoro"
     edge_tts_enabled: bool = True
-    edge_tts_voice: str = "en-US-ChristopherNeural"
+    edge_tts_voice: str = "en-US-AndrewMultilingualNeural"
+    elevenlabs_api_key: str = ""
+    elevenlabs_model: str = "eleven_flash_v2_5"
     google_cloud_tts_enabled: bool = False
     google_application_credentials: str = ""
 
