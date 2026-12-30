@@ -374,7 +374,8 @@ class AudioWorker:
                 submitted_at=datetime.now(timezone.utc),
             )
             self.db.add(gen_job)
-            self.db.flush()
+            # Commit before slow neural TTS synthesis so pooled SSL connections aren't held open mid-transaction
+            self.db.commit()
 
             voice_res, prosody_meta = synthesize_expressive_narration(
                 provider=provider,
@@ -494,10 +495,16 @@ class AudioWorker:
             self.db.commit()
             return mixed_asset or narration_asset
         except Exception as exc:
-            run.status = "failed"
-            run.completed_at = datetime.now(timezone.utc)
-            run.error_message = str(exc)
-            self.db.commit()
+            try:
+                self.db.rollback()
+                failed_run = self.db.get(AgentRun, run.id)
+                if failed_run is not None:
+                    failed_run.status = "failed"
+                    failed_run.completed_at = datetime.now(timezone.utc)
+                    failed_run.error_message = str(exc)
+                    self.db.commit()
+            except Exception:
+                self.db.rollback()
             raise
 
     def _mix_audio_tracks(
