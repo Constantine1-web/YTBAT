@@ -886,6 +886,10 @@ class EditingWorker:
         if shutil.which(self.settings.ffmpeg_bin) is None:
             raise RuntimeError("FFmpeg binary is not installed or not on PATH; cannot assemble video.")
 
+        import os
+        import time
+
+        run_t0 = time.monotonic()
         run = AgentRun(
             owner_user_id=production.owner_user_id,
             production_id=production.id,
@@ -894,7 +898,13 @@ class EditingWorker:
             provider="ffmpeg",
             model="libx264+aac+xfade+ass",
             status="running",
-            input_summary={"storyboard_id": str(storyboard_id)},
+            input_summary={
+                "storyboard_id": str(storyboard_id),
+                "output_format": getattr(production, "output_format", "shorts_9x16"),
+                "render_mode": "full_render",
+                "audio_duration_sec": float(audio_asset.duration_sec or 0),
+                "host_profile": {"cpu_count": os.cpu_count() or 1},
+            },
         )
         self.db.add(run)
         self.db.commit()
@@ -1208,6 +1218,12 @@ class EditingWorker:
 
                 run.status = "completed"
                 run.completed_at = datetime.now(timezone.utc)
+                run.duration_ms = max(1, int(round((time.monotonic() - run_t0) * 1000)))
+                run.input_summary = {
+                    **(run.input_summary or {}),
+                    "scene_count": len(scenes),
+                    "audio_duration_sec": round(actual_audio_dur, 3),
+                }
                 run.output_summary = {
                     "final_video_asset_id": str(final_asset.id),
                     "thumbnail_asset_id": str(primary_thumb.id),
@@ -1252,6 +1268,10 @@ class EditingWorker:
         if not clean_path.exists() or not cap_src.exists():
             return None
 
+        import os
+        import time
+
+        cap_t0 = time.monotonic()
         fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
         run = AgentRun(
             owner_user_id=production.owner_user_id,
@@ -1261,7 +1281,14 @@ class EditingWorker:
             provider="ffmpeg",
             model="fast_caption_reburn",
             status="running",
-            input_summary={"clean_master_id": str(clean_master.id), "captions_asset_id": str(captions_asset.id)},
+            input_summary={
+                "clean_master_id": str(clean_master.id),
+                "captions_asset_id": str(captions_asset.id),
+                "output_format": getattr(production, "output_format", "shorts_9x16"),
+                "render_mode": "fast_caption_reburn",
+                "audio_duration_sec": float(clean_master.duration_sec or 0),
+                "host_profile": {"cpu_count": os.cpu_count() or 1},
+            },
         )
         self.db.add(run)
         self.db.commit()
@@ -1357,6 +1384,7 @@ class EditingWorker:
 
                 run.status = "completed"
                 run.completed_at = datetime.now(timezone.utc)
+                run.duration_ms = max(1, int(round((time.monotonic() - cap_t0) * 1000)))
                 run.output_summary = {
                     "final_video_asset_id": str(final_asset.id),
                     "mode": "fast_caption_reburn",

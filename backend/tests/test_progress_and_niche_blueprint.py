@@ -30,7 +30,10 @@ def test_compute_pipeline_progress_states_and_scene_ratio():
     prog_start = compute_pipeline_progress(p_start, now=now)
     assert prog_start["is_active"] is True
     assert 2 <= prog_start["percent"] <= 15
-    assert prog_start["estimated_remaining_sec"] > 60
+    # Without DB history (<5 warm runs), ETA honestly reports "Estimating…" instead of a fabricated number
+    assert prog_start["estimated_remaining_sec"] is None
+    assert prog_start["eta_label"] == "Estimating…"
+    assert prog_start["eta_range"]["basis"] == "estimating"
     assert prog_start["current_step_index"] == 1
     assert prog_start["next_stage_label"] == "Researching Facts"
 
@@ -52,8 +55,8 @@ def test_compute_pipeline_progress_states_and_scene_ratio():
     prog_media = compute_pipeline_progress(p_media, scenes=scenes, now=now)
     assert prog_media["is_active"] is True
     assert prog_media["scene_progress"] == {"completed": 3, "total": 6}
-    assert 20 <= prog_media["percent"] <= 45
-    assert prog_media["estimated_remaining_sec"] >= 30
+    assert 15 <= prog_media["percent"] <= 45
+    assert prog_media["eta_range"]["basis"] == "estimating"
     assert prog_media["current_stage_key"] == "MEDIA_GENERATION"
 
     # 3. Completed (AWAITING_PRODUCTION_APPROVAL)
@@ -78,7 +81,7 @@ def test_compute_pipeline_progress_states_and_scene_ratio():
     prog_fail = compute_pipeline_progress(p_fail, now=now)
     assert prog_fail["is_active"] is False
     assert prog_fail["current_stage_label"] == "Needs retry"
-    assert prog_fail["current_step_index"] == 8
+    assert prog_fail["current_step_index"] == 9  # VIDEO_EDITING follows separate CAPTIONING step (8)
 
 
 def test_niche_blueprint_distinguishes_archetypes():
@@ -216,4 +219,5 @@ def test_channel_analyze_and_switch_niche_persists_blueprint_and_drives_workers(
     assert det_resp.status_code == 200
     det = det_resp.json()
     assert det["pipeline_progress"]["current_stage_key"] == "MEDIA_GENERATION"
-    assert det["production"]["pipeline_progress"]["estimated_remaining_sec"] > 0
+    assert det["production"]["pipeline_progress"]["eta_range"]["basis"] == "estimating"
+    assert det["production"]["pipeline_progress"]["eta_label"] == "Estimating…"

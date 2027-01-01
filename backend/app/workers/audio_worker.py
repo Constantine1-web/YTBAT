@@ -325,27 +325,43 @@ class AudioWorker:
             if raw_pref_provider in {"kokoro_tts", "cloudflare_aura", "elevenlabs_free", "edge_tts", "google_cloud_tts"}
             else None
         )
+        from app.cost.hooks import ProviderCostHooks
+
+        char_count = len(script.full_narration)
+        voice_hooks = ProviderCostHooks(
+            db=self.db,
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
+            operation_type="voice_narration",
+            expected_units=char_count,
+            scope=f"narration_{production.id}",
+            is_mock=self.use_mock,
+            record_ledger=False,
+        )
         provider = get_voice_provider(
             settings=effective_settings,
             use_mock=self.use_mock,
             provider_override=provider_override,
             db=self.db,
             owner_user_id=production.owner_user_id,
+            cost_hooks=voice_hooks,
         )
         voice_name = str(voice_profile.get("voice_name", self.settings.kokoro_voice))
         speaking_rate = float(voice_profile.get("speaking_rate", 1.0))
         pitch = float(voice_profile.get("pitch", 0.0))
 
-        char_count = len(script.full_narration)
+        # Preflight canonical model_name (NOT voice_name!) before any synthesis starts
         estimate = cost_engine.check_preflight_budget(
             owner_user_id=production.owner_user_id,
             provider=provider.provider_name,
-            model=voice_name,
+            model=provider.model_name,
             operation_type="voice_narration",
             expected_units=char_count,
             production_id=production.id,
             is_mock=provider.is_mock,
         )
+
+        import os
 
         run = AgentRun(
             owner_user_id=production.owner_user_id,
@@ -353,9 +369,15 @@ class AudioWorker:
             worker_name=self.worker_name,
             stage="AUDIO_PRODUCTION",
             provider=provider.provider_name,
-            model=voice_name,
+            model=provider.model_name,
             status="running",
-            input_summary={"char_count": char_count, "voice_name": voice_name},
+            input_summary={
+                "char_count": char_count,
+                "voice_name": voice_name,
+                "output_format": getattr(production, "output_format", "shorts_9x16"),
+                "render_mode": "mock" if provider.is_mock else "live",
+                "host_profile": {"cpu_count": os.cpu_count() or 1},
+            },
         )
         self.db.add(run)
         self.db.commit()
@@ -434,6 +456,15 @@ class AudioWorker:
             gen_job.output_asset_id = narration_asset.id
             gen_job.completed_at = datetime.now(timezone.utc)
 
+            if voice_hooks.last_reservation_id is not None:
+                cost_engine.settle_reservation(
+                    voice_hooks.last_reservation_id,
+                    actual_units=char_count,
+                    generation_job_id=gen_job.id,
+                    record_ledger=False,
+                )
+
+            settled_est = voice_hooks.last_estimate or estimate
             cost_engine.record_usage(
                 owner_user_id=production.owner_user_id,
                 production_id=production.id,
@@ -443,9 +474,9 @@ class AudioWorker:
                 operation_type="voice_narration",
                 usage_units=char_count,
                 unit_type="character",
-                estimated_cost_usd=estimate.estimated_cost_usd,
-                credit_bucket=estimate.credit_bucket,
-                is_estimated=estimate.is_estimated,
+                estimated_cost_usd=settled_est.estimated_cost_usd,
+                credit_bucket=settled_est.credit_bucket,
+                is_estimated=settled_est.is_estimated,
             )
 
             # Respect an explicitly linked music track, else fetch a mood-matched track (rotating away from stale repeats), else library fallback
@@ -483,14 +514,24 @@ class AudioWorker:
 
             mixed_asset = self._mix_audio_tracks(production, narration_asset, music_track)
 
+            run.provider = actual_voice_provider
+            run.model = actual_voice_model
             run.status = "completed"
             run.completed_at = datetime.now(timezone.utc)
+            if run.started_at is not None:
+                s_dt = run.started_at.replace(tzinfo=timezone.utc) if run.started_at.tzinfo is None else run.started_at
+                run.duration_ms = max(1, int(round((run.completed_at - s_dt).total_seconds() * 1000)))
+            run.input_summary = {
+                **(run.input_summary or {}),
+                "audio_duration_sec": round(actual_narr_dur, 3),
+            }
             run.output_summary = {
                 "narration_asset_id": str(narration_asset.id),
                 "mixed_asset_id": str(mixed_asset.id if mixed_asset else narration_asset.id),
                 "music_used": str(music_track.id) if music_track else None,
                 "music_fetch_warning": music_fetch_warning,
                 "actual_duration_sec": round(actual_narr_dur, 3),
+                "voice_name": voice_name,
             }
             self.db.commit()
             return mixed_asset or narration_asset

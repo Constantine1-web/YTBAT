@@ -224,11 +224,11 @@ def test_cross_process_llm_cooldown_db_sync(db_session):
     assert is_model_in_cooldown("gemini-test-model", api_key="k1", db=db_session) is False
 
 
-def test_rate_limiter_throttles_bursts():
-    reset_rate_limits()
-    check_rate_limit("test_scope:owner1", max_requests=2, window_seconds=60)
-    check_rate_limit("test_scope:owner1", max_requests=2, window_seconds=60)
+def test_rate_limiter_throttles_bursts(db_session):
+    reset_rate_limits(db_session)
+    check_rate_limit(db_session, "test_scope:owner1", max_requests=2, window_seconds=60)
+    check_rate_limit(db_session, "test_scope:owner1", max_requests=2, window_seconds=60)
     with pytest.raises(HTTPException) as exc_info:
-        check_rate_limit("test_scope:owner1", max_requests=2, window_seconds=60)
+        check_rate_limit(db_session, "test_scope:owner1", max_requests=2, window_seconds=60)
     assert exc_info.value.status_code == 429
-    reset_rate_limits()
+    reset_rate_limits(db_session)

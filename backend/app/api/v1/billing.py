@@ -91,28 +91,39 @@ def update_budget_settings(
 
 @router.get("/pricing")
 def list_provider_pricing(
-    _owner: AuthenticatedOwner = Depends(get_current_owner),
+    owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    from app.cost.pricing import is_pricing_effective
+
     ensure_default_pricing_seeded(db)
+    engine = CostEngine(db)
     rows = list(db.scalars(select(ProviderPricing).order_by(ProviderPricing.provider, ProviderPricing.model)))
-    return [
-        {
-            "id": str(r.id),
-            "provider": r.provider,
-            "model": r.model,
-            "operation_type": r.operation_type,
-            "unit_type": r.unit_type,
-            "unit_price_usd": float(r.unit_price_usd),
-            "free_monthly_units": float(r.free_monthly_units),
-            "is_estimated": r.is_estimated,
-            "is_stale": is_pricing_stale(r),
-            "source_url": r.source_url,
-            "last_verified_at": r.last_verified_at.isoformat(),
-            "notes": r.notes,
-        }
-        for r in rows
-    ]
+    out: list[dict] = []
+    for r in rows:
+        est = engine.estimate_operation(owner.user_id, r.provider, r.model, r.operation_type, 1)
+        out.append(
+            {
+                "id": str(r.id),
+                "provider": r.provider,
+                "model": r.model,
+                "operation_type": r.operation_type,
+                "unit_type": r.unit_type,
+                "unit_price_usd": float(r.unit_price_usd),
+                "free_monthly_units": float(r.free_monthly_units),
+                "is_estimated": r.is_estimated,
+                "is_stale": is_pricing_stale(r),
+                "is_effective": is_pricing_effective(r),
+                "billing_tier": getattr(r, "billing_tier", "paid_api"),
+                "classification": est.classification.value,
+                "effective_from": r.effective_from.isoformat() if getattr(r, "effective_from", None) else None,
+                "effective_until": r.effective_until.isoformat() if getattr(r, "effective_until", None) else None,
+                "source_url": r.source_url,
+                "last_verified_at": r.last_verified_at.isoformat(),
+                "notes": r.notes,
+            }
+        )
+    return out
 
 
 @router.put("/pricing")
@@ -216,7 +227,12 @@ def reset_llm_cooldowns(
     """Clear shared DB and in-memory model quota cooldowns across backend and worker processes."""
     from app.providers.gemini_llm import clear_model_cooldowns
 
-    clear_model_cooldowns(db=db)
+    ok = clear_model_cooldowns(db=db)
+    if not ok:
+        raise HTTPException(
+            status_code=503,
+            detail="Failed to clear durable LLM cooldown state in PostgreSQL; local cache left unchanged.",
+        )
     return {"reset": True, "pool": get_llm_pool_status(db=db)}
 
 
@@ -439,27 +455,57 @@ def preview_voice_sample(
 ) -> Response:
     """Synthesize a short expressive voice sample in real time so the owner can audition voices in Settings."""
     from app.config import get_settings
+    from app.core.exceptions import DomainError
+    from app.cost.hooks import ProviderCostHooks
     from app.providers.factory import get_voice_provider
 
     settings = get_settings()
+    budget = CostEngine(db, settings).get_or_create_budget_settings(owner.user_id)
+    effective_settings = settings.model_copy(update={"google_cloud_tts_enabled": bool(budget.tts_enabled)})
+    voice_hooks = ProviderCostHooks(
+        db=db,
+        owner_user_id=owner.user_id,
+        operation_type="voice_narration",
+        expected_units=len(payload.sample_text),
+        scope="voice_preview",
+        record_ledger=True,
+    )
     try:
         provider = get_voice_provider(
-            settings=settings,
+            settings=effective_settings,
             use_mock=False,
             provider_override=payload.provider,
             db=db,
             owner_user_id=owner.user_id,
+            cost_hooks=voice_hooks,
         )
-        res = provider.synthesize(
-            text=payload.sample_text,
-            voice_name=payload.voice_name,
-            speaking_rate=payload.speaking_rate,
-            pitch=payload.pitch,
-        )
+        # Paid single Google Cloud TTS provider is returned unwrapped; preflight explicitly
+        if provider.provider_name == "google_cloud_tts":
+            res_id = voice_hooks.preflight(provider.provider_name, payload.voice_name)
+            try:
+                res = provider.synthesize(
+                    text=payload.sample_text,
+                    voice_name=payload.voice_name,
+                    speaking_rate=payload.speaking_rate,
+                    pitch=payload.pitch,
+                )
+                voice_hooks.settle(res_id, provider=res.provider, model=res.model, actual_units=len(payload.sample_text))
+            except Exception as synth_exc:
+                voice_hooks.release(res_id, reason=str(synth_exc)[:120])
+                raise
+        else:
+            res = provider.synthesize(
+                text=payload.sample_text,
+                voice_name=payload.voice_name,
+                speaking_rate=payload.speaking_rate,
+                pitch=payload.pitch,
+            )
         return Response(
             content=res.audio_bytes,
             media_type=res.mime_type or "audio/wav",
             headers={"X-YTBAT-Voice-Provider": str(res.provider), "X-YTBAT-Voice-Model": str(res.model)},
         )
+    except DomainError as exc:
+        raise exc.to_http() from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Voice audition failed: {exc}") from exc

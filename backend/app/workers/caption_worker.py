@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 import difflib
 import hashlib
 import logging
+import os
 import re
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -27,6 +29,9 @@ DEFAULT_ASS_MARGIN_V = 340
 DEFAULT_ASS_MARGIN_LR = 120
 ACTIVE_WORD_COLOR_BGR = "&H0015CCFF&"  # Vibrant amber-gold highlight in ASS BGR format
 BASE_WORD_COLOR_BGR = "&H00FFFFFF&"
+
+# Per-PID cold-start flag so rolling ETA ranges exclude one-time Faster-Whisper model loads
+_WHISPER_WEIGHTS_LOADED: bool = False
 
 
 def format_srt_timestamp(seconds: float) -> str:
@@ -416,6 +421,10 @@ class CaptionWorker:
         use_faster_whisper: bool = True,
         style_overrides: dict[str, Any] | None = None,
     ) -> tuple[MediaAsset, list[dict[str, Any]]]:
+        global _WHISPER_WEIGHTS_LOADED
+        run_t0 = time.monotonic()
+        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        is_cold = bool(use_faster_whisper and not _WHISPER_WEIGHTS_LOADED)
         run = AgentRun(
             owner_user_id=production.owner_user_id,
             production_id=production.id,
@@ -424,7 +433,14 @@ class CaptionWorker:
             provider="local_faster_whisper",
             model=self.settings.faster_whisper_model,
             status="running",
-            input_summary={"audio_asset_id": str(audio_asset.id)},
+            input_summary={
+                "audio_asset_id": str(audio_asset.id),
+                "audio_duration_sec": float(audio_asset.duration_sec or 0),
+                "output_format": getattr(production, "output_format", "shorts_9x16"),
+                "render_mode": "faster_whisper" if use_faster_whisper else "script_forced_alignment",
+                "is_cold_start": is_cold,
+                "host_profile": {"cpu_count": os.cpu_count() or 1},
+            },
         )
         self.db.add(run)
         self.db.commit()
@@ -432,7 +448,6 @@ class CaptionWorker:
         segments: list[dict[str, Any]] = []
         engine_used = "script_forced_alignment"
         fallback_reason: str | None = None
-        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
         try:
             audio_path = self.storage.get_local_path(audio_asset.storage_key)
             if use_faster_whisper:
@@ -444,6 +459,7 @@ class CaptionWorker:
                         device=self.settings.faster_whisper_device,
                         compute_type="int8",
                     )
+                    _WHISPER_WEIGHTS_LOADED = True
                     audio_input = self._decode_audio_pcm_16k(audio_path)
                     transcribe_target = audio_input if audio_input is not None else audio_path
                     script_prompt = (script.full_narration or "").strip()[:600] or None
@@ -584,6 +600,7 @@ class CaptionWorker:
 
             run.status = "completed"
             run.completed_at = datetime.now(timezone.utc)
+            run.duration_ms = int(round((time.monotonic() - run_t0) * 1000))
             run.output_summary = {
                 "engine": engine_used,
                 "format": "ass",

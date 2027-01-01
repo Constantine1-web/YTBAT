@@ -1,11 +1,18 @@
 # API Reference (`API.md`)
 
-Generated from live FastAPI OpenAPI (`68` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
+Generated from live FastAPI OpenAPI (`69` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
 
 ## Key Upgrades (Epics 1–3)
 - **Epic 1 Hardening:** Stream-capped & magic-byte-verified uploads (`35 MB` music / `50 MB` scene), typed `OnlineMusicFetchRequest` with SSRF protection, typed `AutopilotScheduleUpdate` (`422`), redacted `/api/v1/health`, and sliding-window rate limits on `/autopilot/pitch`, `/billing/voice-preview`, `/channel/analyze-niche`, and `/youtube/oauth/start`.
 - **Epic 2 Multi-Format:** `output_format` (`shorts_9x16` | `longform_16x9`) supported on `/api/v1/autopilot/pitch`, `/api/v1/channel`, and `/api/v1/productions/{production_id}`.
 - **Epic 3 Speed & Reliability:** `POST /api/v1/productions/{production_id}/rebuild-captions` enqueues a `fast`-lane job to re-burn updated `.ass` captions onto cached pre-caption `clean_master` (`<20s` audio-copy).
+- **EPIC 1 Corrective Hardening (Migrations `0008`–`0011`):**
+  - `POST /api/v1/productions/{production_id}/assets/{role}/unlink` — Audited pointer unlink (body `{reason}`) allowed strictly for unshared assets in `IDEA_CREATED`, `CANCELLED`, or `FAILED` states (backs `ON DELETE RESTRICT` FKs).
+  - `GET /api/v1/billing/pricing` now returns `classification`, `billing_tier`, `is_effective`, `effective_from`, and `effective_until`.
+  - `GET /api/v1/billing/llm-pool` now returns `google_billing_mode`, `cooldown_sync_status` (`postgres_synced` | `degraded_local_only` | `local_only`), and `last_synced_at`.
+  - `POST /api/v1/billing/llm-pool/reset-cooldowns` returns `HTTP 503` if durable PostgreSQL deletion fails.
+  - Rate-limited endpoints now enforce shared atomic `api_rate_limits` buckets (`HTTP 429` + `Retry-After` + `X-RateLimit-*`, `HTTP 503` fail-closed on DB outage).
+  - `pipeline_progress` now separates `CAPTIONING` and includes `eta_range` (`min_sec`, `max_sec`, `sample_count`, `basis`).
 
 ## Endpoints
 
@@ -57,6 +64,7 @@ Generated from live FastAPI OpenAPI (`68` paths). All endpoints except `/api/v1/
 | `POST` | `/api/v1/productions/{production_id}/ai-optimize-edit` | `productions` | Ai Optimize Production Edit |
 | `POST` | `/api/v1/productions/{production_id}/approve-script` | `productions` | Approve Script And Produce |
 | `POST` | `/api/v1/productions/{production_id}/approve-storyboard` | `productions` | Approve Storyboard |
+| `POST` | `/api/v1/productions/{production_id}/assets/{role}/unlink` | `productions` | Unlink Production Asset (Audited) |
 | `POST` | `/api/v1/productions/{production_id}/cancel` | `productions` | Cancel Production |
 | `GET` | `/api/v1/productions/{production_id}/captions` | `productions` | Get Captions |
 | `PUT` | `/api/v1/productions/{production_id}/captions` | `productions` | Update Captions |
@@ -87,4 +95,4 @@ Generated from live FastAPI OpenAPI (`68` paths). All endpoints except `/api/v1/
 | `POST` | `/api/v1/youtube/productions/{production_id}/upload-private` | `youtube` | Upload Production Privately |
 | `GET` | `/api/v1/youtube/uploads` | `youtube` | List Youtube Uploads |
 
-**Total OpenAPI operations:** 75
+**Total OpenAPI operations:** 76

@@ -216,9 +216,15 @@ def list_productions(
             scene_counts_map[pid] = (int(done_cnt or 0), int(total_cnt or 0))
 
     results: list[ProductionOut] = []
+    eta_cache: dict[str, dict[str, Any]] = {}
     for p in prods:
         out = ProductionOut.model_validate(p)
-        out.pipeline_progress = compute_pipeline_progress(p, scene_counts=scene_counts_map.get(p.id))
+        out.pipeline_progress = compute_pipeline_progress(
+            p,
+            scene_counts=scene_counts_map.get(p.id),
+            db=db,
+            eta_cache=eta_cache,
+        )
         results.append(out)
     return results
 
@@ -372,7 +378,7 @@ def get_production_detail(
     )
     total_scenes = len(scenes)
     fallback_ratio = round(tier_counts["degraded_fallback_card"] / total_scenes, 3) if total_scenes else 0.0
-    pipeline_progress = compute_pipeline_progress(prod, scenes=scenes, runs=runs)
+    pipeline_progress = compute_pipeline_progress(prod, scenes=scenes, runs=runs, db=db)
     prod_out = ProductionOut.model_validate(prod)
     prod_out.pipeline_progress = pipeline_progress
 
@@ -1386,6 +1392,95 @@ def cancel_production(
     )
     db.commit()
     return {"status": "cancelled", "state": prod.state}
+
+
+class AssetUnlinkRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+_UNLINKABLE_ROLES: dict[str, str] = {
+    "final_video": "final_video_asset_id",
+    "thumbnail": "thumbnail_asset_id",
+    "music": "music_asset_id",
+    "captions": "captions_asset_id",
+}
+_UNLINK_ALLOWED_STATES = {"IDEA_CREATED", "CANCELLED", "FAILED"}
+
+
+@router.post("/{production_id}/assets/{role}/unlink")
+def unlink_production_asset(
+    production_id: UUID,
+    role: str,
+    payload: AssetUnlinkRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Explicitly audited unlink of a production asset pointer for draft/cancelled/failed productions only."""
+    col_name = _UNLINKABLE_ROLES.get(role)
+    if col_name is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid asset role '{role}'. Allowed: {sorted(_UNLINKABLE_ROLES.keys())}.",
+        )
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    if prod.state not in _UNLINK_ALLOWED_STATES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot unlink '{role}' while production is in state '{prod.state}'. "
+                f"Allowed only in {sorted(_UNLINK_ALLOWED_STATES)}."
+            ),
+        )
+    previous_asset_id = getattr(prod, col_name)
+    if previous_asset_id is None:
+        return {"status": "already_unlinked", "role": role, "previous_asset_id": None}
+
+    # Check whether any OTHER production still references this exact asset
+    other_refs = int(
+        db.scalar(
+            select(func.count(Production.id)).where(
+                Production.id != prod.id,
+                (
+                    (Production.final_video_asset_id == previous_asset_id)
+                    | (Production.thumbnail_asset_id == previous_asset_id)
+                    | (Production.music_asset_id == previous_asset_id)
+                    | (Production.captions_asset_id == previous_asset_id)
+                ),
+            )
+        )
+        or 0
+    )
+    if role in {"final_video", "thumbnail"} and other_refs > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Asset {previous_asset_id} is referenced by {other_refs} other production(s); unlink refused.",
+        )
+
+    # AuditLog written atomically in the same transaction BEFORE clearing the FK pointer
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="production_asset_unlinked",
+            resource_type="production",
+            resource_id=str(prod.id),
+            details={
+                "role": role,
+                "previous_asset_id": str(previous_asset_id),
+                "other_production_refs": other_refs,
+                "reason": payload.reason.strip(),
+                "production_state": prod.state,
+            },
+        )
+    )
+    setattr(prod, col_name, None)
+    db.commit()
+    return {
+        "status": "unlinked",
+        "role": role,
+        "previous_asset_id": str(previous_asset_id),
+        "other_production_refs": other_refs,
+    }
 
 
 @router.patch("/{production_id}/music", response_model=ProductionOut)

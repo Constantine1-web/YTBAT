@@ -1073,9 +1073,16 @@ export default function SettingsPage() {
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-semibold text-studio-text">Free AI Model Pool</span>
               {llmPool && (
-                <span className="text-[11px] text-studio-emerald">
-                  {llmPool.available_gemini_count ?? 0}/{llmPool.gemini_models?.length ?? 0} ready
-                </span>
+                <div className="flex items-center gap-2">
+                  {llmPool.cooldown_sync_status === "degraded_local_only" && (
+                    <StatusBadge tone="yellow" dot size="sm">
+                      Cooldown sync degraded
+                    </StatusBadge>
+                  )}
+                  <span className="text-[11px] text-studio-emerald">
+                    {llmPool.available_gemini_count ?? 0}/{llmPool.gemini_models?.length ?? 0} ready
+                  </span>
+                </div>
               )}
             </div>
 
