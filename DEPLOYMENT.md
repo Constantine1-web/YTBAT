@@ -27,7 +27,7 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
 ### Prerequisites
 - A domain or subdomain (e.g. `studio.yourdomain.com`) with an **A record** pointing to your VPS public IP.
 - Ports **80** and **443** open in the VPS firewall/security list.
-- All 5 SQL migrations applied in Supabase (`supabase/migrations/0001` through `0005`).
+- All 13 sequential SQL migrations applied in Supabase (`supabase/migrations/0001` through `0013`), verified with `python /app/scripts/check_schema_parity.py`.
 
 ### Step-by-Step Setup on the VPS
 
@@ -67,6 +67,7 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
 
    # Zero-direct-charge AI & Media defaults
    GOOGLE_API_KEY=...
+   GOOGLE_BILLING_MODE=ai_studio_free
    GOOGLE_GENAI_USE_VERTEXAI=false
    ALLOW_PAID_API_CALLS=false
    VIDEO_GENERATION_ENABLED=false
@@ -76,6 +77,14 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
    VOICE_PROVIDER=kokoro_tts
    KOKORO_ENABLED=true
    KOKORO_VOICE=am_michael
+
+   # Reverse-proxy rate limiting, host render concurrency & retention (EPICs 1-3)
+   TRUSTED_PROXY_CIDRS=172.16.0.0/12,10.0.0.0/8
+   MAX_RENDER_CONCURRENCY=1
+   RENDER_HOST_KEY=prod-vps-1
+   MIN_FREE_DISK_BYTES=2147483648
+   CLEAN_MASTER_RETENTION_DAYS=30
+   CLEAN_MASTER_SUPERSEDED_GRACE_DAYS=7
    ```
 
 4. **Update Google Cloud Console & Supabase Redirect URLs:**
@@ -104,6 +113,8 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
 - **YouTube OAuth "Testing" Mode (7-day refresh token expiry):** While your Google Cloud OAuth consent screen is in *Testing* mode, refresh tokens expire every 7 days. Re-click **Connect YouTube** in Publishing when needed, or publish the OAuth app in Google Cloud Console for long-lived refresh tokens.
 - **Optional Cloudflare R2 Media Storage:** Single-VPS named Docker volumes (`ytbat_media`) work at `$0` with zero extra accounts. If you later outgrow VPS disk space, set `STORAGE_BACKEND=r2` and supply `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`.
 - **Single-Owner Lock:** Keep `DEV_AUTH_BYPASS=false` and `OWNER_USER_ID` set so no other Supabase account can access your studio API.
+- **Pre-SaaS Database Role Gate (Decision C):** Current live connections use Supabase's `postgres` role (`rolbypassrls=true`), which protects PostgREST/JWT clients but bypasses RLS on direct SQLAlchemy queries. Before opening YTBAT to external multi-tenant users, migrate to a dedicated `NOBYPASSRLS` application role with transaction-scoped tenant context and cross-tenant rejection tests.
+- **Container User Note:** Runtime containers currently run as `root` for compatibility with existing bind-mounted `./storage` and `ytbat_whisper_cache` volumes; switch to a non-root UID after migrating volume ownership on a fresh VPS.
 - **Updating the VPS:**
   ```bash
   git pull origin main
