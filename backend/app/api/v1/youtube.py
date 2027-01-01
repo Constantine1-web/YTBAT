@@ -65,6 +65,15 @@ def get_youtube_connection(
                 if "invalid_grant" in str(exc).lower()
                 else str(exc)[:220]
             )
+            if "invalid_grant" in str(exc).lower():
+                from app.core.notifications import send_alert_webhook
+
+                send_alert_webhook(
+                    "youtube_oauth_expired",
+                    "YouTube Connection Expired",
+                    "Stored OAuth refresh token expired or was revoked. Reconnect YouTube in YTBAT Studio.",
+                    details={"channel_id": cred.channel_id},
+                )
 
     return {
         "connected": True,

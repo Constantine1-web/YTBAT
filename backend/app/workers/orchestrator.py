@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger("ytbat.orchestrator")
 
+from app.core.notifications import send_alert_webhook
 from app.core.state_machine import PIPELINE_STATES, ProductionState, validate_transition
 from app.db.models import (
     AuditLog,
@@ -89,6 +90,8 @@ class ProductionOrchestrator:
                 self._regenerate_single_scene(production, scene_id, use_mock=use_mock)
             elif job.job_type == "rebuild_edit":
                 self._rebuild_audio_and_edit(production, channel, use_mock=use_mock)
+            elif job.job_type == "rebuild_captions":
+                self._rebuild_captions_fast(production, channel, use_mock=use_mock)
             elif job.job_type == "poll_youtube_processing":
                 from app.youtube.client import YouTubeService
 
@@ -100,6 +103,13 @@ class ProductionOrchestrator:
                 production.state = ProductionState.FAILED.value
                 production.last_error = str(exc)[:2000]
                 self.db.commit()
+            if job.attempt_count >= job.max_attempts:
+                send_alert_webhook(
+                    "job_failed",
+                    f"Job Failed: {production.title}",
+                    f"Job '{job.job_type}' failed terminally: {str(exc)[:300]}",
+                    details={"production_id": str(production.id), "job_type": job.job_type},
+                )
             raise
 
     def _run_to_storyboard_or_final(
@@ -289,6 +299,30 @@ class ProductionOrchestrator:
         if production.state == ProductionState.QUALITY_ASSURANCE.value:
             QualityAssuranceWorker(self.db).inspect(production)
             self.transition_state(production, ProductionState.AWAITING_PRODUCTION_APPROVAL)
+            send_alert_webhook(
+                "render_ready",
+                f"Ready for Review: {production.title}",
+                "Final video rendered and passed QA. Open Review Queue to approve private upload.",
+                details={"production_id": str(production.id), "output_format": getattr(production, "output_format", "shorts_9x16")},
+            )
+
+    def _rebuild_captions_fast(self, production: Production, channel: ChannelProfile, use_mock: bool = False) -> None:
+        """Fast <20s caption-only re-burn using cached pre-caption clean_master; falls back to full rebuild if missing."""
+        cap_asset = (
+            self.db.get(MediaAsset, production.captions_asset_id)
+            if production.captions_asset_id
+            else None
+        )
+        if not use_mock and cap_asset is not None:
+            rebuilt = EditingWorker(self.db).rebuild_captions_only(production, cap_asset)
+            if rebuilt is not None:
+                self.transition_state(production, ProductionState.QUALITY_ASSURANCE)
+                QualityAssuranceWorker(self.db).inspect(production)
+                self.transition_state(production, ProductionState.AWAITING_PRODUCTION_APPROVAL)
+                return
+
+        # Fallback cleanly if no cached clean_master exists yet
+        self._rebuild_audio_and_edit(production, channel, use_mock=use_mock)
 
     def _regenerate_single_scene(self, production: Production, scene_id: UUID, use_mock: bool = False) -> None:
         from app.workers.video_worker import VideoGenerationWorker

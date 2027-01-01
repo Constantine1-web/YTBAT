@@ -4,10 +4,28 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, select, update
+from sqlalchemy import and_, case, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import ProductionJob
+
+FAST_LANE_JOBS: frozenset[str] = frozenset(
+    {
+        "poll_youtube_processing",
+        "analytics_sync",
+        "regenerate_scene",
+        "rebuild_captions",
+        "ai_optimize_edit",
+        "sync_channel",
+    }
+)
+
+
+def resolve_job_lane(job_type: str, explicit_lane: str | None = None) -> str:
+    """Assign quick interactive/polling jobs to 'fast' lane and heavy renders to 'render' lane."""
+    if explicit_lane in {"fast", "render"}:
+        return explicit_lane
+    return "fast" if job_type in FAST_LANE_JOBS else "render"
 
 
 def _utcnow() -> datetime:
@@ -37,8 +55,9 @@ class PostgresJobQueue:
         priority: int = 100,
         max_attempts: int = 3,
         idempotency_key: str | None = None,
+        lane: str | None = None,
     ) -> ProductionJob:
-        """Enqueue a new job idempotently."""
+        """Enqueue a new job idempotently onto either the 'fast' or 'render' lane."""
         if idempotency_key:
             existing = self.db.scalar(
                 select(ProductionJob).where(ProductionJob.idempotency_key == idempotency_key)
@@ -46,13 +65,16 @@ class PostgresJobQueue:
             if existing is not None:
                 return existing
 
+        resolved_lane = resolve_job_lane(job_type, explicit_lane=lane)
+        resolved_priority = min(priority, 50) if resolved_lane == "fast" else priority
         job = ProductionJob(
             owner_user_id=owner_user_id,
             production_id=production_id,
             job_type=job_type,
+            lane=resolved_lane,
             payload=payload,
             status="pending",
-            priority=priority,
+            priority=resolved_priority,
             max_attempts=max_attempts,
             idempotency_key=idempotency_key,
         )
@@ -61,18 +83,26 @@ class PostgresJobQueue:
         self.db.refresh(job)
         return job
 
-    def claim_next(self, worker_id: str, lease_seconds: int = 120) -> ProductionJob | None:
-        """Atomically claim the highest-priority ready job using FOR UPDATE SKIP LOCKED on PostgreSQL."""
+    def claim_next(
+        self,
+        worker_id: str,
+        lease_seconds: int = 120,
+        lane: str | None = None,
+    ) -> ProductionJob | None:
+        """Atomically claim the highest-priority ready job (prioritizing 'fast' ahead of 'render' when lane=None)."""
         now = _utcnow()
+        filters = [
+            ProductionJob.status == "pending",
+            ProductionJob.available_at <= now,
+        ]
+        if lane in {"fast", "render"}:
+            filters.append(ProductionJob.lane == lane)
+
+        lane_rank = case((ProductionJob.lane == "fast", 0), else_=1)
         stmt = (
             select(ProductionJob)
-            .where(
-                and_(
-                    ProductionJob.status == "pending",
-                    ProductionJob.available_at <= now,
-                )
-            )
-            .order_by(ProductionJob.priority.asc(), ProductionJob.created_at.asc())
+            .where(and_(*filters))
+            .order_by(lane_rank.asc(), ProductionJob.priority.asc(), ProductionJob.created_at.asc())
             .limit(1)
         )
         if self.db.bind is not None and self.db.bind.dialect.name == "postgresql":

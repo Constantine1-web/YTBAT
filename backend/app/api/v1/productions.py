@@ -1228,6 +1228,28 @@ def rebuild_production_edit(
     return {"status": "queued", "job_id": str(job.id), "state": prod.state}
 
 
+@router.post("/{production_id}/rebuild-captions")
+def rebuild_production_captions_only(
+    production_id: UUID,
+    use_mock: bool = False,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Fast-lane caption re-burn onto cached pre-caption clean_master without re-encoding scene transitions."""
+    prod = _get_owned_production(db, production_id, owner.user_id)
+    validate_transition(prod.state, ProductionState.VIDEO_EDITING)
+    prod.previous_state = prod.state
+    prod.state = ProductionState.VIDEO_EDITING.value
+    db.commit()
+    job = PostgresJobQueue(db).enqueue(
+        owner_user_id=owner.user_id,
+        production_id=prod.id,
+        job_type="rebuild_captions",
+        payload={"use_mock": use_mock},
+    )
+    return {"status": "queued", "job_id": str(job.id), "lane": job.lane, "state": prod.state}
+
+
 @router.post("/{production_id}/retry")
 def retry_production(
     production_id: UUID,

@@ -1,14 +1,11 @@
 # API Reference (`API.md`)
 
-Generated from FastAPI OpenAPI (`67` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
+Generated from live FastAPI OpenAPI (`68` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
 
-## Security & Validation Hardening (Epic 1)
-- `POST /api/v1/assets/music-library`: Stream-capped (`35 MB`), extension/MIME allowlisted, and magic-byte verified (`MP3`/`OGG`/`WAV`/`FLAC`).
-- `POST /api/v1/assets/music-library/fetch-online`: Typed `OnlineMusicFetchRequest` schema with SSRF protection (HTTPS-only, public-IP DNS check, per-hop redirect check, audio MIME verification).
-- `POST /api/v1/productions/{production_id}/scenes/{scene_id}/upload`: Stream-capped (`50 MB`) with magic-byte verification (`PNG`/`JPEG`/`WebP`/`MP4`/`MOV`/`WebM`).
-- `PUT /api/v1/autopilot/schedule`: Typed `AutopilotScheduleUpdate` schema (returns `422` on invalid bounds) stored in `autopilot_schedules`.
-- `GET /api/v1/health`: Redacts raw database exception details publicly.
-- Rate limits (sliding-window per owner): `POST /api/v1/autopilot/pitch` (`12/min`), `POST /api/v1/billing/voice-preview` (`15/min`), `POST /api/v1/channel/analyze-niche` (`15/min`), `GET /api/v1/youtube/oauth/start` (`10/min`).
+## Key Upgrades (Epics 1–3)
+- **Epic 1 Hardening:** Stream-capped & magic-byte-verified uploads (`35 MB` music / `50 MB` scene), typed `OnlineMusicFetchRequest` with SSRF protection, typed `AutopilotScheduleUpdate` (`422`), redacted `/api/v1/health`, and sliding-window rate limits on `/autopilot/pitch`, `/billing/voice-preview`, `/channel/analyze-niche`, and `/youtube/oauth/start`.
+- **Epic 2 Multi-Format:** `output_format` (`shorts_9x16` | `longform_16x9`) supported on `/api/v1/autopilot/pitch`, `/api/v1/channel`, and `/api/v1/productions/{production_id}`.
+- **Epic 3 Speed & Reliability:** `POST /api/v1/productions/{production_id}/rebuild-captions` enqueues a `fast`-lane job to re-burn updated `.ass` captions onto cached pre-caption `clean_master` (`<20s` audio-copy).
 
 ## Endpoints
 
@@ -66,6 +63,7 @@ Generated from FastAPI OpenAPI (`67` paths). All endpoints except `/api/v1/healt
 | `PATCH` | `/api/v1/productions/{production_id}/metadata` | `productions` | Update Production Metadata |
 | `PATCH` | `/api/v1/productions/{production_id}/music` | `productions` | Select Production Music |
 | `POST` | `/api/v1/productions/{production_id}/override-editorial` | `productions` | Override Editorial Hold |
+| `POST` | `/api/v1/productions/{production_id}/rebuild-captions` | `productions` | Rebuild Production Captions Only |
 | `POST` | `/api/v1/productions/{production_id}/rebuild-edit` | `productions` | Rebuild Production Edit |
 | `POST` | `/api/v1/productions/{production_id}/retry` | `productions` | Retry Production |
 | `POST` | `/api/v1/productions/{production_id}/revise-editorial` | `productions` | Revise Editorial Hold |
@@ -89,4 +87,4 @@ Generated from FastAPI OpenAPI (`67` paths). All endpoints except `/api/v1/healt
 | `POST` | `/api/v1/youtube/productions/{production_id}/upload-private` | `youtube` | Upload Production Privately |
 | `GET` | `/api/v1/youtube/uploads` | `youtube` | List Youtube Uploads |
 
-**Total OpenAPI operations:** 74
+**Total OpenAPI operations:** 75

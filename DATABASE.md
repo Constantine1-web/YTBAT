@@ -7,6 +7,7 @@ All sequential, backward-compatible SQL migrations reside in `supabase/migration
 - `0004_production_upgrades.sql`: Adds `productions.music_asset_id`, `youtube_uploads.scheduled_publish_at`, and the `SCHEDULED` production lifecycle state.
 - `0005_hardening_and_shared_state.sql`: Enables RLS on `provider_pricing` (matching live Supabase), adds `ON DELETE SET NULL` FKs on `productions` asset pointers, aligns `channel_profiles.default_voice_profile` default to `kokoro_tts` / `am_michael`, and creates `llm_model_cooldowns` (cross-process cooldown sync) and `autopilot_schedules` (dedicated owner-scoped scheduler config).
 - `0006_multi_format_profiles.sql`: Adds `output_format` (`shorts_9x16` | `longform_16x9`) to `productions` and `default_output_format` to `channel_profiles`, and relaxes `chk_target_duration_range` to `15..1200` (format-checked in `app/core/formats.py`).
+- `0007_queue_lanes.sql`: Adds `production_jobs.lane` (`fast` | `render`) with composite index `idx_production_jobs_lane_claim` so interactive jobs (caption re-burns, scene regens, YouTube polling, analytics sync) jump ahead of long renders.
 
 ## Tables (24 total)
 1. `channel_profiles` — Single-owner channel identity, niche blueprint, voice profile, and format defaults.

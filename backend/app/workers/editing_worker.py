@@ -977,11 +977,12 @@ class EditingWorker:
                 stitched_dur = self._safe_probe_duration(video_only, fallback=actual_audio_dur or 30.0)
                 final_mp4 = work_dir / "final_short.mp4"
 
-                # Apply niche-matched color grade, vignette polish, and kinetic top progress bar BEFORE caption burn
-                vf_filters = [
+                # Stage A: Render clean pre-caption graded + audio-mixed master (cached for <20s caption-only re-burns!)
+                clean_vf_filters = [
                     niche_color_grade,
                     f"drawbox=x=0:y=0:w='iw*min(1,t/{max(1.0, stitched_dur):.3f})':h=6:color={niche_progress_hex}@0.92:t=fill",
                 ]
+                caption_vf_filter: str | None = None
                 if captions_asset is not None:
                     cap_src = Path(self.storage.get_local_path(captions_asset.storage_key))
                     if cap_src.exists():
@@ -990,12 +991,12 @@ class EditingWorker:
                             ass_local = work_dir / "captions.ass"
                             ass_local.write_bytes(cap_src.read_bytes())
                             escaped = ass_local.as_posix().replace(":", "\\:")
-                            vf_filters.append(f"ass='{escaped}'")
+                            caption_vf_filter = f"ass='{escaped}'"
                         else:
                             srt_local = work_dir / "captions.srt"
                             srt_local.write_bytes(cap_src.read_bytes())
                             escaped = srt_local.as_posix().replace(":", "\\:")
-                            vf_filters.append(
+                            caption_vf_filter = (
                                 f"subtitles='{escaped}':force_style='FontName=Liberation Sans,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=120'"
                             )
 
@@ -1006,7 +1007,8 @@ class EditingWorker:
                 cue_schedule: list[tuple[float, int]] = []
                 next_input_idx = 2
 
-                cmd_render = [
+                clean_master_mp4 = work_dir / "clean_master.mp4"
+                cmd_clean = [
                     self.settings.ffmpeg_bin,
                     "-y",
                     "-i",
@@ -1021,7 +1023,7 @@ class EditingWorker:
                         cue_wav = work_dir / f"sfx_{cue}.wav"
                         if synthesize_scene_sfx(self.settings.ffmpeg_bin, cue, cue_wav):
                             cue_files[cue] = (next_input_idx, cue_wav)
-                            cmd_render.extend(["-i", str(cue_wav)])
+                            cmd_clean.extend(["-i", str(cue_wav)])
                             next_input_idx += 1
                     if cue in cue_files:
                         cue_schedule.append((offset_sec, cue_files[cue][0]))
@@ -1033,24 +1035,24 @@ class EditingWorker:
                         delay_branches.append(f"[{inp_idx}:a]adelay={ms}|{ms},volume=0.38[sfx{c_idx}]")
                     inputs_list = "[1:a]" + "".join(f"[sfx{c_idx}]" for c_idx in range(len(cue_schedule)))
                     audio_fc = (
-                        f"[0:v]{','.join(vf_filters)}[vout];"
+                        f"[0:v]{','.join(clean_vf_filters)}[vout];"
                         + ";".join(delay_branches)
                         + f";{inputs_list}amix=inputs={1 + len(cue_schedule)}:duration=first:normalize=0,apad=pad_dur=0.6[aout]"
                     )
-                    cmd_render.extend(["-filter_complex", audio_fc, "-map", "[vout]", "-map", "[aout]"])
+                    cmd_clean.extend(["-filter_complex", audio_fc, "-map", "[vout]", "-map", "[aout]"])
                 else:
-                    cmd_render.extend(["-vf", ",".join(vf_filters), "-af", "apad=pad_dur=0.6"])
+                    cmd_clean.extend(["-vf", ",".join(clean_vf_filters), "-af", "apad=pad_dur=0.6"])
 
-                cmd_render.extend(
+                cmd_clean.extend(
                     [
                         "-r",
                         "30",
                         "-c:v",
                         "libx264",
                         "-preset",
-                        "fast",
+                        "veryfast",
                         "-crf",
-                        "21",
+                        "20",
                         "-pix_fmt",
                         "yuv420p",
                         "-c:a",
@@ -1062,10 +1064,37 @@ class EditingWorker:
                         "-movflags",
                         "+faststart",
                         "-shortest",
-                        str(final_mp4),
+                        str(clean_master_mp4),
                     ]
                 )
-                subprocess.run(cmd_render, check=True, capture_output=True, text=True)
+                subprocess.run(cmd_clean, check=True, capture_output=True, text=True)
+
+                # Stage B: Fast caption burn onto cached clean master (audio copied losslessly)
+                if caption_vf_filter:
+                    cmd_burn = [
+                        self.settings.ffmpeg_bin,
+                        "-y",
+                        "-i",
+                        str(clean_master_mp4),
+                        "-vf",
+                        caption_vf_filter,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "21",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "copy",
+                        "-movflags",
+                        "+faststart",
+                        str(final_mp4),
+                    ]
+                    subprocess.run(cmd_burn, check=True, capture_output=True, text=True)
+                else:
+                    shutil.copy2(clean_master_mp4, final_mp4)
 
                 probe = self.probe_media(final_mp4)
                 v_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), {})
@@ -1082,11 +1111,38 @@ class EditingWorker:
                     owner_user_id=production.owner_user_id,
                     source_type="channel_owned",
                     licensor_name="channel_production",
-                    license_name="Assembled final YouTube Short master",
+                    license_name="Assembled final YouTube master",
                     commercial_use_allowed=True,
                     verified_by_owner=True,
                 )
                 self.db.add(rights)
+                self.db.flush()
+
+                # Persist clean pre-caption master for <20s caption-only re-burns
+                clean_bytes = clean_master_mp4.read_bytes()
+                clean_key = f"productions/{production.id}/intermediate/clean_master_{fmt.width}x{fmt.height}.mp4"
+                self.storage.save_bytes(clean_key, clean_bytes, content_type="video/mp4")
+                clean_asset = MediaAsset(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    rights_id=rights.id,
+                    asset_type="clean_master",
+                    storage_backend=self.storage.backend_name,
+                    storage_key=clean_key,
+                    mime_type="video/mp4",
+                    file_size_bytes=len(clean_bytes),
+                    duration_sec=Decimal(str(round(duration_val, 3))),
+                    width=int(v_stream.get("width", fmt.width)),
+                    height=int(v_stream.get("height", fmt.height)),
+                    fps=Decimal("30.00"),
+                    codec_video=v_stream.get("codec_name", "h264"),
+                    codec_audio=a_stream.get("codec_name", "aac"),
+                    sha256=hashlib.sha256(clean_bytes).hexdigest(),
+                    provider="ffmpeg",
+                    model="clean_pre_caption_master",
+                    is_intermediate=True,
+                )
+                self.db.add(clean_asset)
                 self.db.flush()
 
                 final_bytes = final_mp4.read_bytes()
@@ -1164,6 +1220,151 @@ class EditingWorker:
                 self.db.refresh(final_asset)
                 self.db.refresh(primary_thumb)
                 return final_asset, primary_thumb
+        except Exception as exc:
+            run.status = "failed"
+            run.completed_at = datetime.now(timezone.utc)
+            run.error_message = str(exc)
+            self.db.commit()
+            raise
+
+    def rebuild_captions_only(
+        self,
+        production: Production,
+        captions_asset: MediaAsset,
+    ) -> MediaAsset | None:
+        """Fast <20s caption-only re-burn onto cached pre-caption clean_master (lossless audio copy)."""
+        if shutil.which(self.settings.ffmpeg_bin) is None:
+            return None
+        clean_master = self.db.scalar(
+            select(MediaAsset)
+            .where(
+                MediaAsset.production_id == production.id,
+                MediaAsset.asset_type == "clean_master",
+            )
+            .order_by(MediaAsset.created_at.desc())
+            .limit(1)
+        )
+        if clean_master is None:
+            return None
+
+        clean_path = Path(self.storage.get_local_path(clean_master.storage_key))
+        cap_src = Path(self.storage.get_local_path(captions_asset.storage_key))
+        if not clean_path.exists() or not cap_src.exists():
+            return None
+
+        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        run = AgentRun(
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
+            worker_name=self.worker_name,
+            stage="VIDEO_EDITING",
+            provider="ffmpeg",
+            model="fast_caption_reburn",
+            status="running",
+            input_summary={"clean_master_id": str(clean_master.id), "captions_asset_id": str(captions_asset.id)},
+        )
+        self.db.add(run)
+        self.db.commit()
+
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"ytbat_cap_{production.id}_") as tmp:
+                work_dir = Path(tmp)
+                is_ass = captions_asset.asset_type == "captions_ass" or cap_src.suffix.lower() == ".ass"
+                if is_ass:
+                    cap_local = work_dir / "captions.ass"
+                    cap_local.write_bytes(cap_src.read_bytes())
+                    escaped = cap_local.as_posix().replace(":", "\\:")
+                    vf = f"ass='{escaped}'"
+                else:
+                    cap_local = work_dir / "captions.srt"
+                    cap_local.write_bytes(cap_src.read_bytes())
+                    escaped = cap_local.as_posix().replace(":", "\\:")
+                    vf = f"subtitles='{escaped}':force_style='FontName=Liberation Sans,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=120'"
+
+                out_mp4 = work_dir / "final_reburn.mp4"
+                subprocess.run(
+                    [
+                        self.settings.ffmpeg_bin,
+                        "-y",
+                        "-i",
+                        str(clean_path),
+                        "-vf",
+                        vf,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "21",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "copy",
+                        "-movflags",
+                        "+faststart",
+                        str(out_mp4),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+                probe = self.probe_media(out_mp4)
+                v_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), {})
+                a_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "audio"), {})
+                duration_val = float(probe.get("format", {}).get("duration", 0.0))
+
+                rights = AssetRights(
+                    owner_user_id=production.owner_user_id,
+                    source_type="channel_owned",
+                    licensor_name="channel_production",
+                    license_name="Fast caption-rebuilt YouTube master",
+                    commercial_use_allowed=True,
+                    verified_by_owner=True,
+                )
+                self.db.add(rights)
+                self.db.flush()
+
+                final_bytes = out_mp4.read_bytes()
+                final_key = f"productions/{production.id}/final/video_{fmt.width}x{fmt.height}.mp4"
+                self.storage.save_bytes(final_key, final_bytes, content_type="video/mp4")
+
+                final_asset = MediaAsset(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    rights_id=rights.id,
+                    asset_type="final_video",
+                    storage_backend=self.storage.backend_name,
+                    storage_key=final_key,
+                    mime_type="video/mp4",
+                    file_size_bytes=len(final_bytes),
+                    duration_sec=Decimal(str(round(duration_val, 3))),
+                    width=int(v_stream.get("width", fmt.width)),
+                    height=int(v_stream.get("height", fmt.height)),
+                    fps=Decimal("30.00"),
+                    codec_video=v_stream.get("codec_name", "h264"),
+                    codec_audio=a_stream.get("codec_name", "aac"),
+                    sha256=hashlib.sha256(final_bytes).hexdigest(),
+                    provider="ffmpeg",
+                    model="fast_caption_reburn",
+                    is_intermediate=False,
+                    ffprobe_metadata=probe,
+                )
+                self.db.add(final_asset)
+                self.db.flush()
+                production.final_video_asset_id = final_asset.id
+                production.actual_duration_sec = Decimal(str(round(duration_val, 2)))
+
+                run.status = "completed"
+                run.completed_at = datetime.now(timezone.utc)
+                run.output_summary = {
+                    "final_video_asset_id": str(final_asset.id),
+                    "mode": "fast_caption_reburn",
+                    "duration_sec": duration_val,
+                }
+                self.db.commit()
+                self.db.refresh(final_asset)
+                return final_asset
         except Exception as exc:
             run.status = "failed"
             run.completed_at = datetime.now(timezone.utc)

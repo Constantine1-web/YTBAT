@@ -1,6 +1,7 @@
 """Caption Worker: Faster-Whisper word-level timestamps, Shorts-grade ASS karaoke captions, and editable sync."""
 
 from datetime import datetime, timezone
+import difflib
 import hashlib
 import logging
 import re
@@ -108,6 +109,48 @@ def synthesize_word_timings(text: str, start: float, end: float) -> list[dict[st
         words.append({"word": tok, "start": round(cursor, 3), "end": round(w_end, 3)})
         cursor = w_end
     return words
+
+
+def align_whisper_words_to_script(
+    whisper_words: list[dict[str, Any]],
+    script_text: str,
+    similarity_threshold: float = 0.68,
+) -> list[dict[str, Any]]:
+    """Snap phonetically misheard Faster-Whisper tokens (e.g. 'wailing' -> 'whaling') to canonical script spelling.
+
+    Preserves Whisper's exact word-level start/end timestamps and only substitutes high-similarity matches.
+    """
+    if not whisper_words or not (script_text or "").strip():
+        return whisper_words
+
+    script_tokens = [tok for tok in re.findall(r"\S+", script_text) if re.search(r"[A-Za-z0-9]", tok)]
+    if not script_tokens:
+        return whisper_words
+
+    def _norm(tok: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", tok.lower())
+
+    w_norms = [_norm(str(w.get("word", ""))) for w in whisper_words]
+    s_norms = [_norm(tok) for tok in script_tokens]
+
+    aligned = [dict(w) for w in whisper_words]
+    matcher = difflib.SequenceMatcher(a=w_norms, b=s_norms, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1):
+                src_tok = script_tokens[j1 + offset]
+                # Preserve exact capitalization & punctuation from script
+                aligned[i1 + offset]["word"] = src_tok
+        elif tag == "replace" and (i2 - i1) == (j2 - j1):
+            for offset in range(i2 - i1):
+                wn = w_norms[i1 + offset]
+                sn = s_norms[j1 + offset]
+                if not wn or not sn:
+                    continue
+                ratio = difflib.SequenceMatcher(a=wn, b=sn).ratio()
+                if ratio >= similarity_threshold:
+                    aligned[i1 + offset]["word"] = script_tokens[j1 + offset]
+    return aligned
 
 
 def build_word_beats(
@@ -403,7 +446,12 @@ class CaptionWorker:
                     )
                     audio_input = self._decode_audio_pcm_16k(audio_path)
                     transcribe_target = audio_input if audio_input is not None else audio_path
-                    fw_segments, _info = model.transcribe(transcribe_target, word_timestamps=True)
+                    script_prompt = (script.full_narration or "").strip()[:600] or None
+                    fw_segments, _info = model.transcribe(
+                        transcribe_target,
+                        word_timestamps=True,
+                        initial_prompt=script_prompt,
+                    )
                     collected_words: list[dict[str, Any]] = []
                     for seg in fw_segments:
                         seg_words = getattr(seg, "words", None) or []
@@ -423,12 +471,16 @@ class CaptionWorker:
                                 synthesize_word_timings(seg.text.strip(), float(seg.start), float(seg.end))
                             )
                     if collected_words:
+                        collected_words = align_whisper_words_to_script(
+                            collected_words,
+                            script.full_narration or "",
+                        )
                         segments = build_word_beats(
                             collected_words,
                             max_words=fmt.caption_max_words,
                             max_chars=fmt.caption_max_chars,
                         )
-                        engine_used = "faster_whisper_word_beats"
+                        engine_used = "faster_whisper_script_aligned"
                 except Exception as fw_exc:
                     fallback_reason = f"{type(fw_exc).__name__}: {str(fw_exc)[:240]}"
                     logger.warning(

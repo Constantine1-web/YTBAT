@@ -118,9 +118,10 @@ class Settings(BaseSettings):
     faster_whisper_model: str = "base"
     faster_whisper_device: str = "cpu"
 
-    # Queue settings
+    # Queue settings & optional webhook alerts
     queue_lease_seconds: int = 120
     queue_poll_interval_seconds: float = 2.0
+    alert_webhook_url: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

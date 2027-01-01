@@ -1,5 +1,6 @@
 """Background worker runner polling PostgreSQL job queue with heartbeats and recovery."""
 
+import argparse
 import logging
 import os
 import socket
@@ -24,12 +25,13 @@ def process_job_dispatch(job_id: UUID) -> None:
         orchestrator.execute_job(job_id)
 
 
-def run_worker_loop(stop_event: threading.Event | None = None) -> None:
-    """Main worker loop supporting lease heartbeats and stale-job recovery."""
+def run_worker_loop(stop_event: threading.Event | None = None, lane: str | None = None) -> None:
+    """Main worker loop supporting two-lane claiming ('fast' / 'render' / all), heartbeats, and recovery."""
     settings = get_settings()
     init_db_for_dev()
-    worker_id = f"{socket.gethostname()}-{os.getpid()}"
-    logger.info("Starting production worker %s", worker_id)
+    active_lane = lane if lane in {"fast", "render"} else None
+    worker_id = f"{socket.gethostname()}-{os.getpid()}-{active_lane or 'all'}"
+    logger.info("Starting production worker %s (lane=%s)", worker_id, active_lane or "all")
 
     factory = get_session_factory()
     last_recovery = 0.0
@@ -62,7 +64,7 @@ def run_worker_loop(stop_event: threading.Event | None = None) -> None:
 
         with factory() as db:
             queue = PostgresJobQueue(db)
-            job = queue.claim_next(worker_id, lease_seconds=settings.queue_lease_seconds)
+            job = queue.claim_next(worker_id, lease_seconds=settings.queue_lease_seconds, lane=active_lane)
 
         if job is None:
             time.sleep(settings.queue_poll_interval_seconds)
@@ -98,4 +100,7 @@ def run_worker_loop(stop_event: threading.Event | None = None) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    run_worker_loop()
+    parser = argparse.ArgumentParser(description="YTBAT PostgreSQL background job worker")
+    parser.add_argument("--lane", choices=["all", "fast", "render"], default=os.getenv("WORKER_LANE", "all"))
+    args = parser.parse_args()
+    run_worker_loop(lane=None if args.lane == "all" else args.lane)

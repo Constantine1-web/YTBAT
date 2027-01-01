@@ -325,6 +325,7 @@ class ProductionJob(Base):
     owner_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     production_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("productions.id", ondelete="CASCADE"))
     job_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    lane: Mapped[str] = mapped_column(String(16), nullable=False, default="render")
     payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
@@ -341,7 +342,11 @@ class ProductionJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
-    __table_args__ = (Index("idx_production_jobs_claim", "status", "available_at", "priority", "created_at"),)
+    __table_args__ = (
+        CheckConstraint("lane IN ('fast', 'render')", name="chk_production_jobs_lane"),
+        Index("idx_production_jobs_claim", "status", "available_at", "priority", "created_at"),
+        Index("idx_production_jobs_lane_claim", "status", "lane", "available_at", "priority", "created_at"),
+    )
 
 
 class AgentRun(Base):
