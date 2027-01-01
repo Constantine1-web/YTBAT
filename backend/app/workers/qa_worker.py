@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.core.formats import get_format_profile
 from app.db.models import (
     AgentRun,
     ApprovalEvent,
@@ -146,16 +147,20 @@ class QualityAssuranceWorker:
             all_scenes_ready = bool(scenes) and all(s.status == "ready" for s in scenes)
             captions_ok = production.captions_asset_id is not None
 
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
             if final_asset is None:
                 issues.append("Final rendered video asset is missing.")
             else:
-                dims_ok = final_asset.width == 1080 and final_asset.height == 1920
+                dims_ok = final_asset.width == fmt.width and final_asset.height == fmt.height
                 if not dims_ok:
-                    issues.append(f"Expected 1080x1920 vertical dimensions, got {final_asset.width}x{final_asset.height}.")
+                    issues.append(
+                        f"Expected {fmt.width}x{fmt.height} ({fmt.aspect_ratio}) dimensions, got {final_asset.width}x{final_asset.height}."
+                    )
                 dur = float(final_asset.duration_sec or 0)
-                duration_ok = 3.0 <= dur <= 180.0
+                max_allowed_dur = float(fmt.max_duration_sec + (0.0 if fmt.format_id == "shorts_9x16" else 30.0))
+                duration_ok = 3.0 <= dur <= max_allowed_dur
                 if not duration_ok:
-                    issues.append(f"Duration {dur:.2f}s outside valid Shorts range (<=180s).")
+                    issues.append(f"Duration {dur:.2f}s outside valid {fmt.label} range (<={int(max_allowed_dur)}s).")
                 streams_ok = (final_asset.codec_video in {"h264", "libx264"}) and (final_asset.codec_audio == "aac")
                 if not streams_ok:
                     issues.append(f"Unexpected codecs video={final_asset.codec_video}, audio={final_asset.codec_audio}.")
@@ -211,7 +216,10 @@ class QualityAssuranceWorker:
                 warnings.append("No licensed background music track was mixed into this production (narration-only audio).")
 
             technical_checks = {
-                "dimensions_1080x1920": dims_ok,
+                "output_format": fmt.format_id,
+                "target_dimensions": f"{fmt.width}x{fmt.height}",
+                "dimensions_1080x1920": dims_ok if fmt.format_id == "shorts_9x16" else None,
+                "dimensions_match_format": dims_ok,
                 "duration_valid": duration_ok,
                 "h264_aac_streams": streams_ok,
                 "all_scenes_present": all_scenes_ready,

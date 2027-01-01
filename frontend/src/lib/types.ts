@@ -65,6 +65,7 @@ export interface ChannelProfile {
   brand_colors: Record<string, string>;
   default_voice_profile: Record<string, unknown>;
   default_duration_target_sec: number;
+  default_output_format?: "shorts_9x16" | "longform_16x9";
   require_storyboard_approval: boolean;
   default_contains_synthetic_media: boolean;
   default_made_for_kids: boolean;
@@ -122,6 +123,7 @@ export interface Production {
   state: ProductionState;
   previous_state: string | null;
   target_duration_sec: number;
+  output_format?: "shorts_9x16" | "longform_16x9";
   actual_duration_sec: number | null;
   originality_score: number | null;
   originality_breakdown: Record<string, number>;
@@ -199,6 +201,7 @@ export interface NicheBlueprint {
   pacing_profile: {
     avg_scene_duration_sec: number;
     target_duration_sec: number;
+  output_format?: "shorts_9x16" | "longform_16x9";
     cut_style: string;
     xfade_duration_sec: number;
     preferred_transitions: string[];
@@ -383,6 +386,7 @@ export interface AutopilotInbox {
     niche: string;
     youtube_channel_title?: string | null;
     default_duration_target_sec: number;
+  default_output_format?: "shorts_9x16" | "longform_16x9";
   } | null;
   scripts_to_approve: InboxCard[];
   ready_for_upload: InboxCard[];

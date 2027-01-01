@@ -40,6 +40,8 @@ ACTIVE_RUN_STATES = {
 class AutopilotPitchRequest(BaseModel):
     seed_theme: str = Field(default="", max_length=300)
     pause_at_script: bool = False
+    output_format: str = Field(default="shorts_9x16", pattern="^(shorts_9x16|longform_16x9)$")
+    target_duration_sec: int | None = Field(default=None, ge=15, le=900)
     use_mock: bool = False
 
 
@@ -83,6 +85,7 @@ def _serialize_pitch_cards_batch(db: Session, prods: list[Production]) -> dict[s
             "title": prod.title,
             "working_topic": prod.working_topic,
             "state": prod.state,
+            "output_format": prod.output_format or "shorts_9x16",
             "paused_reason": prod.paused_reason,
             "originality_score": float(prod.originality_score) if prod.originality_score is not None else None,
             "editorial_verdict": prod.editorial_verdict,
@@ -240,6 +243,17 @@ def pitch_next_short(
             working_topic = f"Trending {channel.niche} Short"
             discover_in_worker = True
 
+    from app.core.formats import clamp_duration_for_format, get_format_profile
+
+    fmt = get_format_profile(req.output_format)
+    target_dur = (
+        clamp_duration_for_format(req.target_duration_sec, fmt.format_id)
+        if req.target_duration_sec is not None
+        else clamp_duration_for_format(
+            channel.default_duration_target_sec if fmt.format_id == "shorts_9x16" else fmt.default_duration_sec,
+            fmt.format_id,
+        )
+    )
     production = Production(
         owner_user_id=owner.user_id,
         channel_id=channel.id,
@@ -247,7 +261,8 @@ def pitch_next_short(
         title=title,
         working_topic=working_topic,
         state="IDEA_CREATED",
-        target_duration_sec=channel.default_duration_target_sec,
+        output_format=fmt.format_id,
+        target_duration_sec=target_dur,
         contains_synthetic_media=channel.default_contains_synthetic_media,
         made_for_kids=channel.default_made_for_kids,
     )

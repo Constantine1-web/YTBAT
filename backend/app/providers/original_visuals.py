@@ -83,8 +83,13 @@ def _extract_svg_block(raw_text: str) -> str:
     return m.group(0).strip()
 
 
-def sanitize_and_validate_svg(raw_text: str, min_shapes: int = 6) -> tuple[str, int]:
-    """Extract, sanitize dangerous/external constructs, enforce 1080x1920 viewBox, and count vector shapes."""
+def sanitize_and_validate_svg(
+    raw_text: str,
+    min_shapes: int = 6,
+    width: int = 1080,
+    height: int = 1920,
+) -> tuple[str, int]:
+    """Extract, sanitize dangerous/external constructs, enforce target viewBox, and count vector shapes."""
     svg_str = _extract_svg_block(raw_text)
     svg_str = re.sub(r"<!DOCTYPE[^>]*>", "", svg_str, flags=re.IGNORECASE)
     if "<!ENTITY" in svg_str.upper():
@@ -135,10 +140,10 @@ def sanitize_and_validate_svg(raw_text: str, min_shapes: int = 6) -> tuple[str, 
     root.attrib.pop("xmlns", None)
     if "}" not in root.tag:
         root.attrib["xmlns"] = SVG_NS
-    root.attrib["width"] = "1080"
-    root.attrib["height"] = "1920"
+    root.attrib["width"] = str(int(width))
+    root.attrib["height"] = str(int(height))
     if not root.attrib.get("viewBox"):
-        root.attrib["viewBox"] = "0 0 1080 1920"
+        root.attrib["viewBox"] = f"0 0 {int(width)} {int(height)}"
 
     shape_count = sum(1 for el in root.iter() if _local_tag(el.tag) in SHAPE_TAGS)
     if shape_count < min_shapes:
@@ -150,10 +155,16 @@ def sanitize_and_validate_svg(raw_text: str, min_shapes: int = 6) -> tuple[str, 
     return clean_xml, shape_count
 
 
-def split_svg_into_three_layers(svg_xml: str, fallback_bg: str = "#13161E") -> tuple[str, str, str]:
-    """Split a validated 1080x1920 SVG into (background_svg, subject_svg_transparent, overlay_svg_transparent)."""
+def split_svg_into_three_layers(
+    svg_xml: str,
+    fallback_bg: str = "#13161E",
+    width: int = 1080,
+    height: int = 1920,
+) -> tuple[str, str, str]:
+    """Split a validated SVG into (background_svg, subject_svg_transparent, overlay_svg_transparent)."""
     ET.register_namespace("", SVG_NS)
     root = ET.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", svg_xml).strip())
+    w_s, h_s = str(int(width)), str(int(height))
 
     defs_elems = [copy.deepcopy(c) for c in list(root) if _local_tag(c.tag) in {"defs", "style"}]
 
@@ -161,13 +172,13 @@ def split_svg_into_three_layers(svg_xml: str, fallback_bg: str = "#13161E") -> t
         layer_root = ET.Element(f"{{{SVG_NS}}}svg" if "}" in root.tag else "svg")
         if "}" not in root.tag:
             layer_root.attrib["xmlns"] = SVG_NS
-        layer_root.attrib["width"] = "1080"
-        layer_root.attrib["height"] = "1920"
-        layer_root.attrib["viewBox"] = root.attrib.get("viewBox", "0 0 1080 1920")
+        layer_root.attrib["width"] = w_s
+        layer_root.attrib["height"] = h_s
+        layer_root.attrib["viewBox"] = root.attrib.get("viewBox", f"0 0 {w_s} {h_s}")
         for d in defs_elems:
             layer_root.append(copy.deepcopy(d))
         if add_fallback_bg:
-            bg_rect = ET.Element("rect", {"width": "1080", "height": "1920", "fill": fallback_bg})
+            bg_rect = ET.Element("rect", {"width": w_s, "height": h_s, "fill": fallback_bg})
             layer_root.append(bg_rect)
         for ch in children:
             layer_root.append(copy.deepcopy(ch))
@@ -256,7 +267,14 @@ def rasterize_svg_to_png(
         return raw
 
 
-def _motion_filter_for_preset(animation_preset: str, total_frames: int, dur: float, accent_hex: str) -> str:
+def _motion_filter_for_preset(
+    animation_preset: str,
+    total_frames: int,
+    dur: float,
+    accent_hex: str,
+    width: int = 1080,
+    height: int = 1920,
+) -> str:
     """Return FFmpeg 3-layer [0:v]=bg, [1:v]=fg(rgba), [2:v]=callout(rgba) parallax compositor filtergraph."""
     frames = max(36, int(total_frames))
     denom = max(1, frames - 1)
@@ -303,13 +321,20 @@ def _motion_filter_for_preset(animation_preset: str, total_frames: int, dur: flo
         ann_st = "0.50"
         ann_d = "0.32"
 
+    ow_bg = max(width + 2, int(round(width * 1.067)) // 2 * 2)
+    oh_bg = max(height + 2, int(round(height * 1.067)) // 2 * 2)
+    ow_fg = max(width + 4, int(round(width * 1.08)) // 2 * 2)
+    oh_fg = max(height + 4, int(round(height * 1.08)) // 2 * 2)
+    bar_x = 160 if width > height else 90
+    bar_w = (width - 320) if width > height else 900
+    bar_y = (height - 118) if width > height else 1452
     return (
-        f"[0:v]scale=1152:2048,zoompan=z='{bg_z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,format=rgba[bg];"
-        f"[1:v]scale=1166:2073,zoompan=z='{fg_z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,format=rgba,fade=t=in:st=0.04:d={fg_fade}:alpha=1[fg];"
+        f"[0:v]scale={ow_bg}:{oh_bg},zoompan=z='{bg_z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps=30,format=rgba[bg];"
+        f"[1:v]scale={ow_fg}:{oh_fg},zoompan=z='{fg_z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps=30,format=rgba,fade=t=in:st=0.04:d={fg_fade}:alpha=1[fg];"
         f"[bg][fg]overlay=x='{fg_x}':y='{fg_y}':format=auto[base];"
         f"[2:v]loop=loop={frames + 6}:size=1:start=0,fps=30,trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=rgba,fade=t=in:st={ann_st}:d={ann_d}:alpha=1[ann];"
         f"[base][ann]overlay=x='max(0,44*(1-min(1,max(0,(t-{ann_st})/{ann_d}))))':y=0:format=auto,"
-        f"drawbox=x=90:y=1452:w='min(900,max(16,900*min(1,t/{max(1.0, dur * 0.85):.2f})))':h=6:color={safe_accent}@0.88:t=fill,"
+        f"drawbox=x={bar_x}:y={bar_y}:w='min({bar_w},max(16,{bar_w}*min(1,t/{max(1.0, dur * 0.85):.2f})))':h=6:color={safe_accent}@0.88:t=fill,"
         f"format=yuv420p[vout]"
     )
 
@@ -322,18 +347,22 @@ def render_three_layer_motion_mp4(
     accent_hex: str = "#FACC15",
     fallback_bg: str = "#13161E",
     ffmpeg_bin: str = "ffmpeg",
+    width: int = 1080,
+    height: int = 1920,
 ) -> tuple[bytes, bytes]:
-    """Compile a 3-layer SVG into a 30fps 1080x1920 H.264 animated MP4 plus a mid-scene PNG preview frame."""
+    """Compile a 3-layer SVG into a 30fps H.264 animated MP4 plus a mid-scene PNG preview frame."""
     if shutil.which(ffmpeg_bin) is None:
         raise RuntimeError(f"{ffmpeg_bin} binary not found for motion MP4 rendering.")
 
-    dur = max(2.2, min(18.0, float(duration_sec or 4.5)))
+    dur = max(2.2, min(45.0, float(duration_sec or 4.5)))
     frames = max(66, int(round(dur * 30)))
-    bg_svg, fg_svg, ann_svg = split_svg_into_three_layers(svg_xml, fallback_bg=fallback_bg)
+    bg_svg, fg_svg, ann_svg = split_svg_into_three_layers(
+        svg_xml, fallback_bg=fallback_bg, width=width, height=height
+    )
 
-    bg_png = rasterize_svg_to_png(bg_svg, ffmpeg_bin=ffmpeg_bin, rgba=True)
-    fg_png = rasterize_svg_to_png(fg_svg, ffmpeg_bin=ffmpeg_bin, rgba=True)
-    ann_png = rasterize_svg_to_png(ann_svg, ffmpeg_bin=ffmpeg_bin, rgba=True)
+    bg_png = rasterize_svg_to_png(bg_svg, ffmpeg_bin=ffmpeg_bin, width=width, height=height, rgba=True)
+    fg_png = rasterize_svg_to_png(fg_svg, ffmpeg_bin=ffmpeg_bin, width=width, height=height, rgba=True)
+    ann_png = rasterize_svg_to_png(ann_svg, ffmpeg_bin=ffmpeg_bin, width=width, height=height, rgba=True)
 
     with tempfile.TemporaryDirectory(prefix="ytbat_anim_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -343,7 +372,7 @@ def render_three_layer_motion_mp4(
         mp4_path = tmp / "scene_anim.mp4"
         preview_path = tmp / "scene_preview.png"
 
-        fc = _motion_filter_for_preset(animation_preset, frames, dur, accent_hex)
+        fc = _motion_filter_for_preset(animation_preset, frames, dur, accent_hex, width=width, height=height)
         cmd = [
             ffmpeg_bin,
             "-y",
@@ -396,25 +425,38 @@ def animate_raster_to_motion_mp4(
     animation_preset: str = "editorial_cutout",
     accent_hex: str = "#FACC15",
     ffmpeg_bin: str = "ffmpeg",
+    width: int = 1080,
+    height: int = 1920,
 ) -> bytes:
-    """Turn any original raster AI image (Cloudflare FLUX / HF) into an animated 1080x1920 30fps MP4 clip."""
+    """Turn any original raster AI image (Cloudflare FLUX / HF) into an animated 30fps MP4 clip."""
     if shutil.which(ffmpeg_bin) is None:
         raise RuntimeError(f"{ffmpeg_bin} binary not found.")
 
-    dur = max(2.2, min(18.0, float(duration_sec or 4.5)))
+    dur = max(2.2, min(45.0, float(duration_sec or 4.5)))
     frames = max(66, int(round(dur * 30)))
     denom = max(1, frames - 1)
     safe_accent = accent_hex if re.fullmatch(r"#[0-9A-Fa-f]{6}", accent_hex or "") else "#FACC15"
+    ow = max(width + 4, int(round(width * 1.08)) // 2 * 2)
+    oh = max(height + 4, int(round(height * 1.08)) // 2 * 2)
+    is_wide = width > height
 
     # Build a crisp transparent SVG callout/frame overlay keyed to this scene's narration
     tag = _short_label(headline or narration_segment, max_words=3, max_chars=24)
-    overlay_svg = f"""<?xml version="1.0" encoding="UTF-8"?>
+    if is_wide:
+        overlay_svg = f"""<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="{SVG_NS}" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+  <rect x="84" y="64" width="{width - 168}" height="{height - 180}" rx="18" fill="none" stroke="{safe_accent}" stroke-width="5" stroke-opacity="0.72"/>
+  <rect x="120" y="{height - 200}" width="380" height="52" rx="8" fill="{safe_accent}"/>
+  <text x="310" y="{height - 166}" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="700" fill="#111111">{tag}</text>
+</svg>"""
+    else:
+        overlay_svg = f"""<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="{SVG_NS}" width="1080" height="1920" viewBox="0 0 1080 1920">
   <rect x="76" y="396" width="928" height="1010" rx="18" fill="none" stroke="{safe_accent}" stroke-width="5" stroke-opacity="0.72"/>
   <rect x="110" y="1325" width="380" height="52" rx="8" fill="{safe_accent}"/>
   <text x="300" y="1359" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="700" fill="#111111">{tag}</text>
 </svg>"""
-    ov_png = rasterize_svg_to_png(overlay_svg, ffmpeg_bin=ffmpeg_bin, rgba=True)
+    ov_png = rasterize_svg_to_png(overlay_svg, ffmpeg_bin=ffmpeg_bin, width=width, height=height, rgba=True)
 
     with tempfile.TemporaryDirectory(prefix="ytbat_rast_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -430,12 +472,15 @@ def animate_raster_to_motion_mp4(
         else:
             zp = f"z='min(1.0+0.11*on/{denom},1.11)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
 
+        bar_x = 160 if is_wide else 90
+        bar_w = (width - 320) if is_wide else 900
+        bar_y = (height - 118) if is_wide else 1452
         fc = (
-            f"[0:v]scale=1166:2073:force_original_aspect_ratio=increase,crop=1166:2073,"
-            f"zoompan={zp}:d={frames}:s=1080x1920:fps=30,format=rgba[bg];"
+            f"[0:v]scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
+            f"zoompan={zp}:d={frames}:s={width}x{height}:fps=30,format=rgba[bg];"
             f"[1:v]loop=loop={frames + 6}:size=1:start=0,fps=30,trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=rgba,fade=t=in:st=0.35:d=0.30:alpha=1[ov];"
             f"[bg][ov]overlay=0:0:format=auto,"
-            f"drawbox=x=90:y=1452:w='min(900,max(16,900*min(1,t/{max(1.0, dur * 0.85):.2f})))':h=6:color={safe_accent}@0.88:t=fill,"
+            f"drawbox=x={bar_x}:y={bar_y}:w='min({bar_w},max(16,{bar_w}*min(1,t/{max(1.0, dur * 0.85):.2f})))':h=6:color={safe_accent}@0.88:t=fill,"
             f"format=yuv420p[vout]"
         )
         subprocess.run(
@@ -700,6 +745,8 @@ class GeminiVoxSVGGenerator:
         style_notes: str = "",
         reference_style: str = "",
         animate_to_mp4: bool = True,
+        width: int = 1080,
+        height: int = 1920,
     ) -> OriginalVisualResult:
         pal = palette_colors or {}
         warm = (scene_index + seed_offset) % 2 == 0
@@ -707,11 +754,45 @@ class GeminiVoxSVGGenerator:
         ink_hex = (pal.get("ink") if warm else pal.get("ink_alt")) or ("#18181B" if warm else "#F3F1F8")
         accent_hex = pal.get("accent") or "#FACC15"
         sec_hex = pal.get("secondary") or "#38BDF8"
+        is_wide = width > height
 
         palette_note = (
             f"Backdrop {bg_hex}, main ink/strokes {ink_hex}, primary accent {accent_hex}, secondary accent {sec_hex}."
         )
         style_directive = reference_style or style_notes or "Vox-style investigative visual journalism"
+
+        def _adapt_svg_aspect(svg_raw: str) -> str:
+            """Re-frame 1080x1920 procedural artwork cleanly onto a 16:9 widescreen canvas when width > height."""
+            if not is_wide:
+                return svg_raw
+            m = re.search(r'<g\b[^>]*id="layer-subject"[^>]*>([\s\S]*?)</g>', svg_raw)
+            m_call = re.search(r'<g\b[^>]*id="layer-callout"[^>]*>([\s\S]*?)</g>', svg_raw)
+            subj = m.group(1) if m else ""
+            call = m_call.group(1) if m_call else ""
+            grid_lines = "".join(
+                f'<line x1="{gx}" y1="0" x2="{gx}" y2="{height}" stroke="{ink_hex}" stroke-opacity="0.06" stroke-width="1"/>'
+                for gx in range(0, width + 1, 64)
+            ) + "".join(
+                f'<line x1="0" y1="{gy}" x2="{width}" y2="{gy}" stroke="{ink_hex}" stroke-opacity="0.06" stroke-width="1"/>'
+                for gy in range(0, height + 1, 64)
+            )
+            return f'''<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="{SVG_NS}" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+  <g id="layer-bg">
+    <rect width="{width}" height="{height}" fill="{bg_hex}"/>
+    {grid_lines}
+  </g>
+  <g id="layer-subject">
+    <g transform="translate({int(width/2 - 540*0.66)}, {int(height/2 - 920*0.66)}) scale(0.66)">
+      {subj}
+    </g>
+  </g>
+  <g id="layer-callout">
+    <g transform="translate({int(width/2 - 540*0.66)}, {int(height/2 - 920*0.66)}) scale(0.66)">
+      {call}
+    </g>
+  </g>
+</svg>'''
 
         def _compile_result(svg_xml: str, provider: str, model: str, source_type: str, licensor: str, lic_name: str) -> OriginalVisualResult:
             if animate_to_mp4:
@@ -722,14 +803,16 @@ class GeminiVoxSVGGenerator:
                     accent_hex=accent_hex,
                     fallback_bg=bg_hex,
                     ffmpeg_bin=self.settings.ffmpeg_bin,
+                    width=width,
+                    height=height,
                 )
                 return OriginalVisualResult(
                     media_bytes=mp4_bytes,
                     asset_type="scene_video",
                     mime_type="video/mp4",
                     ext="mp4",
-                    width=1080,
-                    height=1920,
+                    width=width,
+                    height=height,
                     duration_sec=duration_sec,
                     provider=provider,
                     model=model,
@@ -739,14 +822,16 @@ class GeminiVoxSVGGenerator:
                     svg_source=svg_xml,
                     preview_image_bytes=preview_png,
                 )
-            png_bytes = rasterize_svg_to_png(svg_xml, ffmpeg_bin=self.settings.ffmpeg_bin)
+            png_bytes = rasterize_svg_to_png(
+                svg_xml, ffmpeg_bin=self.settings.ffmpeg_bin, width=width, height=height
+            )
             return OriginalVisualResult(
                 media_bytes=png_bytes,
                 asset_type="scene_image",
                 mime_type="image/png",
                 ext="png",
-                width=1080,
-                height=1920,
+                width=width,
+                height=height,
                 duration_sec=duration_sec,
                 provider=provider,
                 model=model,
@@ -758,14 +843,16 @@ class GeminiVoxSVGGenerator:
             )
 
         if self.use_mock:
-            svg_xml = build_procedural_vox_svg(
-                visual_type=visual_type,
-                scene_index=scene_index,
-                narration_segment=narration_segment,
-                headline=headline,
-                topic=topic,
-                seed_offset=seed_offset,
-                palette_colors=pal,
+            svg_xml = _adapt_svg_aspect(
+                build_procedural_vox_svg(
+                    visual_type=visual_type,
+                    scene_index=scene_index,
+                    narration_segment=narration_segment,
+                    headline=headline,
+                    topic=topic,
+                    seed_offset=seed_offset,
+                    palette_colors=pal,
+                )
             )
             return _compile_result(
                 svg_xml,
@@ -781,8 +868,9 @@ class GeminiVoxSVGGenerator:
         llm = get_llm_provider(use_mock=False)
         variation_note = f"Creative variation #{seed_offset + 1}: use a fresh visual metaphor & composition." if seed_offset > 0 else ""
         hint_note = f"IMPORTANT CORRECTION: {corrective_hint}" if corrective_hint else ""
+        safe_bounds_txt = "x=160..1760, y=140..880" if is_wide else "x=90..990, y=390..1420"
         prompt = (
-            f"Design a 3-layer animated 1080x1920 SVG scene for Scene {scene_index + 1}.\n"
+            f"Design a 3-layer animated {width}x{height} SVG scene for Scene {scene_index + 1}.\n"
             f"Target Video Style to Replicate: {style_directive}\n"
             f"Style Visual Recipe: {style_notes or style_directive}\n"
             f"Video Topic: {topic}\n"
@@ -790,11 +878,11 @@ class GeminiVoxSVGGenerator:
             f"Visual Type: {visual_type}\n"
             f"Visual Direction: {visual_description}\n"
             f"Scene Prompt: {generation_prompt}\n"
-            f"On-Screen Headline (drawn separately above y=360 — do NOT duplicate in huge text): {headline}\n"
+            f"On-Screen Headline (drawn separately above safe zone — do NOT duplicate in huge text): {headline}\n"
             f"Color Palette: {palette_note}\n"
             f"Use <g id=\"layer-bg\">, <g id=\"layer-subject\">, and <g id=\"layer-callout\">.\n"
             f"{variation_note}\n{hint_note}\n"
-            f"Keep ALL primary artwork inside x=90..990, y=390..1420. Return ONLY raw <svg>...</svg>."
+            f"Keep ALL primary artwork inside {safe_bounds_txt}. Return ONLY raw <svg width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">...</svg>."
         )
 
         last_err = ""
@@ -809,9 +897,13 @@ class GeminiVoxSVGGenerator:
                     prompt=attempt_prompt,
                     system_instruction=ANIMATED_SVG_DIRECTOR_SYSTEM,
                 )
-                clean_svg, shape_count = sanitize_and_validate_svg(result.text, min_shapes=6)
+                clean_svg, shape_count = sanitize_and_validate_svg(
+                    result.text, min_shapes=6, width=width, height=height
+                )
                 logger.info(
-                    "Generated 3-layer animated SVG for scene %d (%d shapes via %s)",
+                    "Generated 3-layer animated %dx%d SVG for scene %d (%d shapes via %s)",
+                    width,
+                    height,
                     scene_index + 1,
                     shape_count,
                     llm.model_name,
@@ -828,14 +920,16 @@ class GeminiVoxSVGGenerator:
                 last_err = str(exc)
                 logger.warning("Gemini Animated SVG attempt %d failed for scene %d: %s", attempt + 1, scene_index + 1, last_err)
 
-        svg_xml = build_procedural_vox_svg(
-            visual_type=visual_type,
-            scene_index=scene_index,
-            narration_segment=narration_segment,
-            headline=headline,
-            topic=topic,
-            seed_offset=seed_offset,
-            palette_colors=pal,
+        svg_xml = _adapt_svg_aspect(
+            build_procedural_vox_svg(
+                visual_type=visual_type,
+                scene_index=scene_index,
+                narration_segment=narration_segment,
+                headline=headline,
+                topic=topic,
+                seed_offset=seed_offset,
+                palette_colors=pal,
+            )
         )
         return _compile_result(
             svg_xml,
@@ -1020,6 +1114,8 @@ class OriginalVisualGenerator:
         duration_sec: float,
         animation_preset: str,
         accent_hex: str,
+        width: int = 1080,
+        height: int = 1920,
     ) -> OriginalVisualResult:
         mp4_bytes = animate_raster_to_motion_mp4(
             image_bytes=raster_res.media_bytes,
@@ -1030,14 +1126,16 @@ class OriginalVisualGenerator:
             animation_preset=animation_preset,
             accent_hex=accent_hex,
             ffmpeg_bin=self.settings.ffmpeg_bin,
+            width=width,
+            height=height,
         )
         return OriginalVisualResult(
             media_bytes=mp4_bytes,
             asset_type="scene_video",
             mime_type="video/mp4",
             ext="mp4",
-            width=1080,
-            height=1920,
+            width=width,
+            height=height,
             duration_sec=duration_sec,
             provider=raster_res.provider,
             model=f"{raster_res.model}-motion",
@@ -1067,6 +1165,8 @@ class OriginalVisualGenerator:
         style_notes: str = "",
         reference_style: str = "",
         animate_to_mp4: bool = True,
+        width: int = 1080,
+        height: int = 1920,
     ) -> OriginalVisualResult:
         """Produce a 100% original animated MP4 scene clip tailored to this narration line and video style."""
         vt = (visual_type or "").strip().lower()
@@ -1092,6 +1192,8 @@ class OriginalVisualGenerator:
                 style_notes=style_notes,
                 reference_style=reference_style,
                 animate_to_mp4=animate_to_mp4,
+                width=width,
+                height=height,
             )
 
         styled_prompt = _build_styled_raster_prompt(
@@ -1116,6 +1218,8 @@ class OriginalVisualGenerator:
                         duration_sec=duration_sec,
                         animation_preset=animation_preset,
                         accent_hex=accent_hex,
+                        width=width,
+                        height=height,
                     )
                 return raster
             except Exception as exc:
@@ -1133,6 +1237,8 @@ class OriginalVisualGenerator:
                         duration_sec=duration_sec,
                         animation_preset=animation_preset,
                         accent_hex=accent_hex,
+                        width=width,
+                        height=height,
                     )
                 return raster
             except Exception as exc:
@@ -1155,4 +1261,6 @@ class OriginalVisualGenerator:
             style_notes=style_notes,
             reference_style=reference_style,
             animate_to_mp4=animate_to_mp4,
+            width=width,
+            height=height,
         )

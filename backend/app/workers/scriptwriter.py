@@ -8,6 +8,7 @@ import re
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.formats import get_format_profile
 from app.cost.engine import CostEngine
 from app.db.models import (
     AgentRun,
@@ -96,8 +97,9 @@ class ScriptwriterWorker:
                 is_mock=llm.is_mock,
             )
 
-            target_sec = int(production.target_duration_sec or 55)
-            target_words = max(45, int(round(target_sec * 2.5)))
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            target_sec = int(production.target_duration_sec or fmt.default_duration_sec)
+            target_words = max(45, int(round(target_sec * fmt.words_per_sec)))
             min_words = max(35, int(round(target_words * 0.88)))
             max_words = int(round(target_words * 1.12))
 
@@ -137,27 +139,41 @@ class ScriptwriterWorker:
                 f"- Preferred Music Mood: {blueprint['audio_and_sfx']['music_mood_query']}\n\n"
             )
 
+            is_longform = fmt.script_structure == "chaptered_three_act"
+            format_rules = (
+                "1. LONG-FORM HOOK (0-12s): Open with a gripping mystery or contradiction in 1-2 crisp sentences, then promise the exact payoff without fluff. "
+                "NEVER use 'Welcome back' or 'In today's video'.\n"
+                "2. CHAPTERED 3-ACT STRUCTURE: Populate scene_allocations with 6-12 distinct chaptered beats across Act 1 (Setup), Act 2 (Investigation / Escalation), and Act 3 (Revelation / Takeaway).\n"
+                if is_longform
+                else "1. HOOK (0-2.5s): Cold-open pattern interrupt in <= 14 words. Drop straight into stakes, contrast, or a documented document/fact. "
+                "NEVER use 'In today's video', 'Did you know', 'Have you ever wondered', or 'Welcome back'.\n"
+            )
+            ending_rule = (
+                "4. STRONG PAYOFF & OUTRO: Tie all chapters back to the opening question and give a concise closing takeaway.\n"
+                if is_longform
+                else "4. LOOP-BACK CONCLUSION: End with a crisp 1-sentence payoff whose phrasing naturally loops viewers back to the opening hook.\n"
+            )
             prompt = (
                 f"TASK: script narration\n"
+                f"Format: {fmt.label} ({fmt.aspect_ratio}, {fmt.width}x{fmt.height})\n"
                 f"Channel: {channel.channel_name} | Niche: {channel.niche} | Voice Tone: {channel.brand_voice_tone}\n"
                 f"Editorial Direction: {channel.editorial_direction}\n"
                 f"{niche_block}"
                 f"Title: {production.title}\n"
                 f"Topic: {production.working_topic}\n"
                 f"Editorial Angle: {(idea.editorial_angle if idea and idea.editorial_angle else 'Original investigative commentary')}\n"
-                f"Target Duration: {target_sec} seconds -> STRICT WORD BUDGET: {min_words}-{max_words} total spoken words (~2.5 words/sec).\n"
+                f"Target Duration: {target_sec} seconds -> STRICT WORD BUDGET: {min_words}-{max_words} total spoken words (~{fmt.words_per_sec} words/sec).\n"
                 f"Verified Claims: {json.dumps(verified_claims)}\n"
                 f"Disputed / Speculative Context (MUST attribute explicitly, never state as absolute fact): {json.dumps(disputed_claims)}\n"
                 f"Sources: {[{'title': s.title, 'url': s.url} for s in sources[:5]]}\n"
                 f"Owner Revision Notes: {revision_notes or 'None'}\n"
                 f"{perf_block}\n"
                 f"CRAFT & POLICY RULES:\n"
-                f"1. HOOK (0-2.5s): Cold-open pattern interrupt in <= 14 words. Drop straight into stakes, contrast, or a documented document/fact. "
-                f"NEVER use 'In today's video', 'Did you know', 'Have you ever wondered', or 'Welcome back'.\n"
+                f"{format_rules}"
                 f"2. SPOKEN PUNCTUATION & READING RHYTHM: Write for a voice actor reading aloud. Use varied punctuation so the voice breathes and inflects naturally — crisp periods at short sentence ends (8-16 words), commas around parenthetical phrases, em-dashes (—) or colons (:) before key reveals, and rhetorical questions (?). Do NOT include phonetic syllable hacks for normal English words in pronunciation_notes; reserve notes strictly for ambiguous codes/numerals (e.g. 'Strontium-90' -> 'Strontium ninety').\n"
                 f"3. FACTUAL ATTRIBUTION & YOUTUBE SAFETY: For contested, historical, or conspiracy topics, attribute clearly "
                 f"('According to declassified 1962 Pentagon records...', 'Investigators documented...'). Never state unverified theories as 100% proven fact.\n"
-                f"4. LOOP-BACK CONCLUSION: End with a crisp 1-sentence payoff whose phrasing naturally loops viewers back to the opening hook.\n"
+                f"{ending_rule}"
                 f"5. METADATA & MUSIC: Include a punchy proposed_youtube_title (<= 70 chars), 4-7 relevant proposed_tags, and a concise 2-word music_mood_query (e.g. 'dark suspense', 'electronic ambient').\n"
                 f"6. Return strict JSON matching ScriptOutput keys: hook, context, development, supporting_facts, conclusion, "
                 f"scene_allocations ([{{beat, text, est_sec}}]), on_screen_text ([str]), pronunciation_notes ([{{term, guide}}]), "
@@ -166,8 +182,8 @@ class ScriptwriterWorker:
             result = llm.generate(
                 prompt=prompt,
                 system_instruction=(
-                    "You write tight, documentary-grade, human-sounding YouTube Shorts narration optimized for "
-                    "3-second hook retention, factual rigor, and YouTube advertiser-friendly policy safety."
+                    f"You write tight, documentary-grade, human-sounding {fmt.label} narration optimized for "
+                    "viewer retention, factual rigor, and YouTube advertiser-friendly policy safety."
                 ),
                 response_schema=ScriptOutput,
             )

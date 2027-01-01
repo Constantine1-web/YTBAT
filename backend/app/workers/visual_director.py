@@ -8,6 +8,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.formats import get_format_profile
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, Production, ProductionScene, ScriptVersion, Storyboard
 from app.providers.factory import get_llm_provider
@@ -105,8 +106,9 @@ class VisualDirectorWorker:
             preferred_motions = pacing.get("preferred_motions") or sorted(SUPPORTED_CAMERA_DIRECTIONS)
             cut_style = pacing.get("cut_style", "kinetic_slides")
 
-            target_dur = int(production.target_duration_sec or 55)
-            target_scenes = max(4, min(16, round(target_dur / max(2.6, avg_scene_sec))))
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            target_dur = int(production.target_duration_sec or fmt.default_duration_sec)
+            target_scenes = max(fmt.min_scenes, min(fmt.max_scenes, round(target_dur / max(2.6, avg_scene_sec))))
             vox_mode = is_vox_channel(channel) or bool(blueprint["visual_style"].get("is_vox"))
             voxel_mode = (not vox_mode) and (is_voxel_channel(channel) or bool(blueprint["visual_style"].get("is_voxel")))
             if vox_mode:
@@ -133,8 +135,16 @@ class VisualDirectorWorker:
                     f" and describe concrete multi-layer animated scenes, diagrams, maps, or illustrations to generate specifically for each narration line.{ref_style_note}"
                 )
 
+            safe_framing_rule = (
+                f"2. WIDESCREEN {fmt.aspect_ratio} ({fmt.width}x{fmt.height}) SAFE-ZONE FRAMING: Every generation_prompt must compose the subject "
+                f"horizontally across the central safe band (leaving top/bottom margins uncluttered for lower-third subtitles) and include 'no text, no watermarks'.\n"
+                if fmt.width > fmt.height
+                else f"2. VERTICAL {fmt.aspect_ratio} ({fmt.width}x{fmt.height}) SAFE-ZONE FRAMING: Every generation_prompt must explicitly compose the primary focal subject inside the CENTER VERTICAL THIRD "
+                f"(leaving the top 15% and bottom 25% visually uncluttered for Shorts UI & captions) and include 'no text, no watermarks'.\n"
+            )
             prompt = (
                 f"TASK: storyboard scenes\n"
+                f"Format: {fmt.label} ({fmt.aspect_ratio}, {fmt.width}x{fmt.height})\n"
                 f"Detected Niche Style: {blueprint['detected_category']} ({cut_style}, ~{avg_scene_sec:.1f}s/cut)\n"
                 f"Reference Style to Replicate: {blueprint.get('reference_style') or blueprint['detected_category']}\n"
                 f"Animation Style Spec: {blueprint.get('visual_treatment_notes') or blueprint['style_summary']}\n"
@@ -148,8 +158,7 @@ class VisualDirectorWorker:
                 f"On-Screen Callouts:\n{json.dumps(script.on_screen_text or [])}\n\n"
                 f"STRICT DIRECTIVES:\n"
                 f"1. 1:1 NARRATION COVERAGE: Every single sentence of Full Script Narration must appear across the scenes' narration_segment fields in order.\n"
-                f"2. VERTICAL 9:16 SAFE-ZONE FRAMING: Every generation_prompt must explicitly compose the primary focal subject inside the CENTER VERTICAL THIRD "
-                f"(leaving the top 15% and bottom 25% visually uncluttered for Shorts UI & captions) and include 'no text, no watermarks'.\n"
+                f"{safe_framing_rule}"
                 f"{visual_directive}\n"
                 f"4. NICHE-MATCHED CAMERA & TRANSITION ENUMS (mapped directly to our FFmpeg engine):\n"
                 f"   - camera_direction MUST be one of {sorted(SUPPORTED_CAMERA_DIRECTIONS)} (prefer {preferred_motions}, alternating consecutive scenes!).\n"
@@ -159,8 +168,8 @@ class VisualDirectorWorker:
             result = llm.generate(
                 prompt=prompt,
                 system_instruction=(
-                    "You are a senior visual director designing cinematic 9:16 YouTube Shorts storyboards. "
-                    "Design varied, visually arresting shots framed cleanly for mobile vertical screens."
+                    f"You are a senior visual director designing cinematic {fmt.aspect_ratio} {fmt.label} storyboards. "
+                    "Design varied, visually arresting shots framed cleanly for the target screen format."
                 ),
                 response_schema=StoryboardOutput,
             )
@@ -177,7 +186,7 @@ class VisualDirectorWorker:
                 script_version_id=script.id,
                 version_number=int(max_sb or 0) + 1,
                 creative_treatment=str(data.get("creative_treatment", "Documentary visual mix")),
-                pacing_notes=str(data.get("pacing_notes", "Dynamic 9:16 pacing")),
+                pacing_notes=str(data.get("pacing_notes", f"Dynamic {fmt.aspect_ratio} pacing")),
                 owner_approved=False,
             )
             self.db.add(storyboard)
@@ -208,7 +217,7 @@ class VisualDirectorWorker:
                     generation_prompt=gen_prompt,
                     camera_direction=cam_dir,
                     lighting=str(item.get("lighting", "natural")),
-                    aspect_ratio="9:16",
+                    aspect_ratio=fmt.aspect_ratio,
                     narration_segment=str(item.get("narration_segment", "")),
                     on_screen_text=item.get("on_screen_text"),
                     transition=trans,

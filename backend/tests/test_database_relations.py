@@ -65,9 +65,9 @@ def test_target_duration_check_constraint(db_session, seeded_channel):
     prod = Production(
         owner_user_id=OWNER_ID,
         channel_id=seeded_channel.id,
-        title="Too Long Short",
+        title="Too Long Production",
         working_topic="Invalid duration",
-        target_duration_sec=240,  # exceeds 180s max
+        target_duration_sec=1500,  # exceeds 1200s multi-format DB max
     )
     db_session.add(prod)
     with pytest.raises(IntegrityError):

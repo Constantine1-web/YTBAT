@@ -21,6 +21,7 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
   const { showToast } = useToast();
 
   const [topic, setTopic] = useState("");
+  const [outputFormat, setOutputFormat] = useState<"shorts_9x16" | "longform_16x9">("shorts_9x16");
   const [pauseAtScript, setPauseAtScript] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [ideas, setIdeas] = useState<ContentIdea[]>([]);
@@ -49,6 +50,7 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
         method: "POST",
         body: JSON.stringify({
           seed_theme: (seedTheme ?? topic).trim(),
+          output_format: outputFormat,
           pause_at_script: pauseAtScript,
           use_mock: false,
         }),
@@ -111,6 +113,35 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
           />
         </div>
 
+        <div className="space-y-1.5">
+          <label className="text-[11px] font-medium text-studio-muted">Output format</label>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                { id: "shorts_9x16", label: "YouTube Short", meta: "9:16 · 1080×1920 · 15–180s" },
+                { id: "longform_16x9", label: "Long-Form Video", meta: "16:9 · 1920×1080 · 3–15m" },
+              ] as const
+            ).map((opt) => {
+              const active = outputFormat === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setOutputFormat(opt.id)}
+                  className={`rounded-[6px] border px-3 py-2 text-left transition-colors ${
+                    active
+                      ? "border-[#F5F5F7]/60 bg-[#1B1B20] text-[#F5F5F7]"
+                      : "border-[#242429] bg-[#141417] text-[#A1A1AA] hover:text-[#F5F5F7]"
+                  }`}
+                >
+                  <div className="text-[12px] font-semibold">{opt.label}</div>
+                  <div className="text-[10px] font-mono text-[#71717A] mt-0.5">{opt.meta}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <label className="flex items-start gap-2.5 rounded-[6px] border border-[#242429] bg-[#141417] p-3 cursor-pointer">
           <input
             type="checkbox"
@@ -133,7 +164,13 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
           onClick={() => handleLaunch()}
         >
           <Sparkles className="h-3.5 w-3.5" />
-          {topic.trim() ? "Create & Auto-Produce Short" : "Let AI Pick & Auto-Produce"}
+          {topic.trim()
+            ? outputFormat === "longform_16x9"
+              ? "Create & Auto-Produce Video"
+              : "Create & Auto-Produce Short"
+            : outputFormat === "longform_16x9"
+              ? "Let AI Pick & Auto-Produce Video"
+              : "Let AI Pick & Auto-Produce"}
         </Button>
 
         {(loadingIdeas || ideas.length > 0) && (

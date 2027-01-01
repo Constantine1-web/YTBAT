@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.core.formats import get_format_profile
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, AssetRights, ChannelProfile, MediaAsset, Production, ScriptVersion
 from app.providers.storage_r2 import get_storage_provider
@@ -192,16 +193,18 @@ def build_ass_from_segments(
     back_colour_bgr: str = "&H96000000&",
     highlight_color_bgr: str = ACTIVE_WORD_COLOR_BGR,
     uppercase: bool = False,
+    play_res_x: int = 1080,
+    play_res_y: int = 1920,
 ) -> str:
-    """Build Shorts-grade 1080x1920 .ass subtitles with active-word highlight and UI safe-zone positioning."""
+    """Build aspect-aware .ass subtitles with active-word highlight and UI safe-zone positioning."""
     shadow = 0 if border_style == 3 else 3
     header = "\n".join(
         [
             "[Script Info]",
-            "Title: YouTube Automation Studio Shorts Captions",
+            "Title: YouTube Automation Studio Captions",
             "ScriptType: v4.00+",
-            "PlayResX: 1080",
-            "PlayResY: 1920",
+            f"PlayResX: {int(play_res_x)}",
+            f"PlayResY: {int(play_res_y)}",
             "WrapStyle: 2",
             "ScaledBorderAndShadow: yes",
             "",
@@ -320,11 +323,17 @@ class CaptionWorker:
         self.settings = settings or get_settings()
         self.storage = get_storage_provider(self.settings)
 
-    def _align_from_script(self, script: ScriptVersion, total_duration: float) -> list[dict[str, Any]]:
+    def _align_from_script(
+        self,
+        script: ScriptVersion,
+        total_duration: float,
+        max_words: int = 3,
+        max_chars: int = 24,
+    ) -> list[dict[str, Any]]:
         words = synthesize_word_timings(script.full_narration, 0.0, max(1.0, total_duration))
         if not words:
             return []
-        return build_word_beats(words, max_words=3, max_chars=24)
+        return build_word_beats(words, max_words=max_words, max_chars=max_chars)
 
     def _decode_audio_pcm_16k(self, audio_path: str):
         """Decode audio to 16kHz mono float32 PCM via FFmpeg, bypassing PyAV version drift in faster-whisper."""
@@ -380,6 +389,7 @@ class CaptionWorker:
         segments: list[dict[str, Any]] = []
         engine_used = "script_forced_alignment"
         fallback_reason: str | None = None
+        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
         try:
             audio_path = self.storage.get_local_path(audio_asset.storage_key)
             if use_faster_whisper:
@@ -413,7 +423,11 @@ class CaptionWorker:
                                 synthesize_word_timings(seg.text.strip(), float(seg.start), float(seg.end))
                             )
                     if collected_words:
-                        segments = build_word_beats(collected_words, max_words=3, max_chars=24)
+                        segments = build_word_beats(
+                            collected_words,
+                            max_words=fmt.caption_max_words,
+                            max_chars=fmt.caption_max_chars,
+                        )
                         engine_used = "faster_whisper_word_beats"
                 except Exception as fw_exc:
                     fallback_reason = f"{type(fw_exc).__name__}: {str(fw_exc)[:240]}"
@@ -426,15 +440,21 @@ class CaptionWorker:
 
             if not segments:
                 total_dur = float(audio_asset.duration_sec or script.estimated_duration_sec or 45.0)
-                segments = self._align_from_script(script, total_dur)
+                segments = self._align_from_script(
+                    script,
+                    total_dur,
+                    max_words=fmt.caption_max_words,
+                    max_chars=fmt.caption_max_chars,
+                )
 
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             bp_caption = get_channel_niche_blueprint(channel)["caption_style"]
             ovr = style_overrides or {}
             font_name = str(ovr.get("font_name") or DEFAULT_ASS_FONT)
-            font_size = int(ovr.get("font_size") or DEFAULT_ASS_FONT_SIZE)
-            margin_v = int(ovr.get("margin_v") or DEFAULT_ASS_MARGIN_V)
-            margin_lr = int(ovr.get("margin_lr") or DEFAULT_ASS_MARGIN_LR)
+            font_size = int(ovr.get("font_size") or fmt.ass_font_size)
+            margin_v = int(ovr.get("margin_v") or fmt.ass_margin_v)
+            margin_lr = int(ovr.get("margin_lr") or fmt.ass_margin_lr)
             border_style = int(ovr.get("border_style") or 1)
             outline = int(ovr.get("outline") or 6)
             back_colour = str(ovr.get("back_colour_bgr") or "&H96000000&")
@@ -452,6 +472,8 @@ class CaptionWorker:
                 back_colour_bgr=back_colour,
                 highlight_color_bgr=highlight_colour,
                 uppercase=uppercase,
+                play_res_x=fmt.width,
+                play_res_y=fmt.height,
             )
             ass_bytes = ass_text.encode("utf-8")
 
@@ -529,7 +551,15 @@ class CaptionWorker:
 
     def update_captions_text(self, production: Production, segments: list[dict[str, Any]]) -> MediaAsset:
         """Allow owner to edit caption text/timing prior to final render or upload, re-compiling styled .ass."""
-        ass_bytes = build_ass_from_segments(segments).encode("utf-8")
+        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        ass_bytes = build_ass_from_segments(
+            segments,
+            font_size=fmt.ass_font_size,
+            margin_v=fmt.ass_margin_v,
+            margin_lr=fmt.ass_margin_lr,
+            play_res_x=fmt.width,
+            play_res_y=fmt.height,
+        ).encode("utf-8")
         if production.captions_asset_id:
             existing = self.db.get(MediaAsset, production.captions_asset_id)
             if existing is not None:
@@ -606,15 +636,18 @@ class CaptionWorker:
         if not segments:
             return None
 
+        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
         ass_bytes = build_ass_from_segments(
             segments,
             font_name=str(style_overrides.get("font_name") or DEFAULT_ASS_FONT),
-            font_size=int(style_overrides.get("font_size") or DEFAULT_ASS_FONT_SIZE),
-            margin_v=int(style_overrides.get("margin_v") or DEFAULT_ASS_MARGIN_V),
-            margin_lr=int(style_overrides.get("margin_lr") or DEFAULT_ASS_MARGIN_LR),
+            font_size=int(style_overrides.get("font_size") or fmt.ass_font_size),
+            margin_v=int(style_overrides.get("margin_v") or fmt.ass_margin_v),
+            margin_lr=int(style_overrides.get("margin_lr") or fmt.ass_margin_lr),
             border_style=int(style_overrides.get("border_style") or 1),
             outline=int(style_overrides.get("outline") or 6),
             back_colour_bgr=str(style_overrides.get("back_colour_bgr") or "&H96000000&"),
+            play_res_x=fmt.width,
+            play_res_y=fmt.height,
         ).encode("utf-8")
 
         key = existing.storage_key

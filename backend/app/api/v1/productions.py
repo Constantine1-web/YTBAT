@@ -57,6 +57,7 @@ class ProductionOut(BaseModel):
     state: str
     previous_state: str | None
     target_duration_sec: int
+    output_format: str = "shorts_9x16"
     actual_duration_sec: float | None
     originality_score: float | None
     originality_breakdown: dict[str, Any]

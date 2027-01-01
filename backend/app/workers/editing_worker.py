@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.core.formats import FormatProfile, get_format_profile
 from app.db.models import (
     AgentRun,
     AssetRights,
@@ -88,12 +89,20 @@ def resolve_motion_preset(camera_direction: str | None, scene_index: int) -> str
     return MOTION_PRESET_CYCLE[scene_index % len(MOTION_PRESET_CYCLE)]
 
 
-def build_ken_burns_filter(preset: str, frames: int, zoom_intensity: float = 0.12) -> str:
-    """Build smooth 1080x1920 30fps zoompan filter using oversampled canvas to avoid edge artifacts."""
+def build_ken_burns_filter(
+    preset: str,
+    frames: int,
+    zoom_intensity: float = 0.12,
+    width: int = 1080,
+    height: int = 1920,
+) -> str:
+    """Build smooth 30fps zoompan filter using oversampled canvas to avoid edge artifacts."""
     total_frames = max(1, int(frames))
     denom = max(1, total_frames - 1)
     zi = max(0.05, min(0.20, float(zoom_intensity)))
     max_z = round(1.0 + zi, 3)
+    ow = max(width + 2, int(round(width * 1.067)) // 2 * 2)
+    oh = max(height + 2, int(round(height * 1.067)) // 2 * 2)
 
     if preset == "zoom_out":
         zp = f"z='max({max_z}-{zi:.3f}*on/{denom},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
@@ -107,8 +116,8 @@ def build_ken_burns_filter(preset: str, frames: int, zoom_intensity: float = 0.1
         zp = f"z='min(1.0+{zi:.3f}*on/{denom},{max_z})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
 
     return (
-        f"scale=1152:2048:force_original_aspect_ratio=increase,crop=1152:2048,"
-        f"zoompan={zp}:d={total_frames}:s=1080x1920:fps=30,format=yuv420p"
+        f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
+        f"zoompan={zp}:d={total_frames}:s={width}x{height}:fps=30,format=yuv420p"
     )
 
 
@@ -239,17 +248,26 @@ def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
         return False
 
 
-def build_vox_callout_filter(headline: str, font_file: str, y_top: int = 235, accent_hex: str = "#FACC15") -> str:
+def build_vox_callout_filter(
+    headline: str,
+    font_file: str,
+    y_top: int = 235,
+    accent_hex: str = "#FACC15",
+    x_left: int = 90,
+    box_width: int = 900,
+    box_height: int = 92,
+    font_size: int = 38,
+) -> str:
     """Animated left-to-right editorial highlighter wipe behind bold journalistic headline."""
-    clean_callout = textwrap.shorten(headline.strip().upper(), width=30, placeholder="...")
+    clean_callout = textwrap.shorten(headline.strip().upper(), width=38 if box_width > 1000 else 30, placeholder="...")
     f_esc = font_file.replace(":", "\\:")
     t_esc = _escape_drawtext(clean_callout)
     box_hex = accent_hex if (accent_hex and accent_hex.startswith("#") and len(accent_hex) == 7) else "#FACC15"
     return (
-        f",drawbox=x=90:y={y_top}:w='min(900,max(24,900*min(1,t/0.35)))':h=92:color={box_hex}@0.96:t=fill"
-        f",drawbox=x=90:y={y_top}:w=10:h=92:color=#111111@0.95:t=fill"
+        f",drawbox=x={x_left}:y={y_top}:w='min({box_width},max(24,{box_width}*min(1,t/0.35)))':h={box_height}:color={box_hex}@0.96:t=fill"
+        f",drawbox=x={x_left}:y={y_top}:w=10:h={box_height}:color=#111111@0.95:t=fill"
         f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=#111111:"
-        f"fontsize=38:x=(w-text_w)/2:y={y_top + 27}:alpha='min(1,max(0,(t-0.08)/0.20))'"
+        f"fontsize={font_size}:x=(w-text_w)/2:y={y_top + max(14, (box_height - font_size) // 2)}:alpha='min(1,max(0,(t-0.08)/0.20))'"
     )
 
 
@@ -264,6 +282,8 @@ def build_vox_paper_cutout_command(
     headline: str = "",
     font_file: str | None = None,
     warm_paper: bool = True,
+    width: int = 1080,
+    height: int = 1920,
 ) -> list[str]:
     """Build authentic Vox-style editorial graph-paper canvas with animated framed archival cutout."""
     bg_hex = "#EFECE4" if warm_paper else "#14161B"
@@ -284,19 +304,29 @@ def build_vox_paper_cutout_command(
     else:
         zp = f"z='min(1.0+{zi:.3f}*on/{denom},{max_z})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
 
-    # Framed cutout sits cleanly at center (x=80, y=420, size 920x980) clearing top UI & bottom Shorts captions
+    if width > height:
+        cut_x, cut_y, cut_w, cut_h = 180, 172, 1560, 740
+        src_w, src_h = 1720, 820
+        hl_x, hl_y, hl_w, hl_h, hl_fs = 260, 64, 1400, 82, 36
+    else:
+        cut_x, cut_y, cut_w, cut_h = 80, 420, 920, 980
+        src_w, src_h = 1040, 1100
+        hl_x, hl_y, hl_w, hl_h, hl_fs = 90, 245, 900, 92, 38
+
     fg_parts = [
         f"[0:v]drawgrid=w=64:h=64:t=1:c={grid_color}"
-        f",drawbox=x=94:y=434:w=920:h=980:color={shadow_color}:t=fill"
-        f",drawbox=x=74:y=414:w=932:h=992:color={border_color}:t=fill"
-        f",drawbox=x=80:y=420:w=920:h=10:color={label_bg}:t=fill[bg]",
-        f"[1:v]scale=1040:1100:force_original_aspect_ratio=increase,crop=1040:1100,"
-        f"zoompan={zp}:d={max(1, frames)}:s=920x980:fps=30,format=yuv420p[cut]",
-        "[bg][cut]overlay=x=80:y=420:shortest=1[comp]",
+        f",drawbox=x={cut_x + 14}:y={cut_y + 14}:w={cut_w}:h={cut_h}:color={shadow_color}:t=fill"
+        f",drawbox=x={cut_x - 6}:y={cut_y - 6}:w={cut_w + 12}:h={cut_h + 12}:color={border_color}:t=fill"
+        f",drawbox=x={cut_x}:y={cut_y}:w={cut_w}:h=10:color={label_bg}:t=fill[bg]",
+        f"[1:v]scale={src_w}:{src_h}:force_original_aspect_ratio=increase,crop={src_w}:{src_h},"
+        f"zoompan={zp}:d={max(1, frames)}:s={cut_w}x{cut_h}:fps=30,format=yuv420p[cut]",
+        f"[bg][cut]overlay=x={cut_x}:y={cut_y}:shortest=1[comp]",
     ]
     post_filter = "[comp]format=yuv420p"
     if headline and headline.strip() and font_file:
-        post_filter += build_vox_callout_filter(headline, font_file, y_top=245)
+        post_filter += build_vox_callout_filter(
+            headline, font_file, y_top=hl_y, x_left=hl_x, box_width=hl_w, box_height=hl_h, font_size=hl_fs
+        )
     post_filter += "[vout]"
     fg_parts.append(post_filter)
 
@@ -306,7 +336,7 @@ def build_vox_paper_cutout_command(
         "-f",
         "lavfi",
         "-i",
-        f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.3f}",
+        f"color=c={bg_hex}:s={width}x{height}:r=30:d={dur:.3f}",
         "-i",
         str(src_path),
         "-filter_complex",
@@ -512,8 +542,11 @@ class EditingWorker:
         vox_mode: bool = False,
         accent_hex: str = "#FACC15",
         fallback_real_assets: list[tuple[MediaAsset, Path]] | None = None,
+        fmt: FormatProfile | None = None,
     ) -> tuple[Path, float]:
-        """Normalize each scene asset into a 1080x1920 30fps H.264 clip with Vox/Ken Burns motion & zero blank frames."""
+        """Normalize each scene asset into a target-format 30fps H.264 clip with Vox/Ken Burns motion & zero blank frames."""
+        profile = fmt or get_format_profile("shorts_9x16")
+        w, h = profile.width, profile.height
         clip_out = work_dir / f"norm_scene_{scene.scene_number:02d}.mp4"
         frames = max(36, int(round(max(1.2, target_duration_sec) * 30)))
         dur = frames / 30.0
@@ -539,7 +572,7 @@ class EditingWorker:
                 is_image = fb_asset.asset_type == "scene_image"
                 is_valid_video = fb_asset.asset_type in {"scene_video", "stock_video"}
 
-        vf_vertical = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p"
+        vf_vertical = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p"
 
         # Callout badge: animated Vox yellow highlighter in Vox mode, else documentary callout bar
         callout_filter = ""
@@ -547,26 +580,34 @@ class EditingWorker:
         is_fallback_card = asset is not None and asset.provider == "ffmpeg_editorial"
         if not is_fallback_card and scene.on_screen_text and scene.on_screen_text.strip() and font_file:
             if vox_mode:
-                callout_filter = build_vox_callout_filter(scene.on_screen_text, font_file, y_top=245, accent_hex=accent_hex)
+                callout_filter = build_vox_callout_filter(
+                    scene.on_screen_text,
+                    font_file,
+                    y_top=profile.callout_y,
+                    accent_hex=accent_hex,
+                    x_left=profile.callout_x,
+                    box_width=profile.callout_width,
+                    box_height=profile.callout_height,
+                    font_size=profile.callout_font_size,
+                )
             else:
                 clean_callout = textwrap.shorten(scene.on_screen_text.strip().upper(), width=34, placeholder="...")
                 f_esc = font_file.replace(":", "\\:")
                 t_esc = _escape_drawtext(clean_callout)
                 box_hex = accent_hex if (accent_hex and accent_hex.startswith("#") and len(accent_hex) == 7) else "#ef4444"
                 callout_filter = (
-                    f",drawbox=x=90:y=250:w=900:h=86:color=black@0.58:t=fill"
-                    f",drawbox=x=90:y=250:w=8:h=86:color={box_hex}@0.92:t=fill"
+                    f",drawbox=x={profile.callout_x}:y={profile.callout_y}:w={profile.callout_width}:h={profile.callout_height}:color=black@0.58:t=fill"
+                    f",drawbox=x={profile.callout_x}:y={profile.callout_y}:w=8:h={profile.callout_height}:color={box_hex}@0.92:t=fill"
                     f",drawtext=fontfile='{f_esc}':text='{t_esc}':fontcolor=white:"
-                    f"fontsize=38:borderw=2:bordercolor=black:x=(w-text_w)/2:y=274"
+                    f"fontsize={profile.callout_font_size}:borderw=2:bordercolor=black:x=(w-text_w)/2:y={profile.callout_y + max(12, (profile.callout_height - profile.callout_font_size) // 2)}"
                 )
 
         if is_image and src_path and src_path.exists():
             preset = resolve_motion_preset(scene.camera_direction, scene_index)
             is_full_canvas_vox_svg = asset is not None and asset.provider in {"gemini_vox_svg", "procedural_vox_svg"}
-            # Full-canvas 1080x1920 bespoke Vox SVGs already include graph paper & safe zones — animate smoothly without double-framing!
             if is_full_canvas_vox_svg:
                 svg_zoom = min(float(zoom_intensity), 0.08)
-                vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=svg_zoom) + callout_filter
+                vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=svg_zoom, width=w, height=h) + callout_filter
                 cmd = [
                     ffmpeg,
                     "-y",
@@ -589,7 +630,6 @@ class EditingWorker:
                 actual_dur = self._safe_probe_duration(clip_out, dur)
                 return clip_out, actual_dur
 
-            # In Vox mode, alternate warm/dark graph-paper archival cutouts (even scenes) with full-bleed motion (odd scenes)
             if vox_mode and not is_fallback_card and scene_index % 2 == 0:
                 cmd = build_vox_paper_cutout_command(
                     ffmpeg_bin=ffmpeg,
@@ -602,15 +642,16 @@ class EditingWorker:
                     headline=(scene.on_screen_text or "").strip(),
                     font_file=font_file,
                     warm_paper=(scene_index % 4 == 0),
+                    width=w,
+                    height=h,
                 )
                 try:
                     subprocess.run(cmd, check=True, capture_output=True, text=True)
                     return clip_out, self._safe_probe_duration(clip_out, dur)
                 except Exception:
-                    # Graceful fallback to full-bleed Ken Burns with yellow highlighter if overlay fails
                     pass
 
-            vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=zoom_intensity) + callout_filter
+            vf_kb = build_ken_burns_filter(preset, frames, zoom_intensity=zoom_intensity, width=w, height=h) + callout_filter
             cmd = [
                 ffmpeg,
                 "-y",
@@ -674,9 +715,9 @@ class EditingWorker:
             "-f",
             "lavfi",
             "-i",
-            f"color=c={bg_hex}:s=1080x1920:r=30:d={dur:.3f}",
+            f"color=c={bg_hex}:s={w}x{h}:r=30:d={dur:.3f}",
             "-vf",
-            "drawgrid=w=64:h=64:t=1:c=white@0.05,drawbox=x=90:y=940:w='min(900,max(24,900*min(1,t/0.45)))':h=16:color=#FACC15@0.9:t=fill",
+            f"drawgrid=w=64:h=64:t=1:c=white@0.05,drawbox=x={profile.callout_x}:y={h // 2}:w='min({profile.callout_width},max(24,{profile.callout_width}*min(1,t/0.45)))':h=16:color=#FACC15@0.9:t=fill",
             "-c:v",
             "libx264",
             "-preset",
@@ -772,19 +813,24 @@ class EditingWorker:
             cover_created = False
 
             if font_file and wrapped_lines:
+                is_wide = getattr(production, "output_format", "shorts_9x16") == "longform_16x9"
+                band_y = 320 if is_wide else 680
+                band_h = 420 if is_wide else 520
+                line_height = 88 if is_wide else 104
+                cover_fs = 68 if is_wide else 78
+                center_y = 530 if is_wide else 940
                 filters = [
                     "eq=contrast=1.12:saturation=1.18:brightness=-0.04",
-                    "drawbox=x=0:y=680:w=iw:h=520:color=black@0.58:t=fill",
+                    f"drawbox=x=0:y={band_y}:w=iw:h={band_h}:color=black@0.58:t=fill",
                 ]
                 font_esc = font_file.replace(":", "\\:")
-                line_height = 104
-                start_y = 940 - int((len(wrapped_lines) * line_height) / 2)
+                start_y = center_y - int((len(wrapped_lines) * line_height) / 2)
                 for idx, line in enumerate(wrapped_lines):
                     txt_esc = _escape_drawtext(line)
                     y_pos = start_y + idx * line_height
                     filters.append(
                         f"drawtext=fontfile='{font_esc}':text='{txt_esc}':fontcolor=white:"
-                        f"fontsize=78:borderw=6:bordercolor=black:x=(w-text_w)/2:y={y_pos}"
+                        f"fontsize={cover_fs}:borderw=6:bordercolor=black:x=(w-text_w)/2:y={y_pos}"
                     )
                 try:
                     subprocess.run(
@@ -864,6 +910,7 @@ class EditingWorker:
             if not scenes:
                 raise RuntimeError("No storyboard scenes found for video assembly.")
 
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             blueprint = get_channel_niche_blueprint(channel)
             niche_pacing = blueprint["pacing_profile"]
@@ -918,6 +965,7 @@ class EditingWorker:
                         vox_mode=niche_is_vox,
                         accent_hex=niche_progress_hex,
                         fallback_real_assets=fallback_real_assets,
+                        fmt=fmt,
                     )
                     clips.append(clip_path)
                     actual_clip_durations.append(clip_dur)
@@ -1042,7 +1090,7 @@ class EditingWorker:
                 self.db.flush()
 
                 final_bytes = final_mp4.read_bytes()
-                final_key = f"productions/{production.id}/final/short_1080x1920.mp4"
+                final_key = f"productions/{production.id}/final/video_{fmt.width}x{fmt.height}.mp4"
                 self.storage.save_bytes(final_key, final_bytes, content_type="video/mp4")
 
                 final_asset = MediaAsset(
@@ -1055,8 +1103,8 @@ class EditingWorker:
                     mime_type="video/mp4",
                     file_size_bytes=len(final_bytes),
                     duration_sec=Decimal(str(round(duration_val, 3))),
-                    width=int(v_stream.get("width", 1080)),
-                    height=int(v_stream.get("height", 1920)),
+                    width=int(v_stream.get("width", fmt.width)),
+                    height=int(v_stream.get("height", fmt.height)),
                     fps=Decimal("30.00"),
                     codec_video=v_stream.get("codec_name", "h264"),
                     codec_audio=a_stream.get("codec_name", "aac"),
@@ -1083,8 +1131,8 @@ class EditingWorker:
                         storage_key=t_key,
                         mime_type="image/png",
                         file_size_bytes=len(t_bytes),
-                        width=1080,
-                        height=1920,
+                        width=fmt.width,
+                        height=fmt.height,
                         sha256=hashlib.sha256(t_bytes).hexdigest(),
                         provider="ffmpeg",
                         model=label,

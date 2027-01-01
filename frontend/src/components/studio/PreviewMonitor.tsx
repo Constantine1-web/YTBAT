@@ -76,6 +76,7 @@ export function PreviewMonitor({
   onStepScene,
   compact = false,
 }: PreviewMonitorProps) {
+  const isLongform = production.output_format === "longform_16x9";
   const playheadPct = Math.min(100, Math.max(0, (playheadSec / Math.max(0.1, effectiveDurationSec)) * 100));
   const isSceneVideo =
     selectedScene?.asset_type === "scene_video" || selectedScene?.asset_type === "stock_video";
@@ -128,17 +129,19 @@ export function PreviewMonitor({
             <Eye className="h-3 w-3" />
             <span>Safe Zone</span>
           </button>
-          <span className="hidden sm:inline">1080×1920</span>
+          <span className="hidden sm:inline">{isLongform ? "1920×1080" : "1080×1920"}</span>
         </div>
       </div>
 
-      {/* Dominant 9:16 Stage Canvas */}
+      {/* Dominant 9:16 or 16:9 Stage Canvas */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden">
         <div
           onClick={hasVisualToPlay ? onTogglePlay : undefined}
-          className={`relative h-full max-h-[520px] aspect-[9/16] rounded-[12px] overflow-hidden border border-[#2A2A32] bg-black shadow-[0_20px_60px_rgba(0,0,0,0.75)] select-none ${
-            hasVisualToPlay ? "cursor-pointer" : ""
-          }`}
+          className={`relative rounded-[12px] overflow-hidden border border-[#2A2A32] bg-black shadow-[0_20px_60px_rgba(0,0,0,0.75)] select-none ${
+            isLongform
+              ? "w-full max-w-[780px] aspect-[16/9]"
+              : "h-full max-h-[520px] aspect-[9/16]"
+          } ${hasVisualToPlay ? "cursor-pointer" : ""}`}
         >
           {monitorMode === "final" && production.final_video_asset_id ? (
             <AuthorizedVideo
@@ -253,8 +256,23 @@ export function PreviewMonitor({
             </div>
           )}
 
-          {/* YouTube Shorts Safe-Zone Overlay */}
-          {showSafeZone && (
+          {/* YouTube Safe-Zone Overlay */}
+          {showSafeZone && isLongform && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 text-[9px] font-medium">
+              <div className="rounded-[3px] bg-white/10 border border-dashed border-white/40 px-2 py-1 text-center text-white/75">
+                16:9 Action Safe Margin (Top)
+              </div>
+              <div className="flex items-end justify-between gap-2 pb-0.5">
+                <div className="flex-1 rounded-[3px] bg-[#EF4444]/15 border border-dashed border-[#EF4444]/65 px-2 py-1.5 text-center text-[#FCA5A5]">
+                  Lower-Third Subtitle Safe Zone
+                </div>
+                <div className="w-28 rounded-[3px] bg-[#F59E0B]/15 border border-dashed border-[#F59E0B]/65 py-1.5 text-center text-[#FCD34D]">
+                  End-Screen Card
+                </div>
+              </div>
+            </div>
+          )}
+          {showSafeZone && !isLongform && (
             <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-2 text-[9px] font-medium">
               <div className="rounded-[3px] bg-white/10 border border-dashed border-white/50 px-2 py-1 text-center text-white/80">
                 Top Safe Margin

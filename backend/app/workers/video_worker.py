@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.core.exceptions import BudgetExceededError
+from app.core.formats import get_format_profile
 from app.cost.engine import CostEngine
 from app.db.models import (
     AgentRun,
@@ -88,6 +89,7 @@ class VideoGenerationWorker:
         self.db.commit()
 
         try:
+            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
             # DB BudgetSettings is the single runtime source of truth for paid media toggles
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             vp = (channel.default_voice_profile or {}) if channel else {}
@@ -163,6 +165,8 @@ class VideoGenerationWorker:
                     style_notes=style_notes,
                     reference_style=ref_style,
                     animate_to_mp4=True,
+                    width=fmt.width,
+                    height=fmt.height,
                 )
                 if res_orig.preview_image_bytes:
                     frame_probe = (res_orig.preview_image_bytes, "image/png")
@@ -201,6 +205,8 @@ class VideoGenerationWorker:
                         style_notes=style_notes,
                         reference_style=ref_style,
                         animate_to_mp4=True,
+                        width=fmt.width,
+                        height=fmt.height,
                     )
                     if alt_orig.preview_image_bytes:
                         alt_probe = (alt_orig.preview_image_bytes, "image/png")
@@ -397,11 +403,13 @@ class VideoGenerationWorker:
                             animation_preset=str(blueprint.get("animation_preset") or "editorial_cutout"),
                             accent_hex=str((blueprint.get("palette_colors") or {}).get("accent") or "#FACC15"),
                             ffmpeg_bin=self.settings.ffmpeg_bin,
+                            width=fmt.width,
+                            height=fmt.height,
                         )
                         asset_type = "scene_video"
                         mime = "video/mp4"
                         ext = "mp4"
-                        width, height = 1080, 1920
+                        width, height = fmt.width, fmt.height
                     except Exception:
                         pass
                 dur = scene.duration_sec
@@ -449,7 +457,7 @@ class VideoGenerationWorker:
                     job_kind="video",
                     provider=provider.provider_name,
                     model=provider.model_name,
-                    request_payload={"prompt": scene.generation_prompt, "duration_sec": duration_int, "aspect_ratio": "9:16"},
+                    request_payload={"prompt": scene.generation_prompt, "duration_sec": duration_int, "aspect_ratio": fmt.aspect_ratio},
                     status="submitted",
                     attempt_count=1,
                     estimated_cost_usd=estimate.estimated_cost_usd,
@@ -461,7 +469,7 @@ class VideoGenerationWorker:
                 res = provider.submit_generation(
                     prompt=scene.generation_prompt,
                     duration_sec=duration_int,
-                    aspect_ratio="9:16",
+                    aspect_ratio=fmt.aspect_ratio,
                     resolution="720p",
                 )
                 gen_job.external_operation_id = res.external_operation_id
@@ -518,7 +526,7 @@ class VideoGenerationWorker:
                 self.db.add(gen_job)
                 self.db.flush()
 
-                res = provider.generate_image(prompt=scene.generation_prompt, aspect_ratio="9:16")
+                res = provider.generate_image(prompt=scene.generation_prompt, aspect_ratio=fmt.aspect_ratio)
                 ext = "png"
                 asset_type = "scene_image"
                 mime = res.mime_type

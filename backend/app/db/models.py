@@ -54,6 +54,7 @@ class ChannelProfile(Base):
         },
     )
     default_duration_target_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=55)
+    default_output_format: Mapped[str] = mapped_column(String(32), nullable=False, default="shorts_9x16")
     require_storyboard_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     default_contains_synthetic_media: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     default_made_for_kids: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -129,6 +130,7 @@ class Production(Base):
     state: Mapped[str] = mapped_column(String(48), nullable=False, default="IDEA_CREATED")
     previous_state: Mapped[str | None] = mapped_column(String(48))
     target_duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=55)
+    output_format: Mapped[str] = mapped_column(String(32), nullable=False, default="shorts_9x16")
     actual_duration_sec: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     originality_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     originality_breakdown: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -167,7 +169,8 @@ class Production(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
-        CheckConstraint("target_duration_sec BETWEEN 15 AND 180", name="chk_target_duration_range"),
+        CheckConstraint("target_duration_sec BETWEEN 15 AND 1200", name="chk_target_duration_range"),
+        CheckConstraint("output_format IN ('shorts_9x16', 'longform_16x9')", name="chk_productions_output_format"),
         Index("idx_productions_owner_state", "owner_user_id", "state", "created_at"),
     )
 

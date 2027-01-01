@@ -59,7 +59,7 @@ class ScriptOutput(BaseModel):
     scene_allocations: list[SceneAllocationItem] = Field(default_factory=list)
     on_screen_text: list[str] = Field(default_factory=list)
     pronunciation_notes: list[PronunciationNoteItem] = Field(default_factory=list)
-    estimated_duration_sec: float = Field(ge=15.0, le=180.0)
+    estimated_duration_sec: float = Field(ge=15.0, le=1200.0)
     proposed_youtube_title: str = Field(description="High-retention Shorts title under 70 characters without spam clickbait")
     proposed_tags: list[str] = Field(default_factory=list)
     music_mood_query: str = Field(description="Concise 2-word royalty-free background music mood query, e.g. 'dark suspense'")
@@ -80,13 +80,13 @@ VisualTypeEnum = Literal[
 
 class StoryboardSceneItem(BaseModel):
     scene_number: int = Field(ge=1)
-    duration_sec: float = Field(ge=2.0, le=15.0)
+    duration_sec: float = Field(ge=2.0, le=45.0)
     narrative_purpose: str
     visual_description: str
-    generation_prompt: str = Field(description="9:16 vertical visual prompt with subject in center third and zero baked-in text")
+    generation_prompt: str = Field(description="Format-matched visual prompt (9:16 vertical or 16:9 widescreen) with clean safe zone and zero baked-in text")
     camera_direction: CameraDirectionEnum
     lighting: str
-    aspect_ratio: Literal["9:16"] = "9:16"
+    aspect_ratio: Literal["9:16", "16:9"] = "9:16"
     narration_segment: str
     on_screen_text: str | None = None
     transition: TransitionEnum

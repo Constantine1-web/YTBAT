@@ -42,7 +42,8 @@ class ChannelUpsertRequest(BaseModel):
             "pitch": 0.0,
         }
     )
-    default_duration_target_sec: int = Field(default=55, ge=15, le=180)
+    default_duration_target_sec: int = Field(default=55, ge=15, le=900)
+    default_output_format: str = Field(default="shorts_9x16", pattern="^(shorts_9x16|longform_16x9)$")
     require_storyboard_approval: bool = True
     default_contains_synthetic_media: bool = True
     default_made_for_kids: bool = False
@@ -63,6 +64,7 @@ class ChannelProfileOut(BaseModel):
     brand_colors: dict[str, str]
     default_voice_profile: dict[str, Any]
     default_duration_target_sec: int
+    default_output_format: str = "shorts_9x16"
     require_storyboard_approval: bool
     default_contains_synthetic_media: bool
     default_made_for_kids: bool
