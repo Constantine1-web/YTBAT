@@ -124,6 +124,9 @@ export interface Production {
   previous_state: string | null;
   target_duration_sec: number;
   output_format?: "shorts_9x16" | "longform_16x9";
+  format_profile_version?: string;
+  format_config_snapshot?: Record<string, any>;
+  renderer_metadata?: Record<string, any>;
   actual_duration_sec: number | null;
   originality_score: number | null;
   originality_breakdown: Record<string, number>;
@@ -201,7 +204,6 @@ export interface NicheBlueprint {
   pacing_profile: {
     avg_scene_duration_sec: number;
     target_duration_sec: number;
-  output_format?: "shorts_9x16" | "longform_16x9";
     cut_style: string;
     xfade_duration_sec: number;
     preferred_transitions: string[];

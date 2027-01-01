@@ -12,6 +12,7 @@ All sequential, backward-compatible SQL migrations reside in `supabase/migration
 - `0009_cost_reservations_and_pricing.sql`: Adds `provider_pricing.{effective_from, effective_until, billing_tier}`, sets `local_faster_whisper` to `'local_free'`, seeds 30 explicit zero-cost/free-tier tuples (`ON CONFLICT DO NOTHING`, preserving all 7 original rows), and creates `usage_reservations` (`idempotency_key` UQ, `status IN ('held','settled','released','expired')`, `reserved_usd >= 0`, RLS owner-isolated).
 - `0010_api_rate_limits.sql`: Creates `api_rate_limits` (`bucket_key`, `window_start`, `hit_count >= 1`, `expires_at`, RLS enabled, backend-only) for shared multi-process/multi-container rate limiting without Redis.
 - `0011_asset_fk_deletion_semantics.sql`: **Replaces** `ON DELETE` actions (NOT purely additive) on `fk_productions_final_video_asset`, `fk_productions_thumbnail_asset`, and `productions_music_asset_id_fkey` from `SET NULL` → `RESTRICT` via `NOT VALID` + `VALIDATE CONSTRAINT` swap. Keeps `captions_asset_id` as `SET NULL` (regenerable) and `fk_scene_selected_asset` as `SET NULL` (mirrored in ORM). Draft/cancelled/failed productions must use the audited unlink endpoint (`POST /api/v1/productions/{id}/assets/{role}/unlink`) before removing unshared referenced assets.
+- `0012_immutable_format_snapshots.sql`: Adds `productions.{format_profile_version, format_config_snapshot, renderer_metadata}`, backfills all 20 existing rows with canonical `1.0.0` snapshots, and **replaces** `chk_target_duration_range` (`15..1200` → `15..7200` headroom envelope; Decision D: app validates `15..180` Shorts and `180..1800` Long-Form v1). Adds non-empty version & JSON-object CHECK guards.
 
 ## Security & RLS Reality (Pre-SaaS Gate)
 - All `26` public tables have PostgreSQL Row Level Security enabled (`rowsecurity=true`), with `owner_isolation_policy` on owner-scoped tables and deny-all JWT access on backend-only tables (`provider_pricing`, `llm_model_cooldowns`, `api_rate_limits`).
@@ -23,7 +24,7 @@ All sequential, backward-compatible SQL migrations reside in `supabase/migration
 2. `content_ideas` — Manual and AI-suggested candidate topics.
 3. `research_sources` — Source URLs, publishers, tiers, credibility scores, and access timestamps.
 4. `factual_claims` — Extracted claims linked to supporting sources and verification status.
-5. `productions` — Central production state-machine records, metadata, costs, and FK-linked asset pointers (`final_video_asset_id`, `thumbnail_asset_id`, `captions_asset_id`, `music_asset_id`).
+5. `productions` — Central production state-machine records, metadata, costs, immutable `format_profile_version`/`format_config_snapshot`, separate per-render `renderer_metadata`, and FK-linked asset pointers (`final_video_asset_id`, `thumbnail_asset_id`, `captions_asset_id`, `music_asset_id`).
 6. `script_versions` — Versioned narration scripts and scene allocations.
 7. `storyboards` — Versioned scene plans and owner pre-generation approvals.
 8. `production_scenes` — Scene prompts, visual types, narration segments, and selected assets.

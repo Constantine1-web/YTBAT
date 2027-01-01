@@ -72,6 +72,7 @@ export default function SettingsPage() {
   const [pitch, setPitch] = useState(0.0);
   const [visualSourceMode, setVisualSourceMode] = useState<"original_ai_only" | "stock_archive">("original_ai_only");
   const [durationTarget, setDurationTarget] = useState(55);
+  const [defaultOutputFormat, setDefaultOutputFormat] = useState<"shorts_9x16" | "longform_16x9">("shorts_9x16");
   const [requireStoryboardApproval, setRequireStoryboardApproval] = useState(true);
   const [defaultSyntheticMedia, setDefaultSyntheticMedia] = useState(true);
 
@@ -132,6 +133,7 @@ export default function SettingsPage() {
           ch.default_voice_profile?.visual_source_mode === "stock_archive" ? "stock_archive" : "original_ai_only"
         );
         setDurationTarget(ch.default_duration_target_sec);
+        setDefaultOutputFormat(ch.default_output_format === "longform_16x9" ? "longform_16x9" : "shorts_9x16");
         setRequireStoryboardApproval(ch.require_storyboard_approval);
         setDefaultSyntheticMedia(ch.default_contains_synthetic_media);
       })
@@ -178,6 +180,7 @@ export default function SettingsPage() {
             visual_source_mode: nextVisualMode,
           },
           default_duration_target_sec: Number(durationTarget),
+          default_output_format: defaultOutputFormat,
           require_storyboard_approval: requireStoryboardApproval,
           default_contains_synthetic_media: defaultSyntheticMedia,
           default_made_for_kids: false,
@@ -664,12 +667,35 @@ export default function SettingsPage() {
             </div>
             <div>
               <label className="block text-[11px] font-medium text-studio-subtle mb-1">
-                Default duration ({durationTarget}s · 15–180s)
+                Default format (new productions only)
+              </label>
+              <select
+                value={defaultOutputFormat}
+                onChange={(e) => {
+                  const next = e.target.value === "longform_16x9" ? "longform_16x9" : "shorts_9x16";
+                  setDefaultOutputFormat(next);
+                  if (next === "longform_16x9" && durationTarget < 180) {
+                    setDurationTarget(300);
+                  } else if (next === "shorts_9x16" && durationTarget > 180) {
+                    setDurationTarget(55);
+                  }
+                }}
+                className="studio-input"
+              >
+                <option value="shorts_9x16">YouTube Short (9:16 · 15–180s)</option>
+                <option value="longform_16x9">Long-Form Video (16:9 · 180–1800s)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-studio-subtle mb-1">
+                {defaultOutputFormat === "longform_16x9"
+                  ? `Default duration (${durationTarget}s · 180–1800s)`
+                  : `Default duration (${durationTarget}s · 15–180s)`}
               </label>
               <input
                 type="number"
-                min={15}
-                max={180}
+                min={defaultOutputFormat === "longform_16x9" ? 180 : 15}
+                max={defaultOutputFormat === "longform_16x9" ? 1800 : 180}
                 value={durationTarget}
                 onChange={(e) => setDurationTarget(Number(e.target.value))}
                 className="studio-input font-mono"

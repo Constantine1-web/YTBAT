@@ -41,7 +41,7 @@ class AutopilotPitchRequest(BaseModel):
     seed_theme: str = Field(default="", max_length=300)
     pause_at_script: bool = False
     output_format: str = Field(default="shorts_9x16", pattern="^(shorts_9x16|longform_16x9)$")
-    target_duration_sec: int | None = Field(default=None, ge=15, le=900)
+    target_duration_sec: int | None = Field(default=None, ge=15, le=1800)
     use_mock: bool = False
 
 
@@ -243,17 +243,27 @@ def pitch_next_short(
             working_topic = f"Trending {channel.niche} Short"
             discover_in_worker = True
 
-    from app.core.formats import clamp_duration_for_format, get_format_profile
+    from app.core.formats import (
+        FORMAT_PROFILE_VERSION,
+        clamp_duration_for_format,
+        get_format_profile,
+        serialize_format_snapshot,
+        validate_duration_for_format,
+    )
 
     fmt = get_format_profile(req.output_format)
-    target_dur = (
-        clamp_duration_for_format(req.target_duration_sec, fmt.format_id)
-        if req.target_duration_sec is not None
-        else clamp_duration_for_format(
-            channel.default_duration_target_sec if fmt.format_id == "shorts_9x16" else fmt.default_duration_sec,
+    if req.target_duration_sec is not None:
+        try:
+            target_dur = validate_duration_for_format(req.target_duration_sec, fmt.format_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        target_dur = clamp_duration_for_format(
+            channel.default_duration_target_sec
+            if channel.default_output_format == fmt.format_id
+            else fmt.default_duration_sec,
             fmt.format_id,
         )
-    )
     production = Production(
         owner_user_id=owner.user_id,
         channel_id=channel.id,
@@ -262,6 +272,9 @@ def pitch_next_short(
         working_topic=working_topic,
         state="IDEA_CREATED",
         output_format=fmt.format_id,
+        format_profile_version=FORMAT_PROFILE_VERSION,
+        format_config_snapshot=serialize_format_snapshot(fmt.format_id),
+        renderer_metadata={},
         target_duration_sec=target_dur,
         contains_synthetic_media=channel.default_contains_synthetic_media,
         made_for_kids=channel.default_made_for_kids,

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.core.formats import FormatProfile, get_format_profile
+from app.core.formats import FormatProfile, get_format_profile, resolve_production_format
 from app.db.models import (
     AgentRun,
     AssetRights,
@@ -920,7 +920,7 @@ class EditingWorker:
             if not scenes:
                 raise RuntimeError("No storyboard scenes found for video assembly.")
 
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             blueprint = get_channel_niche_blueprint(channel)
             niche_pacing = blueprint["pacing_profile"]
@@ -1215,6 +1215,20 @@ class EditingWorker:
                 production.final_video_asset_id = final_asset.id
                 production.thumbnail_asset_id = primary_thumb.id
                 production.actual_duration_sec = Decimal(str(round(duration_val, 2)))
+                production.renderer_metadata = {
+                    **(production.renderer_metadata if isinstance(production.renderer_metadata, dict) else {}),
+                    "last_render_mode": "full_render",
+                    "last_rendered_at": datetime.now(timezone.utc).isoformat(),
+                    "format_profile_version": fmt.profile_version,
+                    "width": int(final_asset.width or fmt.width),
+                    "height": int(final_asset.height or fmt.height),
+                    "fps": fmt.fps,
+                    "duration_sec": round(duration_val, 3),
+                    "audio_duration_sec": round(actual_audio_dur, 3),
+                    "scene_count": len(scenes),
+                    "captions_mode": "ass" if (captions_asset and captions_asset.asset_type == "captions_ass") else ("srt" if captions_asset else "none"),
+                    "final_video_asset_id": str(final_asset.id),
+                }
 
                 run.status = "completed"
                 run.completed_at = datetime.now(timezone.utc)
@@ -1272,7 +1286,7 @@ class EditingWorker:
         import time
 
         cap_t0 = time.monotonic()
-        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        fmt = resolve_production_format(production)
         run = AgentRun(
             owner_user_id=production.owner_user_id,
             production_id=production.id,
@@ -1381,6 +1395,18 @@ class EditingWorker:
                 self.db.flush()
                 production.final_video_asset_id = final_asset.id
                 production.actual_duration_sec = Decimal(str(round(duration_val, 2)))
+                production.renderer_metadata = {
+                    **(production.renderer_metadata if isinstance(production.renderer_metadata, dict) else {}),
+                    "last_render_mode": "fast_caption_reburn",
+                    "last_rendered_at": datetime.now(timezone.utc).isoformat(),
+                    "format_profile_version": fmt.profile_version,
+                    "clean_master_id": str(clean_master.id),
+                    "captions_asset_id": str(captions_asset.id),
+                    "width": int(final_asset.width or fmt.width),
+                    "height": int(final_asset.height or fmt.height),
+                    "duration_sec": round(duration_val, 3),
+                    "final_video_asset_id": str(final_asset.id),
+                }
 
                 run.status = "completed"
                 run.completed_at = datetime.now(timezone.utc)

@@ -8,7 +8,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.formats import get_format_profile
+from app.core.formats import resolve_production_format
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, ChannelProfile, Production, ProductionScene, ScriptVersion, Storyboard
 from app.providers.factory import get_llm_provider
@@ -122,7 +122,7 @@ class VisualDirectorWorker:
             preferred_motions = pacing.get("preferred_motions") or sorted(SUPPORTED_CAMERA_DIRECTIONS)
             cut_style = pacing.get("cut_style", "kinetic_slides")
 
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             target_dur = int(production.target_duration_sec or fmt.default_duration_sec)
             target_scenes = max(fmt.min_scenes, min(fmt.max_scenes, round(target_dur / max(2.6, avg_scene_sec))))
             vox_mode = is_vox_channel(channel) or bool(blueprint["visual_style"].get("is_vox"))

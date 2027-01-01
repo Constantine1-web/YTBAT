@@ -58,6 +58,9 @@ class ProductionOut(BaseModel):
     previous_state: str | None
     target_duration_sec: int
     output_format: str = "shorts_9x16"
+    format_profile_version: str = "1.0.0"
+    format_config_snapshot: dict[str, Any] = Field(default_factory=dict)
+    renderer_metadata: dict[str, Any] = Field(default_factory=dict)
     actual_duration_sec: float | None
     originality_score: float | None
     originality_breakdown: dict[str, Any]

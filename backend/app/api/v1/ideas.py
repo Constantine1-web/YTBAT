@@ -153,6 +153,9 @@ def start_production_from_idea(
     if idea is None:
         raise HTTPException(status_code=404, detail="Content idea not found.")
 
+    from app.core.formats import FORMAT_PROFILE_VERSION, clamp_duration_for_format, get_format_profile, serialize_format_snapshot
+
+    fmt = get_format_profile(getattr(channel, "default_output_format", "shorts_9x16"))
     idea.status = "in_production"
     production = Production(
         owner_user_id=owner.user_id,
@@ -161,7 +164,11 @@ def start_production_from_idea(
         title=idea.title,
         working_topic=idea.topic,
         state="IDEA_CREATED",
-        target_duration_sec=channel.default_duration_target_sec,
+        output_format=fmt.format_id,
+        format_profile_version=FORMAT_PROFILE_VERSION,
+        format_config_snapshot=serialize_format_snapshot(fmt.format_id),
+        renderer_metadata={},
+        target_duration_sec=clamp_duration_for_format(channel.default_duration_target_sec, fmt.format_id),
         contains_synthetic_media=channel.default_contains_synthetic_media,
         made_for_kids=channel.default_made_for_kids,
     )

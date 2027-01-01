@@ -67,7 +67,7 @@ def test_target_duration_check_constraint(db_session, seeded_channel):
         channel_id=seeded_channel.id,
         title="Too Long Production",
         working_topic="Invalid duration",
-        target_duration_sec=1500,  # exceeds 1200s multi-format DB max
+        target_duration_sec=7201,  # exceeds 7200s DB headroom ceiling (app enforces 1800s Long-Form v1)
     )
     db_session.add(prod)
     with pytest.raises(IntegrityError):

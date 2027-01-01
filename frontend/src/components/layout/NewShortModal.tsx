@@ -30,13 +30,14 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
   useEffect(() => {
     if (!open) return;
     setTopic("");
+    setOutputFormat(channel?.default_output_format === "longform_16x9" ? "longform_16x9" : "shorts_9x16");
     setPauseAtScript(false);
     setLoadingIdeas(true);
     apiRequest<ContentIdea[]>("/api/v1/ideas")
       .then((rows) => setIdeas(rows.filter((r) => r.status === "draft").slice(0, 4)))
       .catch(() => setIdeas([]))
       .finally(() => setLoadingIdeas(false));
-  }, [open]);
+  }, [open, channel?.default_output_format]);
 
   const handleLaunch = async (seedTheme?: string) => {
     if (!channel) {
@@ -119,7 +120,7 @@ export function NewShortModal({ open, onClose, channel, onOpenDiscovery }: NewSh
             {(
               [
                 { id: "shorts_9x16", label: "YouTube Short", meta: "9:16 · 1080×1920 · 15–180s" },
-                { id: "longform_16x9", label: "Long-Form Video", meta: "16:9 · 1920×1080 · 3–15m" },
+                { id: "longform_16x9", label: "Long-Form Video", meta: "16:9 · 1920×1080 · 3–30m" },
               ] as const
             ).map((opt) => {
               const active = outputFormat === opt.id;

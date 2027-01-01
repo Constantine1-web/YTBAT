@@ -230,6 +230,9 @@ class AutopilotSchedulerWorker:
         if not ideas:
             return {"pitched": 0, "reason": "no_ideas_generated"}
 
+        from app.core.formats import FORMAT_PROFILE_VERSION, clamp_duration_for_format, get_format_profile, serialize_format_snapshot
+
+        fmt = get_format_profile(getattr(channel, "default_output_format", "shorts_9x16"))
         chosen = ideas[0]
         chosen.status = "in_production"
         prod = Production(
@@ -239,7 +242,11 @@ class AutopilotSchedulerWorker:
             title=chosen.title,
             working_topic=chosen.topic,
             state="IDEA_CREATED",
-            target_duration_sec=channel.default_duration_target_sec,
+            output_format=fmt.format_id,
+            format_profile_version=FORMAT_PROFILE_VERSION,
+            format_config_snapshot=serialize_format_snapshot(fmt.format_id),
+            renderer_metadata={},
+            target_duration_sec=clamp_duration_for_format(channel.default_duration_target_sec, fmt.format_id),
             contains_synthetic_media=channel.default_contains_synthetic_media,
             made_for_kids=channel.default_made_for_kids,
         )

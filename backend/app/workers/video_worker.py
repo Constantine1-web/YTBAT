@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.core.exceptions import BudgetExceededError
-from app.core.formats import get_format_profile
+from app.core.formats import resolve_production_format
 from app.cost.engine import CostEngine
 from app.db.models import (
     AgentRun,
@@ -89,7 +89,7 @@ class VideoGenerationWorker:
         self.db.commit()
 
         try:
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             # DB BudgetSettings is the single runtime source of truth for paid media toggles
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             vp = (channel.default_voice_profile or {}) if channel else {}

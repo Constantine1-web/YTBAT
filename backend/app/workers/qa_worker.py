@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.core.formats import get_format_profile
+from app.core.formats import resolve_production_format
 from app.db.models import (
     AgentRun,
     ApprovalEvent,
@@ -147,7 +147,7 @@ class QualityAssuranceWorker:
             all_scenes_ready = bool(scenes) and all(s.status == "ready" for s in scenes)
             captions_ok = production.captions_asset_id is not None
 
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             if final_asset is None:
                 issues.append("Final rendered video asset is missing.")
             else:
@@ -217,6 +217,7 @@ class QualityAssuranceWorker:
 
             technical_checks = {
                 "output_format": fmt.format_id,
+                "format_profile_version": fmt.profile_version,
                 "target_dimensions": f"{fmt.width}x{fmt.height}",
                 "dimensions_1080x1920": dims_ok if fmt.format_id == "shorts_9x16" else None,
                 "dimensions_match_format": dims_ok,

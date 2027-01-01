@@ -8,7 +8,7 @@ import re
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.core.formats import get_format_profile
+from app.core.formats import resolve_production_format
 from app.cost.engine import CostEngine
 from app.db.models import (
     AgentRun,
@@ -113,7 +113,7 @@ class ScriptwriterWorker:
                 else None
             )
 
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             target_sec = int(production.target_duration_sec or fmt.default_duration_sec)
             target_words = max(45, int(round(target_sec * fmt.words_per_sec)))
             min_words = max(35, int(round(target_words * 0.88)))

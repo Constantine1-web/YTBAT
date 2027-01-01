@@ -4,7 +4,7 @@ Generated from live FastAPI OpenAPI (`69` paths). All endpoints except `/api/v1/
 
 ## Key Upgrades (Epics 1–3)
 - **Epic 1 Hardening:** Stream-capped & magic-byte-verified uploads (`35 MB` music / `50 MB` scene), typed `OnlineMusicFetchRequest` with SSRF protection, typed `AutopilotScheduleUpdate` (`422`), redacted `/api/v1/health`, and sliding-window rate limits on `/autopilot/pitch`, `/billing/voice-preview`, `/channel/analyze-niche`, and `/youtube/oauth/start`.
-- **Epic 2 Multi-Format:** `output_format` (`shorts_9x16` | `longform_16x9`) supported on `/api/v1/autopilot/pitch`, `/api/v1/channel`, and `/api/v1/productions/{production_id}`.
+- **Epic 2 Multi-Format:** `output_format` (`shorts_9x16` | `longform_16x9`) supported on `/api/v1/autopilot/pitch`, `/api/v1/channel`, and `/api/v1/productions/{production_id}`. Migration `0012` adds immutable `format_profile_version` + `format_config_snapshot` and separate per-render `renderer_metadata` to `ProductionOut`; `/api/v1/autopilot/pitch` enforces exact format ranges (`422` outside `15–180s` Shorts / `180–1800s` Long-Form v1).
 - **Epic 3 Speed & Reliability:** `POST /api/v1/productions/{production_id}/rebuild-captions` enqueues a `fast`-lane job to re-burn updated `.ass` captions onto cached pre-caption `clean_master` (`<20s` audio-copy).
 - **EPIC 1 Corrective Hardening (Migrations `0008`–`0011`):**
   - `POST /api/v1/productions/{production_id}/assets/{role}/unlink` — Audited pointer unlink (body `{reason}`) allowed strictly for unshared assets in `IDEA_CREATED`, `CANCELLED`, or `FAILED` states (backs `ON DELETE RESTRICT` FKs).

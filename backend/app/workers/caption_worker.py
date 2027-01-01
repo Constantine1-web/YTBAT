@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.core.formats import get_format_profile
+from app.core.formats import resolve_production_format
 from app.cost.engine import CostEngine
 from app.db.models import AgentRun, AssetRights, ChannelProfile, MediaAsset, Production, ScriptVersion
 from app.providers.storage_r2 import get_storage_provider
@@ -423,7 +423,7 @@ class CaptionWorker:
     ) -> tuple[MediaAsset, list[dict[str, Any]]]:
         global _WHISPER_WEIGHTS_LOADED
         run_t0 = time.monotonic()
-        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        fmt = resolve_production_format(production)
         is_cold = bool(use_faster_whisper and not _WHISPER_WEIGHTS_LOADED)
         run = AgentRun(
             owner_user_id=production.owner_user_id,
@@ -515,7 +515,7 @@ class CaptionWorker:
                     max_chars=fmt.caption_max_chars,
                 )
 
-            fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+            fmt = resolve_production_format(production)
             channel = self.db.get(ChannelProfile, production.channel_id) if production.channel_id else None
             bp_caption = get_channel_niche_blueprint(channel)["caption_style"]
             ovr = style_overrides or {}
@@ -576,7 +576,7 @@ class CaptionWorker:
                 ffprobe_metadata={
                     "format": "ass",
                     "beat_count": len(segments),
-                    "safe_zone_margin_v": DEFAULT_ASS_MARGIN_V,
+                    "safe_zone_margin_v": fmt.ass_margin_v,
                     "font_name": DEFAULT_ASS_FONT,
                 },
             )
@@ -620,7 +620,7 @@ class CaptionWorker:
 
     def update_captions_text(self, production: Production, segments: list[dict[str, Any]]) -> MediaAsset:
         """Allow owner to edit caption text/timing prior to final render or upload, re-compiling styled .ass."""
-        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        fmt = resolve_production_format(production)
         ass_bytes = build_ass_from_segments(
             segments,
             font_size=fmt.ass_font_size,
@@ -705,7 +705,7 @@ class CaptionWorker:
         if not segments:
             return None
 
-        fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
+        fmt = resolve_production_format(production)
         ass_bytes = build_ass_from_segments(
             segments,
             font_name=str(style_overrides.get("font_name") or DEFAULT_ASS_FONT),
