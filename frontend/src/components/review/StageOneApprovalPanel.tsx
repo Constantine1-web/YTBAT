@@ -16,10 +16,12 @@ import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SwitchToggle } from "@/components/ui/SwitchToggle";
 import { formatVerifiedCurrency, getMusicLicenseInfo } from "@/lib/status";
-import type { MusicTrackItem } from "@/lib/types";
+import { analyzeProductionConsistency } from "@/lib/consistency";
+import type { ChannelProfile, MusicTrackItem } from "@/lib/types";
 
 interface StageOneApprovalPanelProps {
   detail: Record<string, any>;
+  channel?: ChannelProfile | null;
   captions: Array<{ start: number; end: number; text: string }>;
   onCaptionsChange: (next: Array<{ start: number; end: number; text: string }>) => void;
   onSaveCaptions: () => void;
@@ -48,6 +50,7 @@ interface StageOneApprovalPanelProps {
 
 export function StageOneApprovalPanel({
   detail,
+  channel,
   captions,
   onCaptionsChange,
   onSaveCaptions,
@@ -78,6 +81,16 @@ export function StageOneApprovalPanel({
   const policyRisk = String(qa?.compliance_checks?.policy_risk?.overall_risk || "low").toLowerCase();
   const contentIdRisk = String(qa?.compliance_checks?.content_id_risk || policyRisk).toLowerCase();
   const costVal = prod.actual_cost_usd ?? prod.estimated_cost_usd;
+  const scenes: Array<Record<string, any>> = detail.storyboard?.scenes || [];
+  const consistency = analyzeProductionConsistency(scenes, channel, prod.working_topic || "");
+  const syncTone =
+    consistency.overallScore === null
+      ? "neutral"
+      : consistency.overallScore >= 78
+        ? "green"
+        : consistency.overallScore >= 60
+          ? "yellow"
+          : "red";
 
   const coverLabels: Record<string, string> = {
     bold_cover_variant: "Bold Cover",
@@ -143,32 +156,39 @@ export function StageOneApprovalPanel({
 
             <div className="studio-subcard divide-y divide-studio-border text-[12px]">
               <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-studio-muted">Content-ID result</span>
-                <StatusBadge
-                  tone={contentIdRisk === "high" ? "red" : contentIdRisk === "medium" ? "yellow" : "green"}
-                >
-                  {contentIdRisk === "low" ? "Low risk" : `${contentIdRisk} risk`}
+                <span className="text-studio-muted">Technical QA</span>
+                <StatusBadge tone={qa?.overall_passed === false ? "red" : "green"}>
+                  {qa?.overall_passed === false ? "Check issues" : "Passed"}
                 </StatusBadge>
               </div>
               <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-studio-muted">YouTube policy scan</span>
+                <span className="text-studio-muted">Originality &amp; Script Sync</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-medium text-studio-emerald tabular-nums">
+                    {prod.originality_score != null ? `${Math.round(prod.originality_score)}/100` : "—"}
+                  </span>
+                  <StatusBadge tone={syncTone}>
+                    {consistency.overallScore !== null
+                      ? `${consistency.overallScore}% sync`
+                      : consistency.rubric.label}
+                  </StatusBadge>
+                </div>
+              </div>
+              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                <span className="text-studio-muted">Copyright &amp; Music License</span>
+                <StatusBadge
+                  tone={contentIdRisk === "high" ? "red" : contentIdRisk === "medium" ? "yellow" : "green"}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {contentIdRisk === "low" ? "Cleared" : `${contentIdRisk} risk`}
+                </StatusBadge>
+              </div>
+              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                <span className="text-studio-muted">YouTube Policy Pre-Scan</span>
                 <StatusBadge
                   tone={policyRisk === "high" ? "red" : policyRisk === "medium" ? "yellow" : "green"}
                 >
                   {policyRisk === "low" ? "Clear" : `Check (${policyRisk})`}
-                </StatusBadge>
-              </div>
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-studio-muted">Originality score</span>
-                <span className="font-medium text-studio-emerald">
-                  {prod.originality_score != null ? `${Math.round(prod.originality_score)}/100` : "—"}
-                </span>
-              </div>
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-studio-muted">Asset &amp; music licenses</span>
-                <StatusBadge tone="green">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Recorded
                 </StatusBadge>
               </div>
             </div>

@@ -16,7 +16,7 @@ import {
 } from "@/lib/status";
 import type { InboxCard, SuggestedIdeaItem } from "@/lib/types";
 
-export type InboxTab = "scripts" | "finished" | "progress" | "ideas";
+export type InboxTab = "finished" | "scripts" | "progress" | "ideas";
 
 interface AttentionInboxProps {
   tab: InboxTab;
@@ -56,8 +56,8 @@ export function AttentionInbox({
   loading = false,
 }: AttentionInboxProps) {
   const tabs: Array<{ id: InboxTab; label: string; count: number }> = [
-    { id: "scripts", label: "Scripts to Approve", count: scriptsCount },
-    { id: "finished", label: "Finished Shorts", count: finishedCount },
+    { id: "finished", label: "Ready to Review", count: finishedCount },
+    { id: "scripts", label: "Scripts", count: scriptsCount },
     { id: "progress", label: "In Progress", count: progressCount },
     { id: "ideas", label: "Topic Ideas", count: ideasCount },
   ];
@@ -65,8 +65,13 @@ export function AttentionInbox({
   return (
     <section className="studio-card flex flex-col overflow-hidden">
       <div className="p-4 border-b border-studio-border space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold text-studio-text">Attention Inbox</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[15px] font-semibold text-studio-text">Needs Your Attention</h2>
+            <p className="text-[12px] text-studio-subtle mt-0.5">
+              Preview finished cuts, approve scripts, or jump into active edits.
+            </p>
+          </div>
           <button
             type="button"
             onClick={onRefresh}
@@ -78,7 +83,7 @@ export function AttentionInbox({
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Inbox queue filters">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Attention queue filters">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
@@ -90,14 +95,14 @@ export function AttentionInbox({
                 onClick={() => onTabChange(t.id)}
                 className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
                   active
-                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
+                    ? "bg-[#7C6AE6]/18 border-[#7C6AE6]/45 text-studio-text"
                     : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >
                 <span>{t.label}</span>
                 <span
-                  className={`rounded-full px-1.5 text-[10px] font-semibold ${
-                    active ? "bg-studio-accent text-[#0D0E13]" : "bg-studio-elevated text-studio-subtle"
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums ${
+                    active ? "bg-[#7C6AE6] text-white" : "bg-studio-elevated text-studio-subtle"
                   }`}
                 >
                   {t.count}
@@ -116,7 +121,7 @@ export function AttentionInbox({
         />
       </div>
 
-      <div className="p-3 space-y-2 max-h-[640px] overflow-y-auto">
+      <div className="p-3 space-y-2 max-h-[540px] overflow-y-auto">
         {loading ? (
           <InboxSkeleton />
         ) : tab === "ideas" ? (
@@ -125,10 +130,10 @@ export function AttentionInbox({
               compact
               icon={<Lightbulb className="h-5 w-5" />}
               title="No topic ideas queued"
-              description="Pitch a Short above or discover tailored niche topics in Discover Topics."
+              description="Use the auto-create bar above or discover niche ideas in Editorial."
               action={
                 <Link href="/planner" className="studio-btn text-[12px]">
-                  Browse Discover Topics
+                  Open Editorial
                 </Link>
               }
             />
@@ -141,20 +146,20 @@ export function AttentionInbox({
                   key={idea.id}
                   type="button"
                   onClick={() => onSelectIdea(idea.id)}
-                  className={`w-full text-left rounded-[10px] border p-3 flex items-start gap-3 transition-colors ${
+                  className={`w-full text-left rounded-[9px] border p-3 flex items-start gap-3 transition-colors ${
                     active
-                      ? "bg-studio-elevated border-studio-accent/60"
-                      : "bg-studio-panel2/70 border-studio-border hover:border-studio-borderStrong"
+                      ? "bg-studio-elevated border-[#7C6AE6]/60"
+                      : "bg-studio-panel2/60 border-studio-border hover:border-studio-borderStrong"
                   }`}
                 >
-                  <div className="h-14 w-9 rounded-[6px] bg-studio-bg border border-studio-border shrink-0 flex items-center justify-center text-studio-accent">
+                  <div className="h-14 w-9 rounded-[6px] bg-studio-bg border border-studio-border shrink-0 flex items-center justify-center text-[#B6AAFF]">
                     <Lightbulb className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <StatusBadge tone={sourceMeta.tone}>{sourceMeta.label}</StatusBadge>
                       {idea.audience_interest_score != null && (
-                        <span className="text-[11px] font-medium text-studio-emerald">
+                        <span className="text-[11px] font-medium text-studio-emerald tabular-nums">
                           {Math.round(idea.audience_interest_score)}% fit
                         </span>
                       )}
@@ -173,7 +178,7 @@ export function AttentionInbox({
             compact
             icon={tab === "finished" ? <Film className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
             title="Nothing waiting here"
-            description="Start a new Short above and it will appear here when ready for your input."
+            description="Create a new video above and it will land right here for quick review."
           />
         ) : (
           visibleCards.map((card) => {
@@ -183,18 +188,23 @@ export function AttentionInbox({
             });
             const active = selectedCardId === card.id;
             const estSec = card.actual_duration_sec || card.script?.estimated_duration_sec;
+            const isWide = card.output_format === "longform_16x9";
             return (
               <button
                 key={card.id}
                 type="button"
                 onClick={() => onSelectCard(card.id)}
-                className={`w-full text-left rounded-[10px] border p-3 flex items-start gap-3 transition-colors ${
+                className={`w-full text-left rounded-[9px] border p-3 flex items-start gap-3 transition-colors ${
                   active
-                    ? "bg-studio-elevated border-studio-accent/60"
-                    : "bg-studio-panel2/70 border-studio-border hover:border-studio-borderStrong"
+                    ? "bg-studio-elevated border-[#7C6AE6]/60"
+                    : "bg-studio-panel2/60 border-studio-border hover:border-studio-borderStrong"
                 }`}
               >
-                <div className="h-16 w-10 rounded-[6px] overflow-hidden border border-studio-border bg-studio-bg shrink-0 flex items-center justify-center">
+                <div
+                  className={`rounded-[6px] overflow-hidden border border-studio-border bg-studio-bg shrink-0 flex items-center justify-center ${
+                    isWide ? "h-12 w-20" : "h-16 w-10"
+                  }`}
+                >
                   {card.thumbnail_asset_id ? (
                     <AuthorizedImage
                       assetId={card.thumbnail_asset_id}
@@ -204,15 +214,20 @@ export function AttentionInbox({
                   ) : card.final_video_asset_id ? (
                     <Film className="h-4 w-4 text-studio-emerald" />
                   ) : (
-                    <FileText className="h-4 w-4 text-studio-accent" />
+                    <FileText className="h-4 w-4 text-[#B6AAFF]" />
                   )}
                 </div>
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <StatusBadge tone={plain.tone} dot={tab === "progress"}>
-                      {plain.label}
-                    </StatusBadge>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <StatusBadge tone={plain.tone} dot={tab === "progress"} pulse={tab === "progress"}>
+                        {plain.label}
+                      </StatusBadge>
+                      <span className="text-[10px] font-mono text-studio-subtle px-1.5 py-0.5 rounded bg-studio-bg border border-studio-border">
+                        {isWide ? "16:9" : "9:16"}
+                      </span>
+                    </div>
                     <span className="text-[11px] text-studio-subtle shrink-0">
                       {formatRelativeTime(card.updated_at)}
                     </span>
@@ -220,10 +235,15 @@ export function AttentionInbox({
                   <div className="text-[13px] font-semibold text-studio-text truncate">{card.title}</div>
                   <p className="text-[12px] text-studio-muted line-clamp-1">{card.working_topic}</p>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-studio-subtle">
-                    <span className="text-studio-info">
+                    <span className="text-studio-sky">
                       {card.sources.length} {card.sources.length === 1 ? "source" : "sources"}
                     </span>
                     {estSec ? <span>· {formatDurationShort(estSec)}</span> : null}
+                    {card.originality_score != null ? (
+                      <span className="text-studio-emerald">
+                        · {Math.round(card.originality_score)}/100 orig.
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               </button>

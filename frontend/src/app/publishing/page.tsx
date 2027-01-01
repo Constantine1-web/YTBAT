@@ -1,7 +1,6 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarClock, RefreshCw } from "lucide-react";
 import { apiRequest } from "@/lib/api";
@@ -11,6 +10,7 @@ import { Modal } from "@/components/ui/Modal";
 import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { YouTubeConnectionBar } from "@/components/review/YouTubeConnectionBar";
+import { PublishInsightsTabs } from "@/components/review/PublishInsightsTabs";
 import { PublishingCalendar } from "@/components/publishing/PublishingCalendar";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { CalendarData, CalendarEntry, PeakSlot } from "@/lib/types";
@@ -122,20 +122,17 @@ function PublishingCalendarContent() {
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <WorkspaceHeader
-        eyebrow="Publishing Calendar"
+        eyebrow="Publish & Insights"
         title="Plan your release schedule"
-        subtitle="Track scheduled Shorts, assign drop times to processed private uploads, and see past releases across day, week, or month."
+        subtitle="Track scheduled videos, assign drop times to processed private uploads, and see past releases across day, week, or month."
         actions={
-          <>
-            <Button size="sm" onClick={loadAll} icon={<RefreshCw className="h-3.5 w-3.5" />}>
-              Refresh
-            </Button>
-            <Link href="/review" className="studio-btn-primary text-[12px]">
-              Open Review Queue
-            </Link>
-          </>
+          <Button size="sm" onClick={loadAll} icon={<RefreshCw className="h-3.5 w-3.5" />}>
+            Refresh
+          </Button>
         }
       />
+
+      <PublishInsightsTabs />
 
       {errMsg && <ErrorBanner message={errMsg} onRetry={loadAll} onDismiss={() => setErrMsg(null)} />}
 

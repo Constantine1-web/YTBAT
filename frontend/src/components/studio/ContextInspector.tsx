@@ -15,6 +15,7 @@ import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { formatShortTime, getMusicLicenseInfo } from "@/lib/status";
+import type { SceneConsistencyResult } from "@/lib/consistency";
 import type { MusicTrackItem } from "@/lib/types";
 
 export type InspectorContext = "scene" | "captions" | "audio";
@@ -55,6 +56,8 @@ interface ContextInspectorProps {
   detail: Record<string, any>;
   selectedScene: Record<string, any> | null;
   selectedOffset?: { start: number; end: number; duration: number };
+  sceneConsistency?: SceneConsistencyResult | null;
+  rubricLabel?: string;
   sceneEdits: {
     prompt: string;
     onScreenText: string;
@@ -91,6 +94,8 @@ export function ContextInspector({
   detail,
   selectedScene,
   selectedOffset,
+  sceneConsistency,
+  rubricLabel,
   sceneEdits,
   onSceneEditChange,
   onSaveScene,
@@ -132,9 +137,9 @@ export function ContextInspector({
   };
 
   return (
-    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-[#141417]">
+    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-studio-sidebar">
       {/* Contextual Switcher Header */}
-      <div className="p-2 border-b border-studio-border flex items-center gap-1 bg-studio-panel2/50 shrink-0" role="tablist">
+      <div className="p-2 border-b border-studio-border flex items-center gap-1 bg-studio-panel2/40 shrink-0" role="tablist">
         {(
           [
             { id: "scene", label: "Scene" },
@@ -152,7 +157,7 @@ export function ContextInspector({
               onClick={() => onContextChange(t.id)}
               className={`flex-1 rounded-[6px] px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
                 active
-                  ? "bg-studio-elevated text-studio-text border border-studio-borderStrong"
+                  ? "bg-[#7C6AE6]/20 text-studio-text border border-[#7C6AE6]/40"
                   : "border border-transparent text-studio-muted hover:text-studio-text"
               }`}
             >
@@ -222,6 +227,66 @@ export function ContextInspector({
                       />
                     </div>
                   )
+                )}
+
+                {sceneConsistency && (
+                  <div className="studio-subcard p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-studio-text">
+                        Clip Consistency{rubricLabel ? ` · ${rubricLabel}` : ""}
+                      </span>
+                      <StatusBadge
+                        tone={
+                          sceneConsistency.verdict === "aligned"
+                            ? "green"
+                            : sceneConsistency.verdict === "review"
+                              ? "yellow"
+                              : sceneConsistency.verdict === "mismatch"
+                                ? "red"
+                                : "neutral"
+                        }
+                      >
+                        {sceneConsistency.compositeScore !== null
+                          ? `${sceneConsistency.compositeScore}% · ${sceneConsistency.suggestedAction}`
+                          : "Pending"}
+                      </StatusBadge>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px] text-center">
+                      <div className="rounded bg-studio-bg border border-studio-border py-1">
+                        <div className="text-studio-text font-semibold font-mono">
+                          {sceneConsistency.visionScore ?? "—"}
+                        </div>
+                        <div className="text-studio-subtle">Vision</div>
+                      </div>
+                      <div className="rounded bg-studio-bg border border-studio-border py-1">
+                        <div className="text-studio-text font-semibold font-mono">
+                          {sceneConsistency.lexicalScore}%
+                        </div>
+                        <div className="text-studio-subtle">Script sync</div>
+                      </div>
+                      <div className="rounded bg-studio-bg border border-studio-border py-1">
+                        <div className="text-studio-text font-semibold font-mono">
+                          {sceneConsistency.nicheFitScore}%
+                        </div>
+                        <div className="text-studio-subtle">Niche fit</div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-studio-muted leading-snug">
+                      {sceneConsistency.reasons[0]}
+                    </p>
+                    {sceneConsistency.overlapKeywords.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {sceneConsistency.overlapKeywords.map((kw) => (
+                          <span
+                            key={kw}
+                            className="rounded px-1.5 py-0.5 text-[9px] bg-[#4DD4A2]/10 border border-[#4DD4A2]/25 text-[#4DD4A2]"
+                          >
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {selectedScene.narration_segment && (

@@ -4,19 +4,19 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  BarChart3,
   Bell,
-  Calendar,
-  CheckSquare,
   ChevronDown,
   Clapperboard,
   Compass,
-  FolderKanban,
   HelpCircle,
+  Home,
   LogOut,
   MessageSquareMore,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
+  Send,
   Settings,
   Youtube,
 } from "lucide-react";
@@ -36,36 +36,39 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   matchPrefixes?: string[];
   exact?: boolean;
-  badgeKey?: "review";
+  badgeKey?: "publish";
 }
 
-const STUDIO_NAV: NavItem[] = [
+const PRIMARY_NAV: NavItem[] = [
   {
     href: "/",
-    label: "Editor",
-    shortLabel: "Editor",
-    icon: Clapperboard,
+    label: "Home",
+    shortLabel: "Home",
+    icon: Home,
     exact: true,
-    matchPrefixes: ["/studio/"],
+  },
+  {
+    href: "/planner",
+    label: "Editorial",
+    shortLabel: "Editorial",
+    icon: Compass,
+    matchPrefixes: ["/planner", "/onboarding"],
   },
   {
     href: "/studio",
-    label: "Projects",
-    shortLabel: "Projects",
-    icon: FolderKanban,
-    exact: true,
-    matchPrefixes: ["/library"],
+    label: "Production",
+    shortLabel: "Studio",
+    icon: Clapperboard,
+    matchPrefixes: ["/studio", "/library"],
   },
-  { href: "/planner", label: "Discover", shortLabel: "Discover", icon: Compass },
   {
     href: "/review",
-    label: "Review",
-    shortLabel: "Review",
-    icon: CheckSquare,
-    badgeKey: "review",
+    label: "Publish & Insights",
+    shortLabel: "Publish",
+    icon: Send,
+    matchPrefixes: ["/review", "/publishing", "/analytics"],
+    badgeKey: "publish",
   },
-  { href: "/publishing", label: "Calendar", shortLabel: "Calendar", icon: Calendar },
-  { href: "/analytics", label: "Insights", shortLabel: "Insights", icon: BarChart3 },
 ];
 
 function formatActivityAction(action: string): string {
@@ -80,6 +83,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   const [overview, setOverview] = useState<OverviewStats | null>(null);
   const [channel, setChannel] = useState<ChannelProfile | null | undefined>(undefined);
 
+  const [collapsed, setCollapsed] = useState(false);
   const [channelPopoverOpen, setChannelPopoverOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [nicheModalOpen, setNicheModalOpen] = useState(false);
@@ -91,7 +95,28 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   const autoPromptedRef = useRef(false);
 
   const isLoginRoute = pathname === "/login";
-  const isEditorRoute = pathname === "/" || pathname.startsWith("/studio/");
+  const isNleRoute = pathname.startsWith("/studio/");
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("ytbat_sidebar_collapsed");
+      if (saved === "1") setCollapsed(true);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("ytbat_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const refreshShell = useCallback(() => {
     if (isLoginRoute) return;
@@ -108,7 +133,6 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       .catch(() => setChannel(undefined));
   }, [isLoginRoute, pathname]);
 
-  // Fetch once on mount / auth route change — NOT on every page switch!
   useEffect(() => {
     if (isLoginRoute) return;
     refreshShell();
@@ -116,6 +140,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     const onRefresh = () => refreshShell();
     const onOpenDiscovery = () => setDiscoveryOpen(true);
     const onOpenNewShort = () => setNewShortOpen(true);
+    const onOpenSwitchNiche = () => setNicheModalOpen(true);
     const onVisibility = () => {
       if (document.visibilityState === "visible") refreshShell();
     };
@@ -123,6 +148,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     window.addEventListener("ytbat:refresh", onRefresh);
     window.addEventListener("ytbat:open-discovery", onOpenDiscovery);
     window.addEventListener("ytbat:open-new-short", onOpenNewShort);
+    window.addEventListener("ytbat:open-switch-niche", onOpenSwitchNiche);
     document.addEventListener("visibilitychange", onVisibility);
 
     const timer = setInterval(() => {
@@ -134,6 +160,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener("ytbat:refresh", onRefresh);
       window.removeEventListener("ytbat:open-discovery", onOpenDiscovery);
       window.removeEventListener("ytbat:open-new-short", onOpenNewShort);
+      window.removeEventListener("ytbat:open-switch-niche", onOpenSwitchNiche);
       document.removeEventListener("visibilitychange", onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,10 +199,9 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   }
 
   const isNavActive = (item: NavItem) => {
-    if (item.exact && pathname === item.href) return true;
+    if (item.exact) return pathname === item.href;
     if (item.matchPrefixes && item.matchPrefixes.some((p) => pathname.startsWith(p))) return true;
-    if (!item.exact && pathname.startsWith(item.href)) return true;
-    return false;
+    return pathname.startsWith(item.href);
   };
 
   const reviewCount = overview?.awaiting_approval ?? 0;
@@ -186,336 +212,395 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ToastProvider>
-      <div className="min-h-screen w-full bg-[#0E0E10] text-[#F5F5F7] flex flex-col">
-        {/* Compact 48px Top Studio Bar (CapCut / VeoStudio / Descript Chrome) */}
-        <header className="sticky top-0 z-40 h-12 shrink-0 bg-[#111114] border-b border-[#242429] px-2.5 sm:px-3 flex items-center justify-between gap-2">
-          {/* Left: Brand + Active Channel Selector */}
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="min-h-screen w-full bg-studio-bg text-studio-text flex flex-col md:flex-row">
+        {/* DESKTOP COLLAPSIBLE LEFT SIDEBAR (Single calm navigation hierarchy) */}
+        <aside
+          aria-label="Primary studio navigation"
+          className={`hidden md:flex sticky top-0 h-screen shrink-0 flex-col bg-studio-sidebar border-r border-studio-border transition-[width] duration-200 z-40 ${
+            collapsed ? "w-[68px]" : "w-[228px]"
+          }`}
+        >
+          {/* Brand + Collapse Toggle */}
+          <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-studio-border">
             <Link
               href="/"
               prefetch
-              className="flex items-center gap-2 shrink-0 pr-1"
+              className="flex items-center gap-2.5 min-w-0"
               aria-label="YTBAT Studio Home"
             >
-              <span className="h-7 w-7 rounded-[6px] bg-[#F5F5F7] text-[#0E0E10] flex items-center justify-center shrink-0">
-                <Clapperboard className="h-3.5 w-3.5 stroke-[2.4]" />
+              <span className="h-8 w-8 rounded-[8px] bg-[#F4F4F6] text-[#0B0C10] flex items-center justify-center shrink-0">
+                <Clapperboard className="h-4 w-4 stroke-[2.3]" />
               </span>
-              <span className="hidden sm:inline text-[13px] font-semibold tracking-tight text-[#F5F5F7]">
-                YTBAT
-              </span>
-            </Link>
-
-            <span className="hidden sm:inline-block h-4 w-px bg-[#242429]" aria-hidden="true" />
-
-            <div ref={channelRef} className="relative min-w-0">
-              <button
-                type="button"
-                onClick={() => setChannelPopoverOpen((v) => !v)}
-                className="flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[12px] text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#1B1B20] transition-colors max-w-[180px]"
-                aria-expanded={channelPopoverOpen}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                    channel?.youtube_channel_id ? "bg-[#2CE5A0]" : "bg-[#F59E0B]"
-                  }`}
-                />
-                <span className="truncate font-medium text-[#F5F5F7]">
-                  {channel?.channel_name || "Set up channel"}
-                </span>
-                <ChevronDown className="h-3 w-3 shrink-0 text-[#71717A]" />
-              </button>
-
-              {channelPopoverOpen && (
-                <div className="absolute left-0 mt-1.5 w-64 rounded-[8px] border border-[#34343D] bg-[#17171C] p-3 shadow-2xl z-50 space-y-2.5">
-                  <div className="space-y-0.5">
-                    <div className="text-[12px] font-semibold text-[#F5F5F7] truncate">
-                      {channel?.channel_name || "No channel configured"}
-                    </div>
-                    <div className="text-[11px] text-[#71717A] truncate">
-                      {channel?.niche || "Run Discovery Q&A to set your niche & style"}
-                    </div>
+              {!collapsed && (
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold tracking-tight text-studio-text leading-tight">
+                    YTBAT Studio
                   </div>
-                  <div className="border-t border-[#242429] pt-2 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setChannelPopoverOpen(false);
-                        setDiscoveryOpen(true);
-                      }}
-                      className="w-full flex items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12px] text-[#F5F5F7] hover:bg-[#23232A] transition-colors"
-                    >
-                      <MessageSquareMore className="h-3.5 w-3.5 text-[#A1A1AA]" />
-                      <span>Channel Discovery Q&amp;A</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setChannelPopoverOpen(false);
-                        setNicheModalOpen(true);
-                      }}
-                      className="w-full flex items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12px] text-[#F5F5F7] hover:bg-[#23232A] transition-colors"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 text-[#A1A1AA]" />
-                      <span>Switch niche</span>
-                    </button>
-                    <Link
-                      href="/review"
-                      prefetch
-                      onClick={() => setChannelPopoverOpen(false)}
-                      className="w-full flex items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12px] text-[#F5F5F7] hover:bg-[#23232A] transition-colors"
-                    >
-                      <Youtube className="h-3.5 w-3.5 text-[#EF4444]" />
-                      <span>{channel?.youtube_channel_id ? "YouTube connection" : "Connect YouTube"}</span>
-                    </Link>
-                    <Link
-                      href="/settings"
-                      prefetch
-                      onClick={() => setChannelPopoverOpen(false)}
-                      className="w-full flex items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12px] text-[#F5F5F7] hover:bg-[#23232A] transition-colors"
-                    >
-                      <Settings className="h-3.5 w-3.5 text-[#A1A1AA]" />
-                      <span>Studio settings</span>
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={handleSignOut}
-                      className="w-full flex items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12px] text-[#EF4444] hover:bg-[#EF4444]/10 transition-colors"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>Sign out</span>
-                    </button>
-                  </div>
+                  <div className="text-[10px] text-studio-subtle leading-tight">AI Creator Control</div>
                 </div>
               )}
-            </div>
+            </Link>
+            {!collapsed && (
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="h-7 w-7 rounded-[6px] text-studio-subtle hover:text-studio-text hover:bg-studio-panel2 flex items-center justify-center transition-colors"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            )}
           </div>
 
-          {/* Center: Segmented Workspace Switcher (VeoStudio style) */}
-          <nav
-            aria-label="Workspace switcher"
-            className="hidden md:flex items-center gap-0.5 rounded-[7px] bg-[#18181D] border border-[#242429] p-0.5"
-          >
-            {STUDIO_NAV.map((item) => {
+          {collapsed && (
+            <div className="pt-2 px-2 flex justify-center">
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+                className="h-8 w-full rounded-[8px] text-studio-subtle hover:text-studio-text hover:bg-studio-panel2 flex items-center justify-center transition-colors"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Active Channel Switcher */}
+          <div ref={channelRef} className="relative px-2.5 pt-3">
+            <button
+              type="button"
+              onClick={() => setChannelPopoverOpen((v) => !v)}
+              title={channel?.channel_name || "Set up channel"}
+              aria-expanded={channelPopoverOpen}
+              className={`w-full rounded-[8px] border border-studio-border bg-studio-panel2/70 hover:bg-studio-panel2 hover:border-studio-borderStrong transition-colors flex items-center gap-2 ${
+                collapsed ? "justify-center p-2" : "px-2.5 py-2"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  channel?.youtube_channel_id ? "bg-studio-emerald" : "bg-studio-amber"
+                }`}
+              />
+              {!collapsed && (
+                <>
+                  <div className="min-w-0 flex-1 text-left">
+                    <div className="text-[12px] font-semibold text-studio-text truncate leading-tight">
+                      {channel?.channel_name || "Set up channel"}
+                    </div>
+                    <div className="text-[10px] text-studio-subtle truncate leading-tight mt-0.5">
+                      {channel?.youtube_channel_id ? "YouTube connected" : "Not linked yet"}
+                    </div>
+                  </div>
+                  <ChevronDown className="h-3.5 w-3.5 text-studio-subtle shrink-0" />
+                </>
+              )}
+            </button>
+
+            {channelPopoverOpen && (
+              <div className="absolute left-2.5 top-[calc(100%+6px)] w-64 rounded-[10px] border border-studio-borderStrong bg-[#181B24] p-3 shadow-2xl z-50 space-y-2.5">
+                <div className="space-y-0.5">
+                  <div className="text-[12px] font-semibold text-studio-text truncate">
+                    {channel?.channel_name || "No channel configured"}
+                  </div>
+                  <div className="text-[11px] text-studio-subtle line-clamp-2">
+                    {channel?.niche || "Run Discovery Q&A to set your niche & visual style"}
+                  </div>
+                </div>
+                <div className="border-t border-studio-border pt-2 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChannelPopoverOpen(false);
+                      setDiscoveryOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[12px] text-studio-text hover:bg-studio-elevated transition-colors"
+                  >
+                    <MessageSquareMore className="h-3.5 w-3.5 text-studio-muted" />
+                    <span>Channel Discovery Q&amp;A</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChannelPopoverOpen(false);
+                      setNicheModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[12px] text-studio-text hover:bg-studio-elevated transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-studio-muted" />
+                    <span>Switch Niche</span>
+                  </button>
+                  <Link
+                    href="/publishing"
+                    prefetch
+                    onClick={() => setChannelPopoverOpen(false)}
+                    className="w-full flex items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[12px] text-studio-text hover:bg-studio-elevated transition-colors"
+                  >
+                    <Youtube className="h-3.5 w-3.5 text-studio-danger" />
+                    <span>{channel?.youtube_channel_id ? "YouTube connection" : "Connect YouTube"}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="w-full flex items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[12px] text-studio-danger hover:bg-studio-danger/10 transition-colors"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Prominent Ivory Primary CTA */}
+          <div className="px-2.5 pt-2.5 pb-2">
+            <button
+              type="button"
+              onClick={() => setNewShortOpen(true)}
+              title="Create New Video"
+              aria-label="Create New Video"
+              className={`studio-btn-primary w-full h-9 ${collapsed ? "!px-0" : ""}`}
+            >
+              <Plus className="h-4 w-4 stroke-[2.5] shrink-0" />
+              {!collapsed && <span>New Video</span>}
+            </button>
+          </div>
+
+          {/* 4 Calm Workspaces */}
+          <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto" aria-label="Workspaces">
+            {!collapsed && (
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-studio-subtle">
+                Workspaces
+              </div>
+            )}
+            {PRIMARY_NAV.map((item) => {
               const Icon = item.icon;
               const active = isNavActive(item);
-              const badge = item.badgeKey === "review" ? reviewCount : 0;
+              const badge = item.badgeKey === "publish" ? reviewCount : 0;
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   prefetch
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] font-medium transition-colors whitespace-nowrap ${
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  className={`relative flex items-center gap-2.5 rounded-[8px] text-[13px] font-medium transition-colors ${
+                    collapsed ? "justify-center px-0 py-2.5" : "px-2.5 py-2"
+                  } ${
                     active
-                      ? "bg-[#2A2A32] text-[#F5F5F7]"
-                      : "text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#202026]"
+                      ? "bg-[#7C6AE6]/16 text-studio-text border border-[#7C6AE6]/35"
+                      : "text-studio-muted hover:text-studio-text hover:bg-studio-panel2 border border-transparent"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{item.shortLabel}</span>
-                  {badge > 0 && (
-                    <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F5F5F7] px-1 text-[10px] font-semibold text-[#0E0E10]">
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[#B6AAFF]" : ""}`} />
+                  {!collapsed && <span className="truncate flex-1">{item.label}</span>}
+                  {!collapsed && badge > 0 && (
+                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-studio-amber/20 text-studio-amber px-1.5 text-[10px] font-semibold tabular-nums">
                       {badge}
                     </span>
+                  )}
+                  {collapsed && badge > 0 && (
+                    <span className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-studio-amber" />
                   )}
                 </Link>
               );
             })}
           </nav>
 
-          {/* Right: Status Pills + Notifications + Crisp White + New Short */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-[5px] border border-[#242429] bg-[#18181D] px-2 py-1 text-[11px] font-mono text-[#A1A1AA]"
-              title={engineReady ? "Local rendering engine online" : "Checking engine status"}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${engineReady ? "bg-[#2CE5A0]" : "bg-[#F59E0B]"}`}
-              />
-              {freeMode ? "$0 Free" : "Budget"}
-            </span>
+          {/* Bottom Utilities & Free Mode Pill */}
+          <div className="shrink-0 px-2.5 py-3 border-t border-studio-border space-y-1">
+            {!collapsed && (
+              <div
+                className="mb-2 rounded-[8px] border border-studio-border bg-studio-panel2/50 px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+                title={engineReady ? "Local rendering engine online" : "Checking engine health"}
+              >
+                <span className="inline-flex items-center gap-1.5 text-studio-muted">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${engineReady ? "bg-studio-emerald" : "bg-studio-amber"}`}
+                  />
+                  <span>{freeMode ? "Free Mode" : "Budgeted"}</span>
+                </span>
+                <span className="font-mono font-medium text-studio-emerald tabular-nums">
+                  ${Number(overview?.monthly_expenditure_usd ?? 0).toFixed(2)}
+                </span>
+              </div>
+            )}
 
             <div ref={notifRef} className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
+                title={collapsed ? "Activity" : undefined}
                 aria-label="Notifications"
-                className="relative h-7 w-7 rounded-[6px] text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#1B1B20] flex items-center justify-center transition-colors"
+                className={`relative w-full flex items-center gap-2.5 rounded-[8px] text-[12px] font-medium text-studio-muted hover:text-studio-text hover:bg-studio-panel2 transition-colors ${
+                  collapsed ? "justify-center py-2" : "px-2.5 py-1.5"
+                }`}
               >
-                <Bell className="h-3.5 w-3.5" />
+                <Bell className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="flex-1 text-left">Activity</span>}
                 {notifCount > 0 && (
-                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-studio-danger shrink-0" />
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-1.5 w-72 rounded-[8px] border border-[#34343D] bg-[#17171C] shadow-2xl overflow-hidden z-50">
-                  <div className="px-3 py-2 border-b border-[#242429] flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[#F5F5F7]">Activity</span>
+                <div
+                  className={`absolute bottom-0 ${
+                    collapsed ? "left-[calc(100%+10px)]" : "left-[calc(100%+10px)]"
+                  } w-72 rounded-[10px] border border-studio-borderStrong bg-[#181B24] shadow-2xl overflow-hidden z-50`}
+                >
+                  <div className="px-3.5 py-2.5 border-b border-studio-border flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-studio-text">Recent Activity</span>
                     <button
                       type="button"
                       onClick={refreshShell}
-                      className="text-[11px] text-[#A1A1AA] hover:text-[#F5F5F7]"
+                      className="text-[11px] text-studio-muted hover:text-studio-text"
                     >
                       Refresh
                     </button>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#242429]">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-studio-border">
                     {reviewCount > 0 && (
                       <Link
                         href="/review"
                         onClick={() => setNotifOpen(false)}
-                        className="block px-3 py-2.5 hover:bg-[#202026] transition-colors"
+                        className="block px-3.5 py-2.5 hover:bg-studio-panel2 transition-colors"
                       >
-                        <div className="text-[12px] font-medium text-[#F5F5F7]">
-                          {reviewCount} Short{reviewCount === 1 ? "" : "s"} waiting for review
+                        <div className="text-[12px] font-medium text-studio-text">
+                          {reviewCount} video{reviewCount === 1 ? "" : "s"} awaiting review
                         </div>
-                        <div className="text-[11px] text-[#71717A] mt-0.5">Open Review Queue →</div>
+                        <div className="text-[11px] text-studio-amber mt-0.5">Open Review Queue →</div>
                       </Link>
                     )}
                     {(overview?.recent_activity || []).slice(0, 6).map((act) => (
-                      <div key={act.id} className="px-3 py-2 text-[11px]">
-                        <div className="text-[#F5F5F7]">{formatActivityAction(act.action)}</div>
-                        <div className="text-[#71717A] mt-0.5">{formatRelativeTime(act.created_at)}</div>
+                      <div key={act.id} className="px-3.5 py-2 text-[11px]">
+                        <div className="text-studio-text">{formatActivityAction(act.action)}</div>
+                        <div className="text-studio-subtle mt-0.5">{formatRelativeTime(act.created_at)}</div>
                       </div>
                     ))}
                     {reviewCount === 0 && (overview?.recent_activity || []).length === 0 && (
-                      <div className="px-3 py-5 text-center text-[12px] text-[#71717A]">All caught up.</div>
+                      <div className="px-3.5 py-6 text-center text-[12px] text-studio-subtle">
+                        All caught up.
+                      </div>
                     )}
                   </div>
                 </div>
               )}
             </div>
 
+            <Link
+              href="/settings"
+              prefetch
+              title={collapsed ? "Studio Settings" : undefined}
+              aria-label="Studio Settings"
+              className={`flex items-center gap-2.5 rounded-[8px] text-[12px] font-medium transition-colors ${
+                collapsed ? "justify-center py-2" : "px-2.5 py-1.5"
+              } ${
+                pathname.startsWith("/settings")
+                  ? "bg-studio-elevated text-studio-text"
+                  : "text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
+              }`}
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              {!collapsed && <span>Settings</span>}
+            </Link>
+
+            <Link
+              href="/help"
+              prefetch
+              title={collapsed ? "Help & Guides" : undefined}
+              aria-label="Help & Guides"
+              className={`flex items-center gap-2.5 rounded-[8px] text-[12px] font-medium transition-colors ${
+                collapsed ? "justify-center py-2" : "px-2.5 py-1.5"
+              } ${
+                pathname.startsWith("/help")
+                  ? "bg-studio-elevated text-studio-text"
+                  : "text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
+              }`}
+            >
+              <HelpCircle className="h-4 w-4 shrink-0" />
+              {!collapsed && <span>Help &amp; Guides</span>}
+            </Link>
+          </div>
+        </aside>
+
+        {/* MOBILE TOP BAR (< md) */}
+        <header className="md:hidden sticky top-0 z-40 h-13 shrink-0 bg-studio-sidebar border-b border-studio-border px-3 py-2 flex items-center justify-between gap-2">
+          <Link href="/" prefetch className="flex items-center gap-2 min-w-0">
+            <span className="h-7 w-7 rounded-[7px] bg-[#F4F4F6] text-[#0B0C10] flex items-center justify-center shrink-0">
+              <Clapperboard className="h-3.5 w-3.5 stroke-[2.3]" />
+            </span>
+            <span className="text-[13px] font-semibold tracking-tight text-studio-text truncate">
+              YTBAT Studio
+            </span>
+          </Link>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Link
+              href="/settings"
+              aria-label="Settings"
+              className="h-8 w-8 rounded-[7px] text-studio-muted hover:text-studio-text flex items-center justify-center"
+            >
+              <Settings className="h-4 w-4" />
+            </Link>
             <button
               type="button"
               onClick={() => setNewShortOpen(true)}
-              aria-label="Create New Short"
-              className="studio-btn-primary h-7 !px-2.5 !py-0 text-[12px]"
+              className="studio-btn-primary h-8 !px-2.5 text-[12px]"
             >
-              <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-              <span className="hidden sm:inline">New Short</span>
+              <Plus className="h-3.5 w-3.5" />
+              <span>New</span>
             </button>
           </div>
         </header>
 
-        {/* Body Row: Slim 56px Left Icon Dock + Full-Viewport Workspace */}
-        <div className="flex flex-1 min-h-0 w-full">
-          <aside
-            aria-label="Studio tools"
-            className="hidden md:flex sticky top-12 h-[calc(100vh-48px)] w-14 shrink-0 flex-col items-center justify-between bg-[#111114] border-r border-[#242429] py-2 overflow-visible z-30"
-          >
-            <div className="flex flex-col items-center gap-1 w-full px-1">
-              {STUDIO_NAV.map((item) => {
-                const Icon = item.icon;
-                const active = isNavActive(item);
-                const badge = item.badgeKey === "review" ? reviewCount : 0;
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    prefetch
-                    title={item.label}
-                    aria-label={item.label}
-                    className={`relative w-full py-1.5 rounded-[6px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                      active
-                        ? "bg-[#23232A] text-[#F5F5F7]"
-                        : "text-[#71717A] hover:text-[#F5F5F7] hover:bg-[#1B1B20]"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="text-[9px] font-medium leading-none tracking-tight">
-                      {item.shortLabel}
-                    </span>
-                    {badge > 0 && (
-                      <span
-                        className="absolute top-1 right-1.5 h-1.5 w-1.5 rounded-full bg-[#EF4444]"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
+        {/* MAIN WORKSPACE CANVAS */}
+        <main
+          className={
+            isNleRoute
+              ? "flex-1 min-w-0 lg:h-screen lg:overflow-hidden bg-studio-bg pb-16 md:pb-0"
+              : "flex-1 min-w-0 min-h-screen bg-studio-bg px-4 sm:px-6 lg:px-8 py-6 pb-20 md:pb-10"
+          }
+        >
+          {children}
+        </main>
 
-            <div className="flex flex-col items-center gap-1 w-full px-1 pt-2 border-t border-[#242429]">
-              <button
-                type="button"
-                onClick={() => setDiscoveryOpen(true)}
-                title="Channel Discovery Q&A"
-                aria-label="Channel Discovery Q&A"
-                className="w-full py-1.5 rounded-[6px] flex flex-col items-center justify-center gap-0.5 text-[#71717A] hover:text-[#F5F5F7] hover:bg-[#1B1B20] transition-colors"
-              >
-                <MessageSquareMore className="h-4 w-4" />
-                <span className="text-[9px] font-medium leading-none">Q&amp;A</span>
-              </button>
-              <Link
-                href="/settings"
-                prefetch
-                title="Settings"
-                aria-label="Settings"
-                className={`w-full py-1.5 rounded-[6px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  pathname.startsWith("/settings")
-                    ? "bg-[#23232A] text-[#F5F5F7]"
-                    : "text-[#71717A] hover:text-[#F5F5F7] hover:bg-[#1B1B20]"
-                }`}
-              >
-                <Settings className="h-4 w-4" />
-                <span className="text-[9px] font-medium leading-none">Config</span>
-              </Link>
-              <Link
-                href="/help"
-                prefetch
-                title="Help & Guides"
-                aria-label="Help & Guides"
-                className={`w-full py-1.5 rounded-[6px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  pathname.startsWith("/help")
-                    ? "bg-[#23232A] text-[#F5F5F7]"
-                    : "text-[#71717A] hover:text-[#F5F5F7] hover:bg-[#1B1B20]"
-                }`}
-              >
-                <HelpCircle className="h-4 w-4" />
-                <span className="text-[9px] font-medium leading-none">Help</span>
-              </Link>
-            </div>
-          </aside>
-
-          <main
-            className={
-              isEditorRoute
-                ? "flex-1 min-w-0 lg:h-[calc(100vh-48px)] lg:overflow-hidden bg-[#0E0E10] pb-16 md:pb-0"
-                : "flex-1 min-w-0 bg-[#0E0E10] px-4 sm:px-6 lg:px-8 py-5 pb-20 md:pb-8 overflow-y-auto"
-            }
-          >
-            {children}
-          </main>
-        </div>
-
-        {/* Mobile Bottom Navigation */}
+        {/* MOBILE BOTTOM NAVIGATION (< md) */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#111114]/95 backdrop-blur border-t border-[#242429] grid grid-cols-5"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-studio-sidebar/95 backdrop-blur border-t border-studio-border grid grid-cols-5"
         >
-          {STUDIO_NAV.slice(0, 5).map((item) => {
+          {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = isNavActive(item);
-            const badge = item.badgeKey === "review" ? reviewCount : 0;
+            const badge = item.badgeKey === "publish" ? reviewCount : 0;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 prefetch
                 className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
-                  active ? "text-[#F5F5F7]" : "text-[#71717A]"
+                  active ? "text-studio-text" : "text-studio-subtle"
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className={`h-4 w-4 ${active ? "text-[#B6AAFF]" : ""}`} />
                 <span>{item.shortLabel}</span>
                 {badge > 0 && (
-                  <span className="absolute top-2 right-5 h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+                  <span className="absolute top-1.5 right-4 h-1.5 w-1.5 rounded-full bg-studio-amber" />
                 )}
               </Link>
             );
           })}
+          <Link
+            href="/help"
+            prefetch
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              pathname.startsWith("/help") ? "text-studio-text" : "text-studio-subtle"
+            }`}
+          >
+            <HelpCircle className="h-4 w-4" />
+            <span>Help</span>
+          </Link>
         </nav>
 
         <SwitchNicheModal

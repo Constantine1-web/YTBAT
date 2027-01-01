@@ -13,9 +13,10 @@ import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { YouTubeConnectionBar } from "@/components/review/YouTubeConnectionBar";
 import { StageOneApprovalPanel } from "@/components/review/StageOneApprovalPanel";
 import { StageTwoReleasePanel } from "@/components/review/StageTwoReleasePanel";
+import { PublishInsightsTabs } from "@/components/review/PublishInsightsTabs";
 import { useToast } from "@/components/ui/ToastProvider";
 import { getPlainStatus } from "@/lib/status";
-import type { PeakSlot } from "@/lib/types";
+import type { ChannelProfile, PeakSlot } from "@/lib/types";
 
 interface CaptionSegment {
   start: number;
@@ -51,6 +52,7 @@ export function UnifiedReviewPublish({
 
   const [conn, setConn] = useState<Record<string, any> | null>(null);
   const [analysis, setAnalysis] = useState<Record<string, any> | null>(null);
+  const [channel, setChannel] = useState<ChannelProfile | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -67,6 +69,7 @@ export function UnifiedReviewPublish({
       })
       .catch(() => null);
     apiRequest<PeakSlot[]>("/api/v1/analytics/peak-slots?count=4").then(setPeakSlots).catch(() => null);
+    apiRequest<ChannelProfile | null>("/api/v1/channel").then(setChannel).catch(() => null);
     apiRequest<Record<string, any>>("/api/v1/youtube/connection?verify=true")
       .then((data) => {
         setConn(data);
@@ -354,20 +357,17 @@ export function UnifiedReviewPublish({
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <WorkspaceHeader
-        eyebrow="Review Queue"
+        eyebrow="Publish & Insights"
         title="Mandatory two-stage publishing gate"
         subtitle="Approve final cuts for private YouTube upload first, then explicitly release or schedule once YouTube processing completes."
         actions={
-          <>
-            <StatusBadge tone={queue.length > 0 ? "yellow" : "green"} dot size="sm">
-              {queue.length > 0 ? `${queue.length} awaiting review` : "Queue clear"}
-            </StatusBadge>
-            <Link href="/publishing" className="studio-btn text-[12px]">
-              Open Publishing Calendar
-            </Link>
-          </>
+          <StatusBadge tone={queue.length > 0 ? "yellow" : "green"} dot size="sm">
+            {queue.length > 0 ? `${queue.length} awaiting review` : "Queue clear"}
+          </StatusBadge>
         }
       />
+
+      <PublishInsightsTabs />
 
       {errMsg && <ErrorBanner message={errMsg} onDismiss={() => setErrMsg(null)} />}
 
@@ -385,14 +385,14 @@ export function UnifiedReviewPublish({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         <div
           className={`studio-card p-4 flex items-center gap-3.5 ${
-            !isStageTwo ? "border-studio-accent/50" : "border-[#65D9AF]/30"
+            !isStageTwo ? "border-[#7C6AE6]/55" : "border-[#4DD4A2]/35"
           }`}
         >
           <div
             className={`h-8 w-8 rounded-full flex items-center justify-center text-[13px] font-bold shrink-0 ${
               isStageTwo
-                ? "bg-[#65D9AF]/15 text-studio-emerald"
-                : "bg-studio-accent text-[#0D0E13]"
+                ? "bg-[#4DD4A2]/15 text-studio-emerald"
+                : "bg-[#7C6AE6] text-white"
             }`}
           >
             {isStageTwo ? <Check className="h-4 w-4" /> : "1"}
@@ -408,13 +408,13 @@ export function UnifiedReviewPublish({
 
         <div
           className={`studio-card p-4 flex items-center gap-3.5 ${
-            stageTwoUnlocked ? "border-studio-accent/50" : ""
+            stageTwoUnlocked ? "border-[#7C6AE6]/55" : ""
           }`}
         >
           <div
             className={`h-8 w-8 rounded-full flex items-center justify-center text-[13px] font-bold shrink-0 ${
               stageTwoUnlocked
-                ? "bg-studio-accent text-[#0D0E13]"
+                ? "bg-[#7C6AE6] text-white"
                 : "bg-studio-elevated text-studio-subtle"
             }`}
           >
@@ -582,6 +582,7 @@ export function UnifiedReviewPublish({
       ) : (
         <StageOneApprovalPanel
           detail={detail!}
+          channel={channel}
           captions={captions}
           onCaptionsChange={setCaptions}
           onSaveCaptions={async () => {

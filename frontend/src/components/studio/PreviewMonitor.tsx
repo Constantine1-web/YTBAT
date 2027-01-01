@@ -88,17 +88,17 @@ export function PreviewMonitor({
     (monitorMode === "scene" && Boolean(selectedScene?.selected_asset_id));
 
   return (
-    <section className={`flex flex-col bg-[#09090B] ${compact ? "min-h-[420px]" : "h-full min-h-0"}`}>
+    <section className={`flex flex-col bg-studio-bg ${compact ? "min-h-[420px]" : "h-full min-h-0"}`}>
       {/* Top Minimal Stage Bar */}
-      <div className="h-9 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-[#1E1E24] bg-[#0E0E10]">
-        <div className="inline-flex items-center gap-0.5 rounded-[5px] bg-[#18181D] border border-[#242429] p-0.5">
+      <div className="h-9 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-studio-border bg-studio-sidebar">
+        <div className="inline-flex items-center gap-0.5 rounded-[6px] bg-studio-panel2 border border-studio-border p-0.5">
           <button
             type="button"
             onClick={() => onMonitorModeChange("scene")}
-            className={`rounded-[4px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`rounded-[5px] px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
               monitorMode === "scene"
-                ? "bg-[#2A2A32] text-[#F5F5F7]"
-                : "text-[#A1A1AA] hover:text-[#F5F5F7]"
+                ? "bg-[#7C6AE6]/25 text-studio-text"
+                : "text-studio-muted hover:text-studio-text"
             }`}
           >
             {selectedScene ? `Scene ${String(selectedScene.scene_number).padStart(2, "0")}` : "Scene"}
@@ -106,24 +106,24 @@ export function PreviewMonitor({
           <button
             type="button"
             onClick={() => onMonitorModeChange("final")}
-            className={`rounded-[4px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`rounded-[5px] px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
               monitorMode === "final"
-                ? "bg-[#2A2A32] text-[#F5F5F7]"
-                : "text-[#A1A1AA] hover:text-[#F5F5F7]"
+                ? "bg-[#7C6AE6]/25 text-studio-text"
+                : "text-studio-muted hover:text-studio-text"
             }`}
           >
             Final Cut
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-mono text-[#71717A]">
+        <div className="flex items-center gap-2 text-[11px] font-mono text-studio-subtle">
           <button
             type="button"
             onClick={onToggleSafeZone}
-            className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-sans text-[11px] transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 font-sans text-[11px] transition-colors ${
               showSafeZone
-                ? "border-[#F5F5F7]/40 bg-[#F5F5F7]/10 text-[#F5F5F7]"
-                : "border-[#242429] bg-[#18181D] text-[#A1A1AA] hover:text-[#F5F5F7]"
+                ? "border-[#7C6AE6]/50 bg-[#7C6AE6]/18 text-studio-text"
+                : "border-studio-border bg-studio-panel2 text-studio-muted hover:text-studio-text"
             }`}
           >
             <Eye className="h-3 w-3" />
@@ -338,9 +338,9 @@ export function PreviewMonitor({
           }}
           className="relative flex-1 h-1 rounded-full bg-[#2A2A32] cursor-pointer"
         >
-          <div className="h-full rounded-full bg-[#F5F5F7]" style={{ width: `${playheadPct}%` }} />
+          <div className="h-full rounded-full bg-[#7C6AE6]" style={{ width: `${playheadPct}%` }} />
           <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-2.5 w-2.5 rounded-full bg-[#EF4444] shadow"
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-2.5 w-2.5 rounded-full bg-[#F4F4F6] ring-2 ring-[#7C6AE6] shadow"
             style={{ left: `${playheadPct}%` }}
           />
         </div>

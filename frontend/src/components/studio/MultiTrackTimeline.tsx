@@ -55,10 +55,10 @@ export function MultiTrackTimeline({
   return (
     <section
       aria-label="Multi-track timeline"
-      className="h-[208px] shrink-0 bg-[#111114] border-t border-[#242429] flex flex-col overflow-hidden"
+      className="h-[208px] shrink-0 bg-studio-sidebar border-t border-studio-border flex flex-col overflow-hidden"
     >
       {/* Compact Timeline Toolbar */}
-      <div className="h-8 shrink-0 px-3 border-b border-[#1E1E24] bg-[#141417] flex items-center justify-between gap-2">
+      <div className="h-8 shrink-0 px-3 border-b border-studio-border bg-studio-panel2/50 flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 text-[11px]">
           <span className="font-semibold text-[#F5F5F7]">Timeline</span>
           <span className="font-mono text-[#A1A1AA] tabular-nums">
@@ -119,12 +119,12 @@ export function MultiTrackTimeline({
               {[0, 0.2, 0.4, 0.6, 0.8, 1].map((frac) => (
                 <span key={frac}>{formatShortTime(effectiveDurationSec * frac)}</span>
               ))}
-              {/* Red CapCut Playhead Head */}
+              {/* Soft Indigo Playhead */}
               <div
-                className="pointer-events-none absolute top-0 -bottom-[142px] w-[1.5px] bg-[#EF4444] z-30"
+                className="pointer-events-none absolute top-0 -bottom-[142px] w-[1.5px] bg-[#7C6AE6] z-30"
                 style={{ left: `${playheadPct}%` }}
               >
-                <span className="block -ml-[4px] h-2.5 w-2.5 rounded-t-[2px] rounded-b-[4px] bg-[#EF4444] shadow" />
+                <span className="block -ml-[4px] h-2.5 w-2.5 rounded-t-[2px] rounded-b-[4px] bg-[#7C6AE6] shadow" />
               </div>
             </div>
           </div>
@@ -158,10 +158,10 @@ export function MultiTrackTimeline({
                           onSelectContext("scene");
                         }}
                         style={{ width: `${pct}%` }}
-                        className={`relative h-10 rounded-[4px] border overflow-hidden text-left transition-colors bg-[#1B1B20] ${
+                        className={`relative h-10 rounded-[5px] border overflow-hidden text-left transition-colors bg-studio-panel2 ${
                           active
-                            ? "border-[#F5F5F7] ring-1 ring-[#F5F5F7]/60"
-                            : "border-[#2C2C34] hover:border-[#4B4B58]"
+                            ? "border-[#7C6AE6] ring-1 ring-[#7C6AE6]/70"
+                            : "border-studio-borderStrong hover:border-[#4b5169]"
                         }`}
                       >
                         {sc.selected_asset_id && !isVid && (

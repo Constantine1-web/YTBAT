@@ -27,10 +27,10 @@ import type { Production } from "@/lib/types";
 type GroupKey = "review" | "producing" | "attention" | "published";
 
 const GROUP_META: Record<GroupKey, { label: string; icon: React.ComponentType<{ className?: string }>; tone: string }> = {
-  review: { label: "In Review", icon: Clock, tone: "text-[#2CE5A0]" },
-  producing: { label: "Producing Now", icon: Loader2, tone: "text-[#60A5FA]" },
-  attention: { label: "Needs Attention", icon: Circle, tone: "text-[#F59E0B]" },
-  published: { label: "Scheduled & Live", icon: CheckCircle2, tone: "text-[#A1A1AA]" },
+  review: { label: "In Review", icon: Clock, tone: "text-studio-emerald" },
+  producing: { label: "Producing Now", icon: Loader2, tone: "text-[#B6AAFF]" },
+  attention: { label: "Needs Attention", icon: Circle, tone: "text-studio-amber" },
+  published: { label: "Scheduled & Live", icon: CheckCircle2, tone: "text-studio-muted" },
 };
 
 function classifyProduction(state: string): GroupKey {
@@ -134,11 +134,16 @@ export default function ProjectsListPage() {
 
   return (
     <div className="max-w-[1280px] mx-auto space-y-5">
-      {/* Linear-style crisp header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#242429]">
+      {/* Crisp Production Studio header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-studio-border">
         <div className="flex items-center gap-3">
-          <h1 className="text-[18px] font-semibold tracking-tight text-[#F5F5F7]">Projects</h1>
-          <span className="text-[12px] font-mono text-[#71717A]">{totalVisible}</span>
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-[0.1em] text-[#B6AAFF]">Production</div>
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-[22px] font-semibold tracking-tight text-studio-text">Projects</h1>
+              <span className="text-[12px] font-mono text-studio-subtle">{totalVisible}</span>
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -184,10 +189,10 @@ export default function ProjectsListPage() {
             key={tab.id}
             type="button"
             onClick={() => setFilter(tab.id)}
-            className={`rounded-[5px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            className={`rounded-[7px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
               filter === tab.id
-                ? "border-[#F5F5F7]/35 bg-[#1F1F26] text-[#F5F5F7]"
-                : "border-[#242429] bg-transparent text-[#A1A1AA] hover:text-[#F5F5F7] hover:bg-[#18181D]"
+                ? "border-[#7C6AE6]/45 bg-[#7C6AE6]/18 text-studio-text"
+                : "border-studio-border bg-transparent text-studio-muted hover:text-studio-text hover:bg-studio-panel2"
             }`}
           >
             {tab.label}
@@ -230,14 +235,14 @@ export default function ProjectsListPage() {
             const meta = GROUP_META[key];
             const Icon = meta.icon;
             return (
-              <section key={key} className="rounded-[8px] border border-[#242429] bg-[#141417] overflow-hidden">
-                <div className="px-4 py-2 border-b border-[#242429] bg-[#18181D] flex items-center gap-2 text-[12px] font-medium text-[#F5F5F7]">
+              <section key={key} className="studio-card overflow-hidden">
+                <div className="px-4 py-2 border-b border-studio-border bg-studio-panel2/60 flex items-center gap-2 text-[12px] font-medium text-studio-text">
                   <Icon className={`h-3.5 w-3.5 ${meta.tone} ${key === "producing" ? "animate-spin" : ""}`} />
                   <span>{meta.label}</span>
-                  <span className="font-mono text-[11px] text-[#71717A]">{rows.length}</span>
+                  <span className="font-mono text-[11px] text-studio-subtle">{rows.length}</span>
                 </div>
 
-                <div className="divide-y divide-[#242429]">
+                <div className="divide-y divide-studio-border">
                   {rows.map((p) => {
                     const plain = getPlainStatus(p.state, { pausedReason: p.paused_reason });
                     const needsRetry =
@@ -245,7 +250,7 @@ export default function ProjectsListPage() {
                     return (
                       <div
                         key={p.id}
-                        className="px-4 py-2.5 flex items-center gap-3 hover:bg-[#1B1B20] transition-colors group"
+                        className="px-4 py-2.5 flex items-center gap-3 hover:bg-studio-panel2/70 transition-colors group"
                       >
                         <Link
                           href={`/studio/${p.id}`}

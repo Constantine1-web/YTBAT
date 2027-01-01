@@ -15,6 +15,7 @@ import { MultiTrackTimeline } from "@/components/studio/MultiTrackTimeline";
 import { InlineReviewDrawer } from "@/components/studio/InlineReviewDrawer";
 import { ProductionProgressBar } from "@/components/studio/ProductionProgressBar";
 import { useToast } from "@/components/ui/ToastProvider";
+import { analyzeProductionConsistency } from "@/lib/consistency";
 import type { ChannelProfile, MusicTrackItem } from "@/lib/types";
 
 const ACTIVE_PIPELINE_STATES = new Set([
@@ -196,6 +197,12 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
 
   const scenes: Array<Record<string, any>> = detail?.storyboard?.scenes || [];
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) || scenes[0] || null;
+  const consistencyReport = useMemo(
+    () => analyzeProductionConsistency(scenes, channel, detail?.production?.working_topic || ""),
+    [scenes, channel, detail?.production?.working_topic]
+  );
+  const selectedSceneConsistency =
+    consistencyReport.scenes.find((c) => c.sceneId === selectedScene?.id) || null;
 
   useEffect(() => {
     if (!selectedScene) return;
@@ -385,15 +392,20 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
     );
   };
 
-  const handleRegenerateScene = () => {
-    if (!selectedScene) return;
+  const handleRegenerateSceneById = (sceneId: string) => {
+    const target = scenes.find((s) => s.id === sceneId);
     runAction(
       () =>
-        apiRequest(`/api/v1/productions/${params.id}/scenes/${selectedScene.id}/regenerate`, {
+        apiRequest(`/api/v1/productions/${params.id}/scenes/${sceneId}/regenerate`, {
           method: "POST",
         }),
-      `Regenerating Scene ${selectedScene.scene_number}.`
+      `Regenerating Scene ${target?.scene_number ?? ""}.`
     );
+  };
+
+  const handleRegenerateScene = () => {
+    if (!selectedScene) return;
+    handleRegenerateSceneById(selectedScene.id);
   };
 
   const handleSearchCandidates = async () => {
@@ -510,13 +522,14 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
   };
 
   return (
-    <div className="h-full flex flex-col lg:overflow-hidden bg-[#0E0E10]">
+    <div className="h-full flex flex-col lg:overflow-hidden bg-studio-bg">
       <StudioHeader
         production={prod}
         allProductions={allProductions}
         channelName={channel?.channel_name}
         effectiveDurationSec={effectiveDurationSec}
         scenesCount={scenes.length}
+        consistencyScore={consistencyReport.overallScore}
         renderIsStale={Boolean(mediaSummary.render_is_stale)}
         isRunning={isRunning}
         isStoryboardCheckpoint={Boolean(isStoryboardCheckpoint)}
@@ -632,6 +645,8 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
                   "Continuing to script development."
                 )
               }
+              onRegenerateSceneById={handleRegenerateSceneById}
+              consistencyReport={consistencyReport}
               isEditorialHold={isEditorialHold}
               busy={busy}
             />
@@ -676,6 +691,8 @@ export function NLEWorkspace({ productionId }: { productionId: string }) {
               detail={detail}
               selectedScene={selectedScene}
               selectedOffset={selectedOffset}
+              sceneConsistency={selectedSceneConsistency}
+              rubricLabel={consistencyReport.rubric.label}
               sceneEdits={sceneEdits}
               onSceneEditChange={(field, val) => {
                 pushUndo();

@@ -10,6 +10,7 @@ interface StudioHeaderProps {
   channelName?: string | null;
   effectiveDurationSec: number;
   scenesCount: number;
+  consistencyScore?: number | null;
   renderIsStale: boolean;
   isRunning: boolean;
   isStoryboardCheckpoint: boolean;
@@ -31,6 +32,7 @@ export function StudioHeader({
   allProductions,
   effectiveDurationSec,
   scenesCount,
+  consistencyScore,
   renderIsStale,
   isRunning,
   isStoryboardCheckpoint,
@@ -47,64 +49,90 @@ export function StudioHeader({
   onOpenReview,
 }: StudioHeaderProps) {
   const plain = getPlainStatus(production.state, { pausedReason: production.paused_reason });
+  const isLongform = production.output_format === "longform_16x9";
+  const ratioLabel = isLongform ? "16:9" : "9:16";
+  const versionLabel = production.format_profile_version ? `v${production.format_profile_version}` : null;
+  const rm = production.renderer_metadata || {};
+  const rendererTooltip = rm.last_render_mode
+    ? `Render: ${rm.last_render_mode} · ${rm.fps || 30}fps · captions: ${rm.captions_mode || "ass"}`
+    : undefined;
   const dotColor =
     plain.tone === "green"
-      ? "bg-[#2CE5A0]"
+      ? "bg-[#4DD4A2]"
       : plain.tone === "red"
-        ? "bg-[#EF4444]"
+        ? "bg-[#E87A88]"
         : plain.tone === "yellow"
-          ? "bg-[#F59E0B]"
+          ? "bg-[#EBB866]"
           : plain.tone === "blue"
-            ? "bg-[#60A5FA]"
-            : "bg-[#F5F5F7]";
+            ? "bg-[#76B9F5]"
+            : "bg-[#7C6AE6]";
 
   const isReviewReady =
     production.state === "AWAITING_PRODUCTION_APPROVAL" ||
     production.state === "AWAITING_PUBLICATION_APPROVAL";
 
   return (
-    <div className="h-10 shrink-0 bg-[#141417] border-b border-[#242429] px-3 flex items-center justify-between gap-2">
+    <div className="h-11 shrink-0 bg-studio-sidebar border-b border-studio-border px-3 flex items-center justify-between gap-2">
       {/* Left: Project Switcher + Live Status Dot + Spec */}
       <div className="flex items-center gap-2 min-w-0">
         {allProductions.length > 1 ? (
           <select
-            aria-label="Switch Short project"
+            aria-label="Switch video project"
             value={production.id}
             onChange={(e) => onSwitchProduction(e.target.value)}
-            className="bg-transparent text-[13px] font-semibold text-[#F5F5F7] focus:outline-none max-w-[200px] sm:max-w-[280px] truncate cursor-pointer pr-1"
+            className="bg-transparent text-[13px] font-semibold text-studio-text focus:outline-none max-w-[200px] sm:max-w-[280px] truncate cursor-pointer pr-1"
           >
             {allProductions.map((p) => (
-              <option key={p.id} value={p.id} className="bg-[#141417] text-[#F5F5F7]">
+              <option key={p.id} value={p.id} className="bg-studio-sidebar text-studio-text">
                 {p.title}
               </option>
             ))}
           </select>
         ) : (
-          <h1 className="text-[13px] font-semibold text-[#F5F5F7] truncate max-w-[240px]">
+          <h1 className="text-[13px] font-semibold text-studio-text truncate max-w-[240px]">
             {production.title}
           </h1>
         )}
 
-        <span className="h-3.5 w-px bg-[#242429] shrink-0" aria-hidden="true" />
+        <span className="h-3.5 w-px bg-studio-border shrink-0" aria-hidden="true" />
 
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#A1A1AA] whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-studio-muted whitespace-nowrap">
           <span className={`h-1.5 w-1.5 rounded-full ${dotColor} ${isRunning ? "animate-pulse" : ""}`} />
           <span>{plain.label}</span>
         </span>
 
+        {typeof consistencyScore === "number" && (
+          <span
+            className={`hidden md:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${
+              consistencyScore >= 78
+                ? "bg-[#4DD4A2]/12 border-[#4DD4A2]/30 text-[#4DD4A2]"
+                : consistencyScore >= 60
+                  ? "bg-[#EBB866]/12 border-[#EBB866]/30 text-[#EBB866]"
+                  : "bg-[#E87A88]/12 border-[#E87A88]/30 text-[#E87A88]"
+            }`}
+            title="Niche-aware Script-to-Clip Consistency Score"
+          >
+            {consistencyScore}% Sync
+          </span>
+        )}
+
         {renderIsStale && (
-          <span className="hidden lg:inline-flex text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#F59E0B]">
+          <span className="hidden lg:inline-flex text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#EBB866]/15 text-[#EBB866]">
             Stale cut
           </span>
         )}
 
-        <span className="hidden xl:inline text-[11px] font-mono text-[#71717A] whitespace-nowrap">
-          9:16 · {formatShortTime(effectiveDurationSec)} · {scenesCount} scenes
+        <span
+          title={rendererTooltip}
+          className="hidden xl:inline text-[11px] font-mono text-studio-subtle whitespace-nowrap"
+        >
+          {ratioLabel} · {formatShortTime(effectiveDurationSec)} · {scenesCount} scenes
+          {versionLabel ? ` · ${versionLabel}` : ""}
         </span>
 
         <span
           className={`hidden xl:inline text-[11px] whitespace-nowrap ${
-            dirtyLabel === "Unsaved edits" ? "text-[#F59E0B]" : "text-[#71717A]"
+            dirtyLabel === "Unsaved edits" ? "text-studio-amber" : "text-studio-subtle"
           }`}
         >
           · {dirtyLabel}

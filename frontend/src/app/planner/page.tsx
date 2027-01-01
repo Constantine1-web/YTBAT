@@ -190,7 +190,7 @@ export default function ContentPlannerPage() {
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <WorkspaceHeader
-        eyebrow="Discover Topics"
+        eyebrow="Editorial"
         title="Find your next great angle"
         subtitle="Explore timely signals, evergreen explainers, and sequel ideas sparked by your audience."
         actions={
@@ -257,7 +257,7 @@ export default function ContentPlannerPage() {
                 onClick={() => setFilter(f.id)}
                 className={`rounded-[8px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   active
-                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
+                    ? "bg-[#7C6AE6]/18 border-[#7C6AE6]/45 text-studio-text"
                     : "bg-studio-surface border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >

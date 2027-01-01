@@ -103,7 +103,7 @@ export function IdeaCard({
                 title={saved ? "Saved" : "Save Idea"}
                 className={`p-1.5 rounded-[6px] transition-colors ${
                   saved
-                    ? "text-studio-accent bg-[#F5F5F7]/12"
+                    ? "text-[#B6AAFF] bg-[#7C6AE6]/18"
                     : "text-studio-subtle hover:text-studio-text hover:bg-studio-elevated"
                 }`}
               >

@@ -171,8 +171,14 @@ export interface PipelineProgress {
   next_stage_label: string | null;
   elapsed_sec: number;
   stage_elapsed_sec: number;
-  estimated_remaining_sec: number;
+  estimated_remaining_sec: number | null;
   estimated_total_sec: number;
+  eta_range?: {
+    min_sec: number | null;
+    max_sec: number | null;
+    sample_count: number;
+    basis: string;
+  };
   eta_label: string;
   scene_progress: { completed: number; total: number } | null;
   computed_at: string;
@@ -260,6 +266,8 @@ export interface VisualAlignment {
   aligned?: boolean;
   match_score?: number;
   reason?: string;
+  has_watermark_or_text_clutter?: boolean;
+  model_used?: string;
 }
 
 export interface ProductionScene {
@@ -337,6 +345,7 @@ export interface InboxCard {
   title: string;
   working_topic: string;
   state: ProductionState | string;
+  output_format?: "shorts_9x16" | "longform_16x9";
   paused_reason?: string | null;
   originality_score?: number | null;
   editorial_verdict?: string | null;

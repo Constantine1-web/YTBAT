@@ -16,7 +16,9 @@ import { AuthorizedAudio, AuthorizedImage, AuthorizedVideo } from "@/components/
 import { SearchInput } from "@/components/ui/SearchInput";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Button } from "@/components/ui/Button";
+import { ConsistencyPanel } from "@/components/studio/ConsistencyPanel";
 import { formatShortTime, getMediaOriginPlain, getMusicLicenseInfo } from "@/lib/status";
+import type { ProductionConsistencyReport } from "@/lib/consistency";
 import type { MusicTrackItem } from "@/lib/types";
 
 export type StudioLeftTab = "media" | "scenes" | "script" | "audio" | "director";
@@ -56,6 +58,8 @@ interface StudioLeftPanelProps {
   onAiOptimize: () => void;
   onReviseEditorial: (topic: string, angle: string, rerunResearch: boolean) => void;
   onOverrideEditorial: () => void;
+  onRegenerateSceneById?: (sceneId: string) => void;
+  consistencyReport?: ProductionConsistencyReport | null;
   isEditorialHold: boolean;
   busy: boolean;
 }
@@ -80,6 +84,8 @@ export function StudioLeftPanel({
   onAiOptimize,
   onReviseEditorial,
   onOverrideEditorial,
+  onRegenerateSceneById,
+  consistencyReport,
   isEditorialHold,
   busy,
 }: StudioLeftPanelProps) {
@@ -123,9 +129,9 @@ export function StudioLeftPanel({
   const estWords = Object.values(scriptFields).join(" ").split(/\s+/).filter(Boolean).length;
 
   return (
-    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-[#141417]">
+    <section className="flex flex-col overflow-hidden h-full min-h-0 bg-studio-sidebar">
       {/* Tool Tabs */}
-      <div className="p-2 border-b border-studio-border flex flex-wrap gap-1 bg-studio-panel2/50 shrink-0" role="tablist">
+      <div className="p-2 border-b border-studio-border flex flex-wrap gap-1 bg-studio-panel2/40 shrink-0" role="tablist">
         {tabs.map((t) => {
           const active = tab === t.id;
           return (
@@ -137,7 +143,7 @@ export function StudioLeftPanel({
               onClick={() => onTabChange(t.id)}
               className={`rounded-[6px] px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
                 active
-                  ? "bg-studio-elevated text-studio-text border border-studio-borderStrong"
+                  ? "bg-[#7C6AE6]/20 text-studio-text border border-[#7C6AE6]/40"
                   : "border border-transparent text-studio-muted hover:text-studio-text"
               }`}
             >
@@ -191,15 +197,19 @@ export function StudioLeftPanel({
                   const active = selectedSceneId === sc.id;
                   const origin = getMediaOriginPlain(sc.visual_source_tier);
                   const isVid = sc.asset_type === "scene_video" || sc.asset_type === "stock_video";
-                  const score = sc.visual_alignment?.match_score;
-                  const aligned = sc.visual_alignment?.aligned;
+                  const scCons = consistencyReport?.scenes.find((c) => c.sceneId === sc.id);
+                  const score = scCons?.compositeScore ?? sc.visual_alignment?.match_score;
+                  const verdict = scCons?.verdict;
+                  const scoreIsWarn = verdict === "review" || (typeof score === "number" && score < 70);
+                  const scoreIsBad = verdict === "mismatch" || sc.visual_alignment?.aligned === false;
                   return (
                     <button
                       key={sc.id}
                       type="button"
                       onClick={() => onSelectScene(sc.id, true)}
+                      title={scCons?.reasons?.[0]}
                       className={`text-left studio-subcard p-2 space-y-1.5 transition-colors ${
-                        active ? "border-studio-accent ring-1 ring-studio-accent/40 bg-studio-elevated" : "hover:border-studio-borderStrong"
+                        active ? "border-[#7C6AE6] ring-1 ring-[#7C6AE6]/50 bg-studio-elevated" : "hover:border-studio-borderStrong"
                       }`}
                     >
                       <div className="relative h-20 rounded-[6px] overflow-hidden bg-studio-bg border border-studio-border">
@@ -249,15 +259,23 @@ export function StudioLeftPanel({
                         <div className="space-y-0.5">
                           <div
                             className={`text-[10px] font-medium ${
-                              aligned === false || score < 65 ? "text-studio-amber" : "text-studio-emerald"
+                              scoreIsBad
+                                ? "text-studio-danger"
+                                : scoreIsWarn
+                                  ? "text-studio-amber"
+                                  : "text-studio-emerald"
                             }`}
                           >
-                            {score}% Match{aligned === false || score < 65 ? " · Review" : ""}
+                            {score}% Match{scoreIsBad ? " · Fix" : scoreIsWarn ? " · Check" : ""}
                           </div>
                           <div className="h-1 w-full rounded-full bg-studio-bg overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
-                                aligned === false || score < 65 ? "bg-studio-amber" : "bg-studio-emerald"
+                                scoreIsBad
+                                  ? "bg-studio-danger"
+                                  : scoreIsWarn
+                                    ? "bg-studio-amber"
+                                    : "bg-studio-emerald"
                               }`}
                               style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
                             />
@@ -317,6 +335,25 @@ export function StudioLeftPanel({
 
         {tab === "scenes" && (
           <div className="space-y-2">
+            {consistencyReport && (
+              <div className="rounded-[8px] border border-studio-border bg-studio-panel2/60 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-studio-muted truncate">{consistencyReport.rubric.label}</span>
+                <StatusBadge
+                  tone={
+                    consistencyReport.overallScore === null
+                      ? "neutral"
+                      : consistencyReport.overallScore >= 78
+                        ? "green"
+                        : consistencyReport.overallScore >= 60
+                          ? "yellow"
+                          : "red"
+                  }
+                >
+                  {consistencyReport.overallScore !== null ? `${consistencyReport.overallScore}%` : "Pending"}
+                  {consistencyReport.flaggedScenes.length > 0 ? ` · ${consistencyReport.flaggedScenes.length} flagged` : ""}
+                </StatusBadge>
+              </div>
+            )}
             {scenes.length === 0 ? (
               <p className="text-[12px] text-studio-subtle py-8 text-center">No storyboard scenes yet.</p>
             ) : (
@@ -324,14 +361,15 @@ export function StudioLeftPanel({
                 const active = selectedSceneId === sc.id;
                 const off = sceneOffsets.find((o) => o.id === sc.id);
                 const origin = getMediaOriginPlain(sc.visual_source_tier);
-                const score = sc.visual_alignment?.match_score;
+                const scCons = consistencyReport?.scenes.find((c) => c.sceneId === sc.id);
+                const score = scCons?.compositeScore ?? sc.visual_alignment?.match_score;
                 return (
                   <button
                     key={sc.id}
                     type="button"
                     onClick={() => onSelectScene(sc.id, true)}
                     className={`w-full text-left studio-subcard p-3 space-y-1.5 transition-colors ${
-                      active ? "border-studio-accent bg-studio-elevated" : "hover:border-studio-borderStrong"
+                      active ? "border-[#7C6AE6] bg-studio-elevated" : "hover:border-studio-borderStrong"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -350,7 +388,11 @@ export function StudioLeftPanel({
                       {typeof score === "number" && (
                         <span
                           className={`text-[10px] font-medium ${
-                            score < 65 ? "text-studio-amber" : "text-studio-emerald"
+                            scCons?.verdict === "mismatch"
+                              ? "text-studio-danger"
+                              : scCons?.verdict === "review" || score < 70
+                                ? "text-studio-amber"
+                                : "text-studio-emerald"
                           }`}
                         >
                           {score}% match
@@ -588,6 +630,14 @@ export function StudioLeftPanel({
 
         {tab === "director" && (
           <div className="space-y-3.5">
+            {consistencyReport && (
+              <ConsistencyPanel
+                report={consistencyReport}
+                onSelectScene={(id) => onSelectScene(id, true)}
+                onRegenerateScene={onRegenerateSceneById}
+              />
+            )}
+
             {detail.latest_ai_edit_report ? (
               <div className="studio-subcard p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">

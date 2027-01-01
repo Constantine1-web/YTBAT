@@ -13,12 +13,12 @@ interface StatusBadgeProps {
 }
 
 const DOT_COLORS: Record<PlainTone, string> = {
-  green: "bg-[#2CE5A0]",
-  purple: "bg-[#F5F5F7]",
-  yellow: "bg-[#F59E0B]",
-  blue: "bg-[#60A5FA]",
-  red: "bg-[#EF4444]",
-  neutral: "bg-[#71717A]",
+  green: "bg-[#4DD4A2]",
+  purple: "bg-[#7C6AE6]",
+  yellow: "bg-[#EBB866]",
+  blue: "bg-[#76B9F5]",
+  red: "bg-[#E87A88]",
+  neutral: "bg-[#73788A]",
 };
 
 export function StatusBadge({

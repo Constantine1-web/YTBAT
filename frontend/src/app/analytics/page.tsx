@@ -18,6 +18,7 @@ import { SearchInput } from "@/components/ui/SearchInput";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ErrorBanner } from "@/components/ui/ErrorBanner";
+import { PublishInsightsTabs } from "@/components/review/PublishInsightsTabs";
 import { useToast } from "@/components/ui/ToastProvider";
 import { formatVerifiedCurrency, getPlainStatus } from "@/lib/status";
 import type { AlgorithmProfileResponse, AnalyticsVideoRow } from "@/lib/types";
@@ -187,9 +188,9 @@ export default function AnalyticsPage() {
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <WorkspaceHeader
-        eyebrow="Channel Insights"
+        eyebrow="Publish & Insights"
         title="Learn what makes viewers stay"
-        subtitle="Track real performance metrics, understand what works for your channel, and turn viewer questions into stronger Part 2 Shorts."
+        subtitle="Track real performance metrics, understand what works for your channel, and turn viewer questions into stronger Part 2 videos."
         actions={
           <>
             <Button
@@ -212,6 +213,8 @@ export default function AnalyticsPage() {
           </>
         }
       />
+
+      <PublishInsightsTabs />
 
       {error && <ErrorBanner message={error} onRetry={load} onDismiss={() => setError(null)} />}
 
@@ -492,7 +495,7 @@ export default function AnalyticsPage() {
                 onClick={() => setCommentTab(b.id)}
                 className={`rounded-[6px] border px-2 py-1 text-[11px] font-medium transition-colors ${
                   commentTab === b.id
-                    ? "bg-[#F5F5F7]/14 border-[#F5F5F7]/40 text-studio-text"
+                    ? "bg-[#7C6AE6]/18 border-[#7C6AE6]/45 text-studio-text"
                     : "bg-studio-panel2 border-studio-border text-studio-muted hover:text-studio-text"
                 }`}
               >
