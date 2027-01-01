@@ -296,6 +296,8 @@ class MediaAsset(Base):
     provider: Mapped[str | None] = mapped_column(String(64))
     model: Mapped[str | None] = mapped_column(String(128))
     is_intermediate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ffprobe_metadata: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -541,6 +543,47 @@ class ApiRateLimit(Base):
     __table_args__ = (
         CheckConstraint("hit_count >= 1", name="api_rate_limits_hit_count_check"),
         Index("idx_api_rate_limits_expires", "expires_at"),
+    )
+
+
+class RenderSlotLease(Base):
+    __tablename__ = "render_slot_leases"
+
+    host_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    slot_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fencing_token: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+    worker_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    production_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("productions.id", ondelete="SET NULL"))
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("slot_index >= 0", name="render_slot_leases_slot_index_check"),
+        CheckConstraint("fencing_token >= 1", name="render_slot_leases_fencing_token_check"),
+    )
+
+
+class RenderCheckpoint(Base):
+    __tablename__ = "render_checkpoints"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    production_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("productions.id", ondelete="CASCADE"), nullable=False)
+    scene_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("production_scenes.id", ondelete="CASCADE"))
+    stage: Mapped[str] = mapped_column(String(48), nullable=False)
+    input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("media_assets.id", ondelete="SET NULL"))
+    format_profile_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.0")
+    fencing_token: Mapped[int | None] = mapped_column(BigInteger)
+    metadata_json: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("production_id", "stage", "input_hash", name="uq_render_checkpoint_dag_key"),
+        CheckConstraint("stage IN ('scene_norm', 'clean_master', 'final_video')", name="render_checkpoints_stage_check"),
+        Index("idx_render_checkpoints_prod_stage", "production_id", "stage"),
     )
 
 

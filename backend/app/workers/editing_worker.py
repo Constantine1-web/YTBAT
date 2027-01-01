@@ -4,11 +4,16 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import textwrap
+import threading
+import time
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,6 +30,14 @@ from app.db.models import (
 )
 from app.providers.storage_r2 import get_storage_provider
 from app.workers.niche_blueprint import get_channel_niche_blueprint
+from app.workers.render_control import (
+    RenderFenceLostError,
+    RenderSlotLeaseManager,
+    check_disk_space_budget,
+    compute_scene_input_hash,
+    lookup_reusable_checkpoint,
+    upsert_checkpoint,
+)
 
 XFADE_DURATION_SEC = 0.30
 MOTION_PRESET_CYCLE = ("zoom_in", "pan_right", "zoom_out", "pan_left", "tilt_up")
@@ -890,6 +903,38 @@ class EditingWorker:
         import time
 
         run_t0 = time.monotonic()
+        worker_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        lease_handle = RenderSlotLeaseManager.acquire(
+            self.db,
+            host_key=self.settings.render_host_key,
+            worker_id=worker_id,
+            production_id=production.id,
+            max_concurrency=self.settings.max_render_concurrency,
+            lease_seconds=self.settings.render_lease_seconds,
+        )
+
+        hb_stop = threading.Event()
+
+        def _lease_heartbeat() -> None:
+            # Open separate short-lived session ONLY on PostgreSQL (SQLite tests stay single-threaded)
+            if self.db.bind is None or self.db.bind.dialect.name != "postgresql":
+                return
+            from app.db.session import get_session_factory
+
+            interval = max(10.0, self.settings.render_lease_seconds / 3.0)
+            while not hb_stop.wait(interval):
+                try:
+                    with get_session_factory()() as hb_db:
+                        if not RenderSlotLeaseManager.heartbeat(
+                            hb_db, lease_handle, lease_seconds=self.settings.render_lease_seconds
+                        ):
+                            break
+                except Exception:
+                    break
+
+        hb_thread = threading.Thread(target=_lease_heartbeat, daemon=True)
+        hb_thread.start()
+
         run = AgentRun(
             owner_user_id=production.owner_user_id,
             production_id=production.id,
@@ -903,12 +948,16 @@ class EditingWorker:
                 "output_format": getattr(production, "output_format", "shorts_9x16"),
                 "render_mode": "full_render",
                 "audio_duration_sec": float(audio_asset.duration_sec or 0),
+                "fencing_token": lease_handle.fencing_token,
+                "slot_index": lease_handle.slot_index,
                 "host_profile": {"cpu_count": os.cpu_count() or 1},
             },
         )
         self.db.add(run)
+        # Commit BEFORE long FFmpeg work so zero open DB transactions remain held
         self.db.commit()
 
+        staging_dir: Path | None = None
         try:
             scenes = list(
                 self.db.scalars(
@@ -932,6 +981,18 @@ class EditingWorker:
             niche_color_grade = str(niche_visual.get("color_grade_ffmpeg") or "eq=contrast=1.06:saturation=1.07:brightness=-0.015,vignette=PI/6")
             niche_progress_hex = str(niche_visual.get("progress_bar_hex") or "#F5F5F7")
             niche_is_vox = bool(niche_visual.get("is_vox"))
+
+            # Dynamic disk-space budget guard (output + intermediates + temp + configured floor)
+            est_dur_for_disk = max(15.0, float(audio_asset.duration_sec or production.target_duration_sec or 55.0))
+            est_out_bytes = max(10_000_000, int(est_dur_for_disk * 900_000))
+            staging_root = Path(self.storage.get_local_path(f"staging/{production.id}"))
+            check_disk_space_budget(
+                staging_root,
+                expected_output_bytes=est_out_bytes,
+                intermediate_bytes=est_out_bytes * 2,
+                temp_bytes=max(20_000_000, est_out_bytes),
+                min_free_bytes=self.settings.min_free_disk_bytes,
+            )
 
             # Pre-collect valid real scene assets so no scene ever renders blank or text-only
             fallback_real_assets: list[tuple[MediaAsset, Path]] = []
@@ -957,14 +1018,58 @@ class EditingWorker:
                 xfade_duration_sec=niche_xfade,
             )
 
-            with tempfile.TemporaryDirectory(prefix=f"ytbat_{production.id}_") as tmp:
-                work_dir = Path(tmp)
+            # Attempt-specific staging directory prevents stale workers from overwriting each other
+            staging_dir = staging_root / f"attempt_{lease_handle.fencing_token}_{uuid.uuid4().hex[:8]}"
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            work_dir = staging_dir
+
+            # Release read transaction before running FFmpeg scene normalization
+            scene_inputs: list[tuple[ProductionScene, MediaAsset | None, str, MediaAsset | None]] = []
+            for idx, (sc, target_dur) in enumerate(zip(scenes, synced_durations)):
+                asset = self.db.get(MediaAsset, sc.selected_asset_id) if sc.selected_asset_id else None
+                in_hash = compute_scene_input_hash(
+                    asset_sha256=(asset.sha256 if asset else None),
+                    asset_type=(asset.asset_type if asset else "missing"),
+                    target_duration_sec=target_dur,
+                    camera_direction=sc.camera_direction,
+                    transition=sc.transition,
+                    on_screen_text=sc.on_screen_text,
+                    zoom_intensity=niche_zoom,
+                    vox_mode=niche_is_vox,
+                    accent_hex=niche_progress_hex,
+                    width=fmt.width,
+                    height=fmt.height,
+                    fps=fmt.fps,
+                    format_profile_version=fmt.profile_version,
+                )
+                cached = lookup_reusable_checkpoint(
+                    self.db,
+                    production_id=production.id,
+                    stage="scene_norm",
+                    input_hash=in_hash,
+                    storage=self.storage,
+                )
+                scene_inputs.append((sc, asset, in_hash, cached))
+            self.db.commit()
+
+            if True:
                 clips: list[Path] = []
                 actual_clip_durations: list[float] = []
                 transitions: list[str] = []
+                cache_hits = 0
+                newly_normalized: list[tuple[ProductionScene, str, Path, float]] = []
 
-                for idx, (sc, target_dur) in enumerate(zip(scenes, synced_durations)):
-                    asset = self.db.get(MediaAsset, sc.selected_asset_id) if sc.selected_asset_id else None
+                for idx, ((sc, asset, in_hash, cached), target_dur) in enumerate(zip(scene_inputs, synced_durations)):
+                    if cached is not None:
+                        cached_path = Path(self.storage.get_local_path(cached.storage_key))
+                        local_clip = work_dir / f"cached_scene_{idx:02d}.mp4"
+                        shutil.copy2(cached_path, local_clip)
+                        clip_dur = float(cached.duration_sec or target_dur)
+                        clips.append(local_clip)
+                        actual_clip_durations.append(clip_dur)
+                        transitions.append(sc.transition)
+                        cache_hits += 1
+                        continue
                     clip_path, clip_dur = self._prepare_scene_clip(
                         sc,
                         asset,
@@ -980,6 +1085,7 @@ class EditingWorker:
                     clips.append(clip_path)
                     actual_clip_durations.append(clip_dur)
                     transitions.append(sc.transition)
+                    newly_normalized.append((sc, in_hash, clip_path, clip_dur))
 
                 video_only = self._stitch_clips(
                     clips, actual_clip_durations, transitions, work_dir, xfade_duration_sec=niche_xfade
@@ -1117,6 +1223,12 @@ class EditingWorker:
                     thumb_source, duration_val, production, work_dir
                 )
 
+                # Mandatory fencing check BEFORE promoting ANY staged artifact or overwriting production pointers
+                if not RenderSlotLeaseManager.verify_fence(self.db, lease_handle):
+                    raise RenderFenceLostError(
+                        f"Lost render slot lease (slot={lease_handle.slot_index}, fence={lease_handle.fencing_token}); aborting promotion."
+                    )
+
                 rights = AssetRights(
                     owner_user_id=production.owner_user_id,
                     source_type="channel_owned",
@@ -1128,9 +1240,63 @@ class EditingWorker:
                 self.db.add(rights)
                 self.db.flush()
 
+                # Persist newly normalized scene clips into scene_normalized_clip DAG checkpoints
+                for sc, in_hash, norm_path, norm_dur in newly_normalized:
+                    if not norm_path.exists():
+                        continue
+                    norm_bytes = norm_path.read_bytes()
+                    norm_key = f"productions/{production.id}/intermediate/scene_norm_{in_hash[:16]}.mp4"
+                    self.storage.save_bytes(norm_key, norm_bytes, content_type="video/mp4")
+                    norm_asset = MediaAsset(
+                        owner_user_id=production.owner_user_id,
+                        production_id=production.id,
+                        scene_id=sc.id,
+                        rights_id=rights.id,
+                        asset_type="scene_normalized_clip",
+                        storage_backend=self.storage.backend_name,
+                        storage_key=norm_key,
+                        mime_type="video/mp4",
+                        file_size_bytes=len(norm_bytes),
+                        duration_sec=Decimal(str(round(norm_dur, 3))),
+                        width=fmt.width,
+                        height=fmt.height,
+                        fps=Decimal(str(fmt.fps)),
+                        codec_video="h264",
+                        sha256=hashlib.sha256(norm_bytes).hexdigest(),
+                        provider="ffmpeg",
+                        model="scene_norm_v1",
+                        is_intermediate=True,
+                    )
+                    self.db.add(norm_asset)
+                    self.db.flush()
+                    upsert_checkpoint(
+                        self.db,
+                        owner_user_id=production.owner_user_id,
+                        production_id=production.id,
+                        scene_id=sc.id,
+                        stage="scene_norm",
+                        input_hash=in_hash,
+                        asset_id=norm_asset.id,
+                        format_profile_version=fmt.profile_version,
+                        fencing_token=lease_handle.fencing_token,
+                        metadata={"scene_number": sc.scene_number},
+                    )
+
+                # Mark previous unpinned clean_master rows as superseded (7-day grace period per Decision B)
+                now_sup = datetime.now(timezone.utc)
+                for prev_cm in self.db.scalars(
+                    select(MediaAsset).where(
+                        MediaAsset.production_id == production.id,
+                        MediaAsset.asset_type == "clean_master",
+                        MediaAsset.pinned.is_(False),
+                        MediaAsset.superseded_at.is_(None),
+                    )
+                ):
+                    prev_cm.superseded_at = now_sup
+
                 # Persist clean pre-caption master for <20s caption-only re-burns
                 clean_bytes = clean_master_mp4.read_bytes()
-                clean_key = f"productions/{production.id}/intermediate/clean_master_{fmt.width}x{fmt.height}.mp4"
+                clean_key = f"productions/{production.id}/intermediate/clean_master_{fmt.width}x{fmt.height}_{lease_handle.fencing_token}.mp4"
                 self.storage.save_bytes(clean_key, clean_bytes, content_type="video/mp4")
                 clean_asset = MediaAsset(
                     owner_user_id=production.owner_user_id,
@@ -1154,6 +1320,17 @@ class EditingWorker:
                 )
                 self.db.add(clean_asset)
                 self.db.flush()
+                upsert_checkpoint(
+                    self.db,
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    scene_id=None,
+                    stage="clean_master",
+                    input_hash=hashlib.sha256(f"{clean_asset.sha256}:{fmt.profile_version}".encode("utf-8")).hexdigest(),
+                    asset_id=clean_asset.id,
+                    format_profile_version=fmt.profile_version,
+                    fencing_token=lease_handle.fencing_token,
+                )
 
                 final_bytes = final_mp4.read_bytes()
                 final_key = f"productions/{production.id}/final/video_{fmt.width}x{fmt.height}.mp4"
@@ -1242,6 +1419,9 @@ class EditingWorker:
                     "final_video_asset_id": str(final_asset.id),
                     "thumbnail_asset_id": str(primary_thumb.id),
                     "candidate_thumbnail_count": len(thumb_assets),
+                    "scene_cache_hits": cache_hits,
+                    "scene_cache_misses": len(newly_normalized),
+                    "fencing_token": lease_handle.fencing_token,
                     "duration_sec": duration_val,
                     "audio_duration_sec": round(actual_audio_dur, 3),
                     "resolution": f"{final_asset.width}x{final_asset.height}",
@@ -1251,11 +1431,23 @@ class EditingWorker:
                 self.db.refresh(primary_thumb)
                 return final_asset, primary_thumb
         except Exception as exc:
-            run.status = "failed"
-            run.completed_at = datetime.now(timezone.utc)
-            run.error_message = str(exc)
-            self.db.commit()
+            self.db.rollback()
+            failed_run = self.db.get(AgentRun, run.id)
+            if failed_run is not None:
+                failed_run.status = "failed"
+                failed_run.completed_at = datetime.now(timezone.utc)
+                failed_run.error_message = str(exc)
+                self.db.commit()
             raise
+        finally:
+            hb_stop.set()
+            hb_thread.join(timeout=2.0)
+            if staging_dir is not None and staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            try:
+                RenderSlotLeaseManager.release(self.db, lease_handle)
+            except Exception:
+                pass
 
     def rebuild_captions_only(
         self,
@@ -1287,6 +1479,15 @@ class EditingWorker:
 
         cap_t0 = time.monotonic()
         fmt = resolve_production_format(production)
+        worker_id = f"{socket.gethostname()}-{os.getpid()}-cap-{uuid.uuid4().hex[:6]}"
+        lease_handle = RenderSlotLeaseManager.acquire(
+            self.db,
+            host_key=self.settings.render_host_key,
+            worker_id=worker_id,
+            production_id=production.id,
+            max_concurrency=self.settings.max_render_concurrency,
+            lease_seconds=self.settings.render_lease_seconds,
+        )
         run = AgentRun(
             owner_user_id=production.owner_user_id,
             production_id=production.id,
@@ -1300,6 +1501,7 @@ class EditingWorker:
                 "captions_asset_id": str(captions_asset.id),
                 "output_format": getattr(production, "output_format", "shorts_9x16"),
                 "render_mode": "fast_caption_reburn",
+                "fencing_token": lease_handle.fencing_token,
                 "audio_duration_sec": float(clean_master.duration_sec or 0),
                 "host_profile": {"cpu_count": os.cpu_count() or 1},
             },
@@ -1307,9 +1509,20 @@ class EditingWorker:
         self.db.add(run)
         self.db.commit()
 
+        staging_dir: Path | None = None
         try:
-            with tempfile.TemporaryDirectory(prefix=f"ytbat_cap_{production.id}_") as tmp:
-                work_dir = Path(tmp)
+            staging_root = Path(self.storage.get_local_path(f"staging/{production.id}"))
+            est_out = max(10_000_000, int(clean_master.file_size_bytes or 10_000_000))
+            check_disk_space_budget(
+                staging_root,
+                expected_output_bytes=est_out,
+                temp_bytes=est_out,
+                min_free_bytes=self.settings.min_free_disk_bytes,
+            )
+            staging_dir = staging_root / f"cap_{lease_handle.fencing_token}_{uuid.uuid4().hex[:8]}"
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            if True:
+                work_dir = staging_dir
                 is_ass = captions_asset.asset_type == "captions_ass" or cap_src.suffix.lower() == ".ass"
                 if is_ass:
                     cap_local = work_dir / "captions.ass"
@@ -1366,6 +1579,11 @@ class EditingWorker:
                 self.db.add(rights)
                 self.db.flush()
 
+                if not RenderSlotLeaseManager.verify_fence(self.db, lease_handle):
+                    raise RenderFenceLostError(
+                        f"Lost render slot lease (slot={lease_handle.slot_index}, fence={lease_handle.fencing_token}); aborting caption re-burn promotion."
+                    )
+
                 final_bytes = out_mp4.read_bytes()
                 final_key = f"productions/{production.id}/final/video_{fmt.width}x{fmt.height}.mp4"
                 self.storage.save_bytes(final_key, final_bytes, content_type="video/mp4")
@@ -1414,14 +1632,25 @@ class EditingWorker:
                 run.output_summary = {
                     "final_video_asset_id": str(final_asset.id),
                     "mode": "fast_caption_reburn",
+                    "fencing_token": lease_handle.fencing_token,
                     "duration_sec": duration_val,
                 }
                 self.db.commit()
                 self.db.refresh(final_asset)
                 return final_asset
         except Exception as exc:
-            run.status = "failed"
-            run.completed_at = datetime.now(timezone.utc)
-            run.error_message = str(exc)
-            self.db.commit()
+            self.db.rollback()
+            failed_run = self.db.get(AgentRun, run.id)
+            if failed_run is not None:
+                failed_run.status = "failed"
+                failed_run.completed_at = datetime.now(timezone.utc)
+                failed_run.error_message = str(exc)
+                self.db.commit()
             raise
+        finally:
+            if staging_dir is not None and staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            try:
+                RenderSlotLeaseManager.release(self.db, lease_handle)
+            except Exception:
+                pass

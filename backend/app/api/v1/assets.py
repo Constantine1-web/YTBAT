@@ -239,3 +239,54 @@ def download_asset(
         return FileResponse(path, media_type=asset.mime_type, filename=path.name)
     data = storage.read_bytes(asset.storage_key)
     return Response(content=data, media_type=asset.mime_type)
+
+
+class AssetPinRequest(BaseModel):
+    pinned: bool
+
+
+class CleanMasterRetentionRequest(BaseModel):
+    dry_run: bool = True
+
+
+@router.patch("/{asset_id}/pin")
+def pin_clean_master(
+    asset_id: UUID,
+    payload: AssetPinRequest,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Pin or unpin a media asset (pinned clean_master artifacts are exempt from retention pruning)."""
+    from app.db.models import AuditLog
+
+    asset = db.scalar(
+        select(MediaAsset).where(MediaAsset.id == asset_id, MediaAsset.owner_user_id == owner.user_id)
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Media asset not found.")
+    asset.pinned = bool(payload.pinned)
+    db.add(
+        AuditLog(
+            owner_user_id=owner.user_id,
+            actor="owner",
+            action="media_asset_pinned" if asset.pinned else "media_asset_unpinned",
+            resource_type="media_asset",
+            resource_id=str(asset.id),
+            details={"asset_type": asset.asset_type, "pinned": asset.pinned},
+        )
+    )
+    db.commit()
+    return {"id": str(asset.id), "asset_type": asset.asset_type, "pinned": asset.pinned}
+
+
+@router.post("/clean-masters/retention-sweep")
+def run_clean_master_retention_sweep(
+    payload: CleanMasterRetentionRequest | None = None,
+    owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Evaluate (dry_run=True default) or execute clean_master retention sweep (30d post-publish / 7d superseded)."""
+    from app.workers.retention import sweep_clean_masters
+
+    req = payload or CleanMasterRetentionRequest()
+    return sweep_clean_masters(db, dry_run=req.dry_run, owner_user_id=owner.user_id)

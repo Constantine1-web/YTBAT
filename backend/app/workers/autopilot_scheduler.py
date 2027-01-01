@@ -281,9 +281,11 @@ class AutopilotSchedulerWorker:
         """Execute scheduled upload sync, cleanup, rate-limit pruning, reservation recovery, and buffer replenish."""
         from app.core.rate_limit import prune_expired_rate_limits
         from app.cost.engine import CostEngine
+        from app.workers.retention import sweep_clean_masters
 
         published_synced = self.sync_due_scheduled_uploads(owner_user_id=owner_user_id, use_mock=use_mock)
         pruned_assets = cleanup_expired_intermediates(self.db)
+        cm_sweep = sweep_clean_masters(self.db, dry_run=False, owner_user_id=owner_user_id)
         pruned_rate_limits = prune_expired_rate_limits(self.db)
         expired_reservations = CostEngine(self.db).recover_abandoned_reservations()
 
@@ -304,6 +306,7 @@ class AutopilotSchedulerWorker:
         return {
             "scheduled_published_synced": published_synced,
             "expired_assets_pruned": pruned_assets,
+            "clean_masters_pruned": cm_sweep["pruned_count"],
             "expired_rate_limits_pruned": pruned_rate_limits,
             "expired_reservations_recovered": expired_reservations,
             "autopilot_pitched": pitched_runs,

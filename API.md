@@ -1,9 +1,12 @@
 # API Reference (`API.md`)
 
-Generated from live FastAPI OpenAPI (`69` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
+Generated from live FastAPI OpenAPI (`71` paths). All endpoints except `/api/v1/health` require a Supabase Owner Bearer JWT (`Authorization: Bearer <token>`) matching `OWNER_USER_ID` (enforced fail-closed in production).
 
 ## Key Upgrades (Epics 1–3)
 - **Epic 1 Hardening:** Stream-capped & magic-byte-verified uploads (`35 MB` music / `50 MB` scene), typed `OnlineMusicFetchRequest` with SSRF protection, typed `AutopilotScheduleUpdate` (`422`), redacted `/api/v1/health`, and sliding-window rate limits on `/autopilot/pitch`, `/billing/voice-preview`, `/channel/analyze-niche`, and `/youtube/oauth/start`.
+- **EPIC 3 Render Reliability & Retention (Migration `0013`):**
+  - `PATCH /api/v1/assets/{asset_id}/pin` — Pin/unpin a media asset (`pinned` `clean_master` artifacts are exempt from retention sweeps).
+  - `POST /api/v1/assets/clean-masters/retention-sweep` — Dry-run (default `dry_run=true`) or execute Decision B retention sweep (30d post-publish / 7d superseded grace, protecting pinned & active-job assets).
 - **Epic 2 Multi-Format:** `output_format` (`shorts_9x16` | `longform_16x9`) supported on `/api/v1/autopilot/pitch`, `/api/v1/channel`, and `/api/v1/productions/{production_id}`. Migration `0012` adds immutable `format_profile_version` + `format_config_snapshot` and separate per-render `renderer_metadata` to `ProductionOut`; `/api/v1/autopilot/pitch` enforces exact format ranges (`422` outside `15–180s` Shorts / `180–1800s` Long-Form v1).
 - **Epic 3 Speed & Reliability:** `POST /api/v1/productions/{production_id}/rebuild-captions` enqueues a `fast`-lane job to re-burn updated `.ass` captions onto cached pre-caption `clean_master` (`<20s` audio-copy).
 - **EPIC 1 Corrective Hardening (Migrations `0008`–`0011`):**
@@ -29,6 +32,8 @@ Generated from live FastAPI OpenAPI (`69` paths). All endpoints except `/api/v1/
 | `POST` | `/api/v1/assets/music-library/fetch-online` | `assets` | Fetch Online Royalty Free Music |
 | `GET` | `/api/v1/assets/music-library/search-online` | `assets` | Search Online Royalty Free Music |
 | `GET` | `/api/v1/assets/{asset_id}/download` | `assets` | Download Asset |
+| `PATCH` | `/api/v1/assets/{asset_id}/pin` | `assets` | Pin Or Unpin Media Asset |
+| `POST` | `/api/v1/assets/clean-masters/retention-sweep` | `assets` | Clean-Master Retention Sweep |
 | `GET` | `/api/v1/autopilot/inbox` | `autopilot` | Get Autopilot Inbox |
 | `POST` | `/api/v1/autopilot/pitch` | `autopilot` | Pitch Next Short |
 | `GET` | `/api/v1/autopilot/schedule` | `autopilot` | Get Autopilot Schedule Settings |
@@ -95,4 +100,4 @@ Generated from live FastAPI OpenAPI (`69` paths). All endpoints except `/api/v1/
 | `POST` | `/api/v1/youtube/productions/{production_id}/upload-private` | `youtube` | Upload Production Privately |
 | `GET` | `/api/v1/youtube/uploads` | `youtube` | List Youtube Uploads |
 
-**Total OpenAPI operations:** 76
+**Total OpenAPI operations:** 78

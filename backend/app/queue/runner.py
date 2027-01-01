@@ -90,9 +90,28 @@ def run_worker_loop(stop_event: threading.Event | None = None, lane: str | None 
             with factory() as db:
                 PostgresJobQueue(db).complete(job.id, worker_id)
         except Exception as exc:
-            logger.exception("Job %s failed: %s", job.id, exc)
-            with factory() as db:
-                PostgresJobQueue(db).fail(job.id, worker_id, str(exc))
+            from app.workers.render_control import RenderSlotUnavailableError
+
+            if isinstance(exc, RenderSlotUnavailableError):
+                # Requeue cleanly without penalizing attempt_count or failing the production
+                logger.info("Render slot busy for job %s; requeueing in 15s.", job.id)
+                with factory() as db:
+                    from datetime import datetime, timedelta, timezone
+                    from app.db.models import ProductionJob
+
+                    j = db.get(ProductionJob, job.id)
+                    if j is not None:
+                        j.status = "pending"
+                        j.locked_by = None
+                        j.lease_expires_at = None
+                        j.attempt_count = max(0, (j.attempt_count or 1) - 1)
+                        j.available_at = datetime.now(timezone.utc) + timedelta(seconds=15)
+                        j.last_error = str(exc)[:300]
+                        db.commit()
+            else:
+                logger.exception("Job %s failed: %s", job.id, exc)
+                with factory() as db:
+                    PostgresJobQueue(db).fail(job.id, worker_id, str(exc))
         finally:
             hb_stop.set()
             hb_thread.join(timeout=2.0)

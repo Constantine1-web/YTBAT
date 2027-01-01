@@ -120,9 +120,15 @@ class Settings(BaseSettings):
     faster_whisper_model: str = "base"
     faster_whisper_device: str = "cpu"
 
-    # Queue settings & optional webhook alerts
+    # Queue settings, host-level render concurrency, disk & retention policy
     queue_lease_seconds: int = 120
     queue_poll_interval_seconds: float = 2.0
+    max_render_concurrency: int = Field(default=1, ge=1, le=8)
+    render_host_key: str = "default-host"
+    render_lease_seconds: int = Field(default=180, ge=30, le=3600)
+    min_free_disk_bytes: int = Field(default=2_147_483_648, ge=0)
+    clean_master_retention_days: int = Field(default=30, ge=1)
+    clean_master_superseded_grace_days: int = Field(default=7, ge=1)
     alert_webhook_url: str = ""
 
     @property

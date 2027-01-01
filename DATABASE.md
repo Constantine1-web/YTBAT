@@ -13,13 +13,14 @@ All sequential, backward-compatible SQL migrations reside in `supabase/migration
 - `0010_api_rate_limits.sql`: Creates `api_rate_limits` (`bucket_key`, `window_start`, `hit_count >= 1`, `expires_at`, RLS enabled, backend-only) for shared multi-process/multi-container rate limiting without Redis.
 - `0011_asset_fk_deletion_semantics.sql`: **Replaces** `ON DELETE` actions (NOT purely additive) on `fk_productions_final_video_asset`, `fk_productions_thumbnail_asset`, and `productions_music_asset_id_fkey` from `SET NULL` → `RESTRICT` via `NOT VALID` + `VALIDATE CONSTRAINT` swap. Keeps `captions_asset_id` as `SET NULL` (regenerable) and `fk_scene_selected_asset` as `SET NULL` (mirrored in ORM). Draft/cancelled/failed productions must use the audited unlink endpoint (`POST /api/v1/productions/{id}/assets/{role}/unlink`) before removing unshared referenced assets.
 - `0012_immutable_format_snapshots.sql`: Adds `productions.{format_profile_version, format_config_snapshot, renderer_metadata}`, backfills all 20 existing rows with canonical `1.0.0` snapshots, and **replaces** `chk_target_duration_range` (`15..1200` → `15..7200` headroom envelope; Decision D: app validates `15..180` Shorts and `180..1800` Long-Form v1). Adds non-empty version & JSON-object CHECK guards.
+- `0013_render_checkpoints_and_leases.sql`: **Replaces** `media_assets_asset_type_check` (NOT purely additive) to add `scene_normalized_clip`; adds `media_assets.{pinned, superseded_at}`; creates `render_slot_leases` (host-level concurrency with monotonic `fencing_token`, RLS backend-only) and `render_checkpoints` (DAG cache keyed by `(production_id, stage, input_hash)`, RLS owner-isolated).
 
 ## Security & RLS Reality (Pre-SaaS Gate)
-- All `26` public tables have PostgreSQL Row Level Security enabled (`rowsecurity=true`), with `owner_isolation_policy` on owner-scoped tables and deny-all JWT access on backend-only tables (`provider_pricing`, `llm_model_cooldowns`, `api_rate_limits`).
+- All `28` public tables have PostgreSQL Row Level Security enabled (`rowsecurity=true`), with `owner_isolation_policy` on owner-scoped tables and deny-all JWT access on backend-only tables (`provider_pricing`, `llm_model_cooldowns`, `api_rate_limits`, `render_slot_leases`).
 - **IMPORTANT:** The current single-owner studio connects via the Supabase `postgres` role (`rolbypassrls=true`). Therefore, RLS protects **PostgREST / JWT** clients today, **NOT** direct SQLAlchemy backend/worker queries. Direct API access is currently enforced strictly by application-layer `owner_user_id` filtering + fail-closed `OWNER_USER_ID` auth.
 - **Pre-SaaS Gate (Decision C):** Before external multi-tenant SaaS launch, migrate backend/worker connections to a dedicated least-privilege application role with `NOBYPASSRLS`, transaction-scoped tenant context, and cross-tenant DB rejection tests.
 
-## Tables (26 total)
+## Tables (28 total)
 1. `channel_profiles` — Single-owner channel identity, niche blueprint, voice profile, and format defaults.
 2. `content_ideas` — Manual and AI-suggested candidate topics.
 3. `research_sources` — Source URLs, publishers, tiers, credibility scores, and access timestamps.
@@ -46,3 +47,5 @@ All sequential, backward-compatible SQL migrations reside in `supabase/migration
 24. `autopilot_schedules` — Dedicated owner-scoped hands-free buffer and maintenance schedule config (RLS owner-isolated).
 25. `usage_reservations` — Atomic, idempotent pre-flight cost holds (`held` | `settled` | `released` | `expired`) with lease recovery (RLS owner-isolated).
 26. `api_rate_limits` — Shared PostgreSQL fixed-window rate-limit counters (RLS enabled, backend-only).
+27. `render_slot_leases` — Durable host-level render concurrency leases (`MAX_RENDER_CONCURRENCY=1` default) with monotonic `fencing_token` (RLS enabled, backend-only).
+28. `render_checkpoints` — Incremental DAG render cache (`scene_norm`, `clean_master`, `final_video`) keyed by `(production_id, stage, input_hash)` (RLS owner-isolated).
