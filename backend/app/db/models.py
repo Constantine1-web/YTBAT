@@ -47,9 +47,9 @@ class ChannelProfile(Base):
         JSON,
         nullable=False,
         default=lambda: {
-            "provider": "google_cloud_tts",
-            "voice_name": "en-US-Neural2-J",
-            "speaking_rate": 1.02,
+            "provider": "kokoro_tts",
+            "voice_name": "am_michael",
+            "speaking_rate": 1.0,
             "pitch": 0.0,
         },
     )
@@ -144,10 +144,22 @@ class Production(Base):
     budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     last_error: Mapped[str | None] = mapped_column(Text)
     paused_reason: Mapped[str | None] = mapped_column(Text)
-    final_video_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    thumbnail_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    captions_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    music_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    final_video_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_final_video_asset"),
+    )
+    thumbnail_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_thumbnail_asset"),
+    )
+    captions_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_captions_asset"),
+    )
+    music_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_music_asset"),
+    )
     published_youtube_id: Mapped[str | None] = mapped_column(Text)
     published_url: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -518,3 +530,29 @@ class VideoAnalyticsSnapshot(Base):
     avg_view_duration_sec: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
     avg_view_percentage: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class LLMModelCooldown(Base):
+    __tablename__ = "llm_model_cooldowns"
+
+    key_fingerprint: Mapped[str] = mapped_column(String(32), primary_key=True)
+    model_name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="rate_limited")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (Index("idx_llm_model_cooldowns_expires", "expires_at"),)
+
+
+class AutopilotSchedule(Base):
+    __tablename__ = "autopilot_schedules"
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    target_script_buffer: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=180)
+    max_pitches_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    auto_sync_scheduled_publishes: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    auto_cleanup_intermediates: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    use_mock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

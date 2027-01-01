@@ -26,8 +26,8 @@ export default function OnboardingPage() {
   const [visualStyleGuide, setVisualStyleGuide] = useState(
     "Documentary 9:16 pacing with crisp text callouts and varied visual treatments"
   );
-  const [voiceProvider, setVoiceProvider] = useState("edge_tts");
-  const [voiceName, setVoiceName] = useState("en-US-AndrewMultilingualNeural");
+  const [voiceProvider, setVoiceProvider] = useState("kokoro_tts");
+  const [voiceName, setVoiceName] = useState("am_michael");
   const [speakingRate, setSpeakingRate] = useState(1.0);
   const [pitch, setPitch] = useState(0.0);
   const [durationTarget, setDurationTarget] = useState(55);
@@ -49,8 +49,8 @@ export default function OnboardingPage() {
         setEditorialDirection(ch.editorial_direction);
         setBrandVoiceTone(ch.brand_voice_tone);
         setVisualStyleGuide(ch.visual_style_guide);
-        setVoiceProvider(String(ch.default_voice_profile?.provider || "edge_tts"));
-        setVoiceName(String(ch.default_voice_profile?.voice_name || "en-US-AndrewMultilingualNeural"));
+        setVoiceProvider(String(ch.default_voice_profile?.provider || "kokoro_tts"));
+        setVoiceName(String(ch.default_voice_profile?.voice_name || "am_michael"));
         setSpeakingRate(Number(ch.default_voice_profile?.speaking_rate ?? 1.0));
         setPitch(Number(ch.default_voice_profile?.pitch ?? 0.0));
         setDurationTarget(ch.default_duration_target_sec);
@@ -211,19 +211,32 @@ export default function OnboardingPage() {
               onChange={(e) => {
                 const next = e.target.value;
                 setVoiceProvider(next);
-                if (next === "edge_tts" && !voiceName.endsWith("Neural")) {
+                if (next === "kokoro_tts" && !/^(am|af|bm|bf)_/.test(voiceName)) {
+                  setVoiceName("am_michael");
+                } else if (next === "edge_tts" && !voiceName.endsWith("Neural")) {
                   setVoiceName("en-US-AndrewMultilingualNeural");
                 }
               }}
               className="studio-input"
             >
-              <option value="edge_tts">Edge Neural TTS (Free)</option>
+              <option value="kokoro_tts">Kokoro-82M Studio Neural (Free · Default)</option>
+              <option value="edge_tts">Edge Neural TTS (Free Fallback)</option>
               <option value="google_cloud_tts">Google Cloud TTS (Opt-in)</option>
             </select>
           </div>
           <div>
             <label className="block text-[11px] font-medium text-studio-subtle mb-1">Voice identity</label>
-            {voiceProvider === "edge_tts" ? (
+            {voiceProvider === "kokoro_tts" ? (
+              <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="studio-input">
+                <option value="am_michael">Michael · Deep Documentary (US)</option>
+                <option value="am_fenrir">Fenrir · Dramatic Narrator (US)</option>
+                <option value="am_adam">Adam · Crisp Explainer (US)</option>
+                <option value="af_heart">Heart · Warm Expressive (US)</option>
+                <option value="af_bella">Bella · Clear Studio Host (US)</option>
+                <option value="bm_george">George · British Documentary (UK)</option>
+                <option value="bf_emma">Emma · British Narrator (UK)</option>
+              </select>
+            ) : voiceProvider === "edge_tts" ? (
               <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="studio-input">
                 <option value="en-US-AndrewMultilingualNeural">Andrew · Warm Storyteller (Expressive)</option>
                 <option value="en-US-BrianMultilingualNeural">Brian · Natural Documentary</option>

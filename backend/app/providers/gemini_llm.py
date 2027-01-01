@@ -1,5 +1,6 @@
 """Google Gemini / Gemma API adapter with verified free-tier model rotation, cooldown caching, and JSON fallback."""
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -11,6 +12,8 @@ from typing import Any
 
 from google.genai import types
 from pydantic import BaseModel
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.providers.genai_client import build_genai_client
@@ -39,6 +42,7 @@ TRANSIENT_ERROR_MARKERS = (
 )
 
 # Process-wide cooldown cache keyed by (api_key_fingerprint, model_name) -> (expires_monotonic, reason)
+# Also synced to Postgres table `llm_model_cooldowns` so ytbat-backend and ytbat-worker share state.
 _COOLDOWN_LOCK = threading.Lock()
 _MODEL_COOLDOWNS: dict[tuple[str, str], tuple[float, str]] = {}
 
@@ -50,14 +54,114 @@ def _key_fingerprint(api_key: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def mark_model_cooldown(model_name: str, seconds: float, reason: str = "rate_limited", api_key: str = "") -> None:
-    expires = time.monotonic() + max(1.0, float(seconds))
+def _get_pg_sync_session() -> tuple[Session, bool] | None:
+    """Open a short-lived session ONLY on PostgreSQL so unit tests on SQLite stay isolated."""
+    try:
+        from app.db.session import get_engine, get_session_factory
+
+        eng = get_engine()
+        if eng.dialect.name != "postgresql":
+            return None
+        return get_session_factory()(), True
+    except Exception:
+        return None
+
+
+def mark_model_cooldown(
+    model_name: str,
+    seconds: float,
+    reason: str = "rate_limited",
+    api_key: str = "",
+    db: Session | None = None,
+) -> None:
+    dur = max(1.0, float(seconds))
+    fp = _key_fingerprint(api_key)
+    expires_mono = time.monotonic() + dur
     with _COOLDOWN_LOCK:
-        _MODEL_COOLDOWNS[(_key_fingerprint(api_key), model_name)] = (expires, reason)
+        _MODEL_COOLDOWNS[(fp, model_name)] = (expires_mono, reason)
+
+    sess_info = (db, False) if db is not None else _get_pg_sync_session()
+    if sess_info is None:
+        return
+    sess, should_close = sess_info
+    try:
+        from app.db.models import LLMModelCooldown
+
+        now_utc = datetime.now(timezone.utc)
+        expires_utc = now_utc + timedelta(seconds=dur)
+        existing = sess.get(LLMModelCooldown, (fp, model_name))
+        if existing is None:
+            sess.add(
+                LLMModelCooldown(
+                    key_fingerprint=fp,
+                    model_name=model_name,
+                    expires_at=expires_utc,
+                    reason=reason,
+                    updated_at=now_utc,
+                )
+            )
+        else:
+            existing.expires_at = expires_utc
+            existing.reason = reason
+            existing.updated_at = now_utc
+        sess.commit()
+    except Exception as exc:
+        logger.debug("LLM cooldown DB persist skipped for %s: %s", model_name, type(exc).__name__)
+        if should_close:
+            sess.rollback()
+    finally:
+        if should_close:
+            sess.close()
 
 
-def is_model_in_cooldown(model_name: str, api_key: str = "") -> bool:
-    key = (_key_fingerprint(api_key), model_name)
+def _load_db_cooldowns(fp: str, db: Session | None = None) -> dict[str, tuple[datetime, str]]:
+    sess_info = (db, False) if db is not None else _get_pg_sync_session()
+    if sess_info is None:
+        return {}
+    sess, should_close = sess_info
+    try:
+        from app.db.models import LLMModelCooldown
+
+        now_utc = datetime.now(timezone.utc)
+        rows = list(
+            sess.scalars(
+                select(LLMModelCooldown).where(
+                    LLMModelCooldown.key_fingerprint == fp,
+                    LLMModelCooldown.expires_at > now_utc,
+                )
+            )
+        )
+        out: dict[str, tuple[datetime, str]] = {}
+        for r in rows:
+            exp = r.expires_at.replace(tzinfo=timezone.utc) if r.expires_at.tzinfo is None else r.expires_at.astimezone(timezone.utc)
+            out[r.model_name] = (exp, r.reason)
+        return out
+    except Exception as exc:
+        logger.debug("LLM cooldown DB read skipped: %s", type(exc).__name__)
+        return {}
+    finally:
+        if should_close:
+            sess.close()
+
+
+def is_model_in_cooldown(model_name: str, api_key: str = "", db: Session | None = None) -> bool:
+    fp = _key_fingerprint(api_key)
+    db_rows = _load_db_cooldowns(fp, db=db)
+    if db_rows:
+        db_entry = db_rows.get(model_name)
+        if db_entry is not None:
+            rem = (db_entry[0] - datetime.now(timezone.utc)).total_seconds()
+            if rem > 0:
+                with _COOLDOWN_LOCK:
+                    _MODEL_COOLDOWNS[(fp, model_name)] = (time.monotonic() + rem, db_entry[1])
+                return True
+        else:
+            # If DB sync is active and row was cleared remotely, clear stale local cache entry too
+            with _COOLDOWN_LOCK:
+                _MODEL_COOLDOWNS.pop((fp, model_name), None)
+            return False
+
+    key = (fp, model_name)
     now = time.monotonic()
     with _COOLDOWN_LOCK:
         entry = _MODEL_COOLDOWNS.get(key)
@@ -69,17 +173,61 @@ def is_model_in_cooldown(model_name: str, api_key: str = "") -> bool:
         return True
 
 
-def clear_model_cooldowns() -> None:
+def clear_model_cooldowns(db: Session | None = None) -> None:
     with _COOLDOWN_LOCK:
         _MODEL_COOLDOWNS.clear()
 
+    sess_info = (db, False) if db is not None else _get_pg_sync_session()
+    if sess_info is None:
+        return
+    sess, should_close = sess_info
+    try:
+        from app.db.models import LLMModelCooldown
 
-def get_model_cooldown_status(models: list[str], api_key: str = "") -> list[dict[str, Any]]:
+        sess.execute(delete(LLMModelCooldown))
+        sess.commit()
+    except Exception as exc:
+        logger.debug("LLM cooldown DB clear skipped: %s", type(exc).__name__)
+        if should_close:
+            sess.rollback()
+    finally:
+        if should_close:
+            sess.close()
+
+
+def get_model_cooldown_status(models: list[str], api_key: str = "", db: Session | None = None) -> list[dict[str, Any]]:
     fp = _key_fingerprint(api_key)
+    db_rows = _load_db_cooldowns(fp, db=db)
+    now_utc = datetime.now(timezone.utc)
     now = time.monotonic()
+    has_db_sync = (db is not None) or (_get_pg_sync_session() is not None)
     out: list[dict[str, Any]] = []
     with _COOLDOWN_LOCK:
         for mid in models:
+            if mid in db_rows:
+                rem = int(round(max(0.0, (db_rows[mid][0] - now_utc).total_seconds())))
+                if rem > 0:
+                    out.append(
+                        {
+                            "model": mid,
+                            "status": "cooldown",
+                            "cooldown_sec_remaining": rem,
+                            "reason": db_rows[mid][1],
+                        }
+                    )
+                    continue
+            elif has_db_sync:
+                _MODEL_COOLDOWNS.pop((fp, mid), None)
+                out.append(
+                    {
+                        "model": mid,
+                        "status": "available",
+                        "cooldown_sec_remaining": 0,
+                        "reason": None,
+                    }
+                )
+                continue
+
             entry = _MODEL_COOLDOWNS.get((fp, mid))
             if entry and entry[0] > now:
                 out.append(

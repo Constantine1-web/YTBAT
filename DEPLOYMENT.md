@@ -27,7 +27,7 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
 ### Prerequisites
 - A domain or subdomain (e.g. `studio.yourdomain.com`) with an **A record** pointing to your VPS public IP.
 - Ports **80** and **443** open in the VPS firewall/security list.
-- All 4 SQL migrations applied in Supabase (`supabase/migrations/0001` through `0004`).
+- All 5 SQL migrations applied in Supabase (`supabase/migrations/0001` through `0005`).
 
 ### Step-by-Step Setup on the VPS
 
@@ -73,7 +73,9 @@ Recommended when you want 24/7 remote access from any browser or phone. Works on
    IMAGE_GENERATION_ENABLED=false
    GOOGLE_CLOUD_TTS_ENABLED=false
    FREE_MEDIA_ENABLED=true
-   VOICE_PROVIDER=edge_tts
+   VOICE_PROVIDER=kokoro_tts
+   KOKORO_ENABLED=true
+   KOKORO_VOICE=am_michael
    ```
 
 4. **Update Google Cloud Console & Supabase Redirect URLs:**

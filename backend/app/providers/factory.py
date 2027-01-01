@@ -73,7 +73,7 @@ class ResilientLLMProvider:
         raise last_exc
 
 
-def get_llm_pool_status(settings: Settings | None = None) -> dict[str, Any]:
+def get_llm_pool_status(settings: Settings | None = None, db: Any = None) -> dict[str, Any]:
     """Return non-secret telemetry describing active free-tier LLM rotation and cross-provider failover."""
     from app.providers.gemini_llm import get_model_cooldown_status
 
@@ -91,7 +91,7 @@ def get_llm_pool_status(settings: Settings | None = None) -> dict[str, Any]:
     has_google = bool((cfg.google_api_key or "").strip())
     has_compat = _has_openai_compat_configured(cfg)
 
-    gemini_statuses = get_model_cooldown_status(gemini_candidates, api_key=cfg.google_api_key)
+    gemini_statuses = get_model_cooldown_status(gemini_candidates, api_key=cfg.google_api_key, db=db)
     return {
         "primary_provider": cfg.llm_provider,
         "auto_failover_enabled": bool(getattr(cfg, "llm_auto_failover", True)),

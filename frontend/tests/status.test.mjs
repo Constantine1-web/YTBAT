@@ -16,6 +16,7 @@ const transpiled = ts.transpileModule(source, {
 const mod = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`);
 const {
   getPlainStatus,
+  getMediaOriginPlain,
   getIdeaSourcePlain,
   getMusicLicenseInfo,
   formatVerifiedCurrency,
@@ -55,6 +56,12 @@ for (const [state, label] of EXPECTED_STATES) {
 
 assert.equal(getPlainStatus("AWAITING_OWNER_ACTION", { pausedReason: "script review" }).label, "Script Ready for Review");
 assert.equal(getPlainStatus("PUBLICATION_APPROVED", { scheduledAt: "2026-12-30T18:00:00Z" }).label, "Scheduled");
+
+// Media origin labels (ai_image must NOT be mislabeled as stock!)
+assert.equal(getMediaOriginPlain("ai_image").label, "Original AI Art");
+assert.equal(getMediaOriginPlain("ai_video").label, "Original AI Art");
+assert.equal(getMediaOriginPlain("stock_video").label, "Stock Clip");
+assert.equal(getMediaOriginPlain("fallback_card").label, "Editorial Card");
 
 // Idea source buckets
 assert.equal(getIdeaSourcePlain("trend_scan").bucket, "trending");

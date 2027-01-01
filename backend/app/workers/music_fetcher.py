@@ -2,8 +2,11 @@
 
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import re
+import socket
 from typing import Any
+from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 import httpx
@@ -39,6 +42,75 @@ MOOD_KEYWORD_MAP: list[tuple[tuple[str, ...], str]] = [
     (("ocean", "nature", "earth", "wildlife", "forest", "calm", "meditation"), "calm ambient"),
     (("sport", "fitness", "fast", "comedy", "fun", "upbeat", "energy", "challenge"), "upbeat electronic"),
 ]
+
+
+MAX_AUDIO_DOWNLOAD_BYTES = 35 * 1024 * 1024
+ALLOWED_AUDIO_MIME_PREFIXES = ("audio/", "application/ogg")
+BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain", "metadata.google.internal"}
+
+
+def validate_safe_public_audio_url(url: str) -> str:
+    """Validate that an external audio URL uses HTTPS and resolves strictly to public IP addresses."""
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise RightsVerificationError("Only public HTTPS audio URLs are permitted.")
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
+        raise RightsVerificationError(f"Blocked non-public audio host: {host}")
+
+    # Direct IP literal check first
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if not ip_obj.is_global:
+            raise RightsVerificationError(f"Blocked non-public IP address: {host}")
+        return raw
+    except ValueError:
+        pass
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise RightsVerificationError(f"Could not resolve audio host '{host}'.") from exc
+
+    if not infos:
+        raise RightsVerificationError(f"Audio host '{host}' resolved to no addresses.")
+
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if not ip_obj.is_global:
+            raise RightsVerificationError(f"Audio host '{host}' resolves to a non-public IP address.")
+    return raw
+
+
+def _safe_download_audio_bytes(url: str, max_redirects: int = 4) -> tuple[bytes, str]:
+    """Download external audio safely with SSRF checks on every redirect hop and streamed size limit."""
+    current_url = validate_safe_public_audio_url(url)
+    headers = {"User-Agent": "YouTubeAutomationStudio/0.2 (royalty-free-music-fetcher)"}
+    with httpx.Client(follow_redirects=False, timeout=30.0) as client:
+        for _ in range(max_redirects + 1):
+            with client.stream("GET", current_url, headers=headers) as dl:
+                if dl.status_code in {301, 302, 303, 307, 308}:
+                    location = dl.headers.get("location")
+                    if not location:
+                        raise RightsVerificationError("Audio redirect response missing Location header.")
+                    next_url = urljoin(current_url, location)
+                    current_url = validate_safe_public_audio_url(next_url)
+                    continue
+                dl.raise_for_status()
+                mime = dl.headers.get("content-type", "audio/mpeg").split(";")[0].strip().lower()
+                if not any(mime.startswith(prefix) for prefix in ALLOWED_AUDIO_MIME_PREFIXES):
+                    raise RightsVerificationError(f"Rejected non-audio content-type '{mime}' from remote host.")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in dl.iter_bytes(chunk_size=65536):
+                    total += len(chunk)
+                    if total > MAX_AUDIO_DOWNLOAD_BYTES:
+                        raise RuntimeError("Downloaded audio file exceeds 35MB safety limit.")
+                    chunks.append(chunk)
+                return b"".join(chunks), mime
+    raise RightsVerificationError("Too many redirects while downloading audio.")
 
 
 def _slugify(value: str) -> str:
@@ -219,20 +291,10 @@ class RoyaltyFreeMusicFetcher:
             ext = "wav"
             mime = "audio/wav"
         else:
-            audio_url = str(track["url"])
-            with httpx.Client(follow_redirects=True, timeout=30.0) as client:
-                dl = client.get(
-                    audio_url,
-                    headers={"User-Agent": "YouTubeAutomationStudio/0.1 (royalty-free-music-fetcher)"},
-                )
-                dl.raise_for_status()
-                raw_bytes = dl.content
-                mime = dl.headers.get("content-type", "audio/mpeg").split(";")[0].strip()
+            raw_bytes, mime = _safe_download_audio_bytes(str(track["url"]))
             if len(raw_bytes) < 4096:
                 raise RuntimeError("Downloaded audio file is unexpectedly small; aborting.")
-            if len(raw_bytes) > 35 * 1024 * 1024:
-                raise RuntimeError("Downloaded audio file exceeds 35MB safety limit.")
-            ext = "ogg" if "ogg" in mime else "wav" if "wav" in mime else "mp3"
+            ext = "ogg" if "ogg" in mime else "wav" if "wav" in mime else "flac" if "flac" in mime else "mp3"
 
         sha = hashlib.sha256(raw_bytes).hexdigest()
         existing = self.db.scalar(

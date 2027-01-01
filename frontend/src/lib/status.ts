@@ -255,11 +255,11 @@ export function getActiveStepProgress(state?: string | null): { label: string; p
 
 export function getMediaOriginPlain(tier?: string | null): { label: string; tone: PlainTone } {
   const t = (tier || "").toLowerCase();
-  if (t.includes("ai_video") || t === "ai_generated") {
+  if (t.includes("ai_video") || t.includes("ai_image") || t === "ai_generated") {
     return { label: "Original AI Art", tone: "purple" };
   }
-  if (t.includes("ai_image") || t.includes("photo") || t.includes("image")) {
-    return { label: "Stock Photo", tone: "blue" };
+  if (t.includes("photo") || t.includes("image")) {
+    return { label: "Archive Image", tone: "blue" };
   }
   if (t.includes("stock_video") || t.includes("stock")) {
     return { label: "Stock Clip", tone: "green" };

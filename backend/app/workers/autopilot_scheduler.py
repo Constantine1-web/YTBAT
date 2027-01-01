@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.state_machine import ProductionState, validate_transition
 from app.db.models import (
     AuditLog,
+    AutopilotSchedule,
     ChannelProfile,
     ContentIdea,
     Production,
@@ -36,8 +37,30 @@ class AutopilotScheduleConfig(BaseModel):
     use_mock: bool = False
 
 
+class AutopilotScheduleUpdate(BaseModel):
+    enabled: bool | None = None
+    target_script_buffer: int | None = Field(default=None, ge=0, le=6)
+    cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
+    max_pitches_per_day: int | None = Field(default=None, ge=1, le=10)
+    auto_sync_scheduled_publishes: bool | None = None
+    auto_cleanup_intermediates: bool | None = None
+    use_mock: bool | None = None
+
+
 def get_autopilot_schedule(db: Session, owner_user_id: UUID) -> dict[str, Any]:
-    """Load owner's latest Autopilot cadence settings cleanly from AuditLog."""
+    """Load owner's Autopilot settings from dedicated autopilot_schedules table (legacy AuditLog fallback)."""
+    sched = db.get(AutopilotSchedule, owner_user_id)
+    if sched is not None:
+        return AutopilotScheduleConfig(
+            enabled=sched.enabled,
+            target_script_buffer=sched.target_script_buffer,
+            cooldown_minutes=sched.cooldown_minutes,
+            max_pitches_per_day=sched.max_pitches_per_day,
+            auto_sync_scheduled_publishes=sched.auto_sync_scheduled_publishes,
+            auto_cleanup_intermediates=sched.auto_cleanup_intermediates,
+            use_mock=sched.use_mock,
+        ).model_dump()
+
     row = db.scalar(
         select(AuditLog)
         .where(
@@ -53,11 +76,19 @@ def get_autopilot_schedule(db: Session, owner_user_id: UUID) -> dict[str, Any]:
 
 def save_autopilot_schedule(db: Session, owner_user_id: UUID, cfg: AutopilotScheduleConfig) -> dict[str, Any]:
     data = cfg.model_dump()
+    sched = db.get(AutopilotSchedule, owner_user_id)
+    if sched is None:
+        sched = AutopilotSchedule(owner_user_id=owner_user_id, **data)
+        db.add(sched)
+    else:
+        for k, v in data.items():
+            setattr(sched, k, v)
+    sched.updated_at = datetime.now(timezone.utc)
     db.add(
         AuditLog(
             owner_user_id=owner_user_id,
             actor="owner",
-            action="autopilot_schedule_config",
+            action="autopilot_schedule_config_updated",
             resource_type="channel",
             resource_id=str(owner_user_id),
             details=data,

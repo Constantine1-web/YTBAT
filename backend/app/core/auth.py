@@ -1,5 +1,6 @@
 """Supabase Auth JWT verification and strict single-owner access control."""
 
+import time
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -12,7 +13,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.config import Settings, get_settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
-_jwks_cache: dict[str, Any] = {}
+ALLOWED_HS_ALGS = ("HS256",)
+ALLOWED_ASYMMETRIC_ALGS = ("RS256", "ES256")
+JWKS_CACHE_TTL_SEC = 3600.0
+_jwks_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 @dataclass(frozen=True)
@@ -24,24 +28,45 @@ class AuthenticatedOwner:
     auth_mode: str
 
 
-def _fetch_supabase_jwks(supabase_url: str) -> dict[str, Any]:
-    """Fetch public JWKS keys from Supabase Auth when asymmetric JWTs are used."""
-    if supabase_url in _jwks_cache:
-        return _jwks_cache[supabase_url]
+def _fetch_supabase_jwks(supabase_url: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Fetch public JWKS keys from Supabase Auth with TTL caching for key rotation."""
+    now = time.monotonic()
+    cached = _jwks_cache.get(supabase_url)
+    if not force_refresh and cached is not None and (now - cached[0]) < JWKS_CACHE_TTL_SEC:
+        return cached[1]
     jwks_url = f"{supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
     resp = httpx.get(jwks_url, timeout=5.0)
     resp.raise_for_status()
     data = resp.json()
-    _jwks_cache[supabase_url] = data
+    _jwks_cache[supabase_url] = (now, data)
     return data
 
 
-def decode_supabase_jwt(token: str, settings: Settings) -> dict[str, Any]:
-    """Verify and decode a Supabase access token using HS256 secret or JWKS."""
-    unverified_header = jwt.get_unverified_header(token)
-    alg = unverified_header.get("alg", "HS256")
+def _find_jwk_and_decode(token: str, jwks: dict[str, Any], kid: str | None, alg: str) -> dict[str, Any] | None:
+    for jwk_data in jwks.get("keys", []):
+        if not kid or jwk_data.get("kid") == kid:
+            kty = jwk_data.get("kty")
+            if kty == "RSA" and alg == "RS256":
+                public_key = jwt.algorithms.RSAAlgorithm.from_jwk(jwk_data)
+            elif kty == "EC" and alg == "ES256":
+                public_key = jwt.algorithms.ECAlgorithm.from_jwk(jwk_data)
+            else:
+                continue
+            return jwt.decode(
+                token,
+                public_key,
+                algorithms=list(ALLOWED_ASYMMETRIC_ALGS),
+                options={"verify_aud": False},
+            )
+    return None
 
-    if alg.startswith("HS"):
+
+def decode_supabase_jwt(token: str, settings: Settings) -> dict[str, Any]:
+    """Verify and decode a Supabase access token using strict HS256 or RS256/ES256 allowlists."""
+    unverified_header = jwt.get_unverified_header(token)
+    alg = str(unverified_header.get("alg") or "").upper()
+
+    if alg in ALLOWED_HS_ALGS:
         if not settings.supabase_jwt_secret:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -50,8 +75,14 @@ def decode_supabase_jwt(token: str, settings: Settings) -> dict[str, Any]:
         return jwt.decode(
             token,
             settings.supabase_jwt_secret,
-            algorithms=[alg],
+            algorithms=list(ALLOWED_HS_ALGS),
             options={"verify_aud": False},
+        )
+
+    if alg not in ALLOWED_ASYMMETRIC_ALGS:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unsupported JWT signing algorithm.",
         )
 
     if not settings.next_public_supabase_url:
@@ -60,37 +91,43 @@ def decode_supabase_jwt(token: str, settings: Settings) -> dict[str, Any]:
             detail="NEXT_PUBLIC_SUPABASE_URL is required to verify asymmetric Supabase tokens.",
         )
 
-    jwks = _fetch_supabase_jwks(settings.next_public_supabase_url)
     kid = unverified_header.get("kid")
-    for jwk_data in jwks.get("keys", []):
-        if not kid or jwk_data.get("kid") == kid:
-            public_key = jwt.algorithms.RSAAlgorithm.from_jwk(jwk_data) if jwk_data.get("kty") == "RSA" else jwt.algorithms.ECAlgorithm.from_jwk(jwk_data)
-            return jwt.decode(
-                token,
-                public_key,
-                algorithms=[alg],
-                options={"verify_aud": False},
-            )
+    jwks = _fetch_supabase_jwks(settings.next_public_supabase_url)
+    decoded = _find_jwk_and_decode(token, jwks, kid, alg)
+    if decoded is not None:
+        return decoded
+
+    # Key rotation: retry once with fresh JWKS if kid wasn't found in cached keys
+    refreshed = _fetch_supabase_jwks(settings.next_public_supabase_url, force_refresh=True)
+    decoded = _find_jwk_and_decode(token, refreshed, kid, alg)
+    if decoded is not None:
+        return decoded
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Signing key not found in JWKS.")
 
 
 def verify_single_owner(user_id: UUID, settings: Settings) -> None:
-    """Enforce single-owner isolation against OWNER_USER_ID if configured."""
+    """Enforce single-owner isolation; fail closed in production when OWNER_USER_ID is unset."""
     configured_owner = settings.owner_user_id.strip()
-    if configured_owner:
-        try:
-            expected_uuid = UUID(configured_owner)
-        except ValueError as exc:
+    if not configured_owner:
+        if settings.app_env == "production":
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Configured OWNER_USER_ID is not a valid UUID.",
-            ) from exc
-        if user_id != expected_uuid:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: this studio is locked to a single authorized owner.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OWNER_USER_ID must be configured in production before accessing the studio.",
             )
+        return
+    try:
+        expected_uuid = UUID(configured_owner)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Configured OWNER_USER_ID is not a valid UUID.",
+        ) from exc
+    if user_id != expected_uuid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this studio is locked to a single authorized owner.",
+        )
 
 
 async def get_current_owner(

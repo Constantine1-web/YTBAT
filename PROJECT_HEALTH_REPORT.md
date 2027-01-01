@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Historical Snapshot (d3dadb7):** This audit reflects an earlier commit and is superseded by later upgrades (including Epic 1 hardening). Run GET /openapi.json and review ARCHITECTURE.md, DATABASE.md, and BILLING.md for current live state.
+
 # Project Health Report (`PROJECT_HEALTH_REPORT.md`)
 
 **Project:** YouTube Automation Studio (`YTBAT`)  

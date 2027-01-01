@@ -1,10 +1,25 @@
 import type { Metadata } from "next";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { StudioShell } from "@/components/layout/StudioShell";
 
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-jetbrains-mono",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "YTBAT Studio — AI Shorts & Vox-Style Production",
-  description: "Autonomous 9:16 Vox-style investigative explainers and YouTube Shorts production studio with human-supervised publishing.",
+  title: "YTBAT Studio — AI Video Production Operating System",
+  description: "Autonomous YouTube Shorts and multi-format AI production studio with human-supervised publishing.",
 };
 
 export default function RootLayout({
@@ -13,15 +28,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-          rel="stylesheet"
-        />
-      </head>
+    <html lang="en" className={`dark ${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="antialiased bg-studio-bg text-studio-text font-sans selection:bg-studio-accent/25 selection:text-studio-text">
         <StudioShell>{children}</StudioShell>
       </body>

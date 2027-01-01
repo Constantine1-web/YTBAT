@@ -8,6 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
+from app.core.rate_limit import rate_limit_owner
+from app.workers.autopilot_scheduler import AutopilotScheduleUpdate
 from app.db.models import (
     AuditLog,
     ChannelProfile,
@@ -201,7 +203,7 @@ def get_autopilot_inbox(
     }
 
 
-@router.post("/pitch", status_code=status.HTTP_201_CREATED)
+@router.post("/pitch", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_owner("autopilot_pitch", 12, 60))])
 def pitch_next_short(
     payload: AutopilotPitchRequest | None = None,
     owner: AuthenticatedOwner = Depends(get_current_owner),
@@ -323,7 +325,7 @@ def get_autopilot_schedule_settings(
 
 @router.put("/schedule")
 def update_autopilot_schedule_settings(
-    payload: dict[str, Any],
+    payload: AutopilotScheduleUpdate,
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -334,7 +336,8 @@ def update_autopilot_schedule_settings(
         save_autopilot_schedule,
     )
 
-    merged = {**get_autopilot_schedule(db, owner.user_id), **payload}
+    updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+    merged = {**get_autopilot_schedule(db, owner.user_id), **updates}
     cfg = AutopilotScheduleConfig(**merged)
     saved = save_autopilot_schedule(db, owner.user_id, cfg)
     return saved

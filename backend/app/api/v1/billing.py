@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
+from app.core.rate_limit import rate_limit_owner
 from app.cost.engine import CostEngine
 from app.cost.pricing import ensure_default_pricing_seeded, is_pricing_stale
 from app.db.models import ProviderPricing, UsageLedger
@@ -201,20 +202,22 @@ def get_usage_dashboard(
 @router.get("/llm-pool")
 def read_llm_pool_status(
     _owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
 ) -> dict:
     """Inspect active free-tier LLM rotation models, per-model cooldown state, and secondary failover readiness."""
-    return get_llm_pool_status()
+    return get_llm_pool_status(db=db)
 
 
 @router.post("/llm-pool/reset-cooldowns")
 def reset_llm_cooldowns(
     _owner: AuthenticatedOwner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
 ) -> dict:
-    """Clear in-memory model quota cooldowns so all configured free models can be retried."""
+    """Clear shared DB and in-memory model quota cooldowns across backend and worker processes."""
     from app.providers.gemini_llm import clear_model_cooldowns
 
-    clear_model_cooldowns()
-    return {"reset": True, "pool": get_llm_pool_status()}
+    clear_model_cooldowns(db=db)
+    return {"reset": True, "pool": get_llm_pool_status(db=db)}
 
 
 class CloudflareConfigRequest(BaseModel):
@@ -428,7 +431,7 @@ def configure_elevenlabs_key(
     return {"status": "configured", "detail": "ElevenLabs API key encrypted and saved ($0 free tier ready)."}
 
 
-@router.post("/voice-preview")
+@router.post("/voice-preview", dependencies=[Depends(rate_limit_owner("voice_preview", 15, 60))])
 def preview_voice_sample(
     payload: VoicePreviewRequest,
     owner: AuthenticatedOwner = Depends(get_current_owner),

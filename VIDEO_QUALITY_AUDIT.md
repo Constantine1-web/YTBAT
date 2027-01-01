@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Historical Snapshot (d3dadb7):** This audit reflects an earlier commit and is superseded by later upgrades (including Epic 1 hardening). Run GET /openapi.json and review ARCHITECTURE.md, DATABASE.md, and BILLING.md for current live state.
+
 # Production & Video Quality Audit (`VIDEO_QUALITY_AUDIT.md`)
 
 **Audit Date:** 2026-12-24  

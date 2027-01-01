@@ -355,13 +355,19 @@ export function ContextInspector({
                     </Button>
                   </div>
 
-                  {sceneCandidates.length > 0 && (
+                    {sceneCandidates.length === 0 && (
+                      <p className="text-[10px] text-studio-subtle leading-relaxed">
+                        Original AI zero-stock mode is active — external stock search returns empty by design. Use{" "}
+                        <strong className="text-studio-text font-medium">Regenerate Original Visual</strong> or upload your own clip above.
+                      </p>
+                    )}
+
+                    {sceneCandidates.length > 0 && (
                     <div className="grid grid-cols-2 gap-2">
                       {sceneCandidates.slice(0, 6).map((cand, idx) => (
                         <div key={idx} className="studio-subcard overflow-hidden flex flex-col">
                           <div className="h-20 bg-studio-bg overflow-hidden">
                             {cand.preview_url || cand.thumb_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
                               <img
                                 src={cand.preview_url || cand.thumb_url}
                                 alt={cand.title || `Alternative ${idx + 1}`}

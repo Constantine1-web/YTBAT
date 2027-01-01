@@ -61,6 +61,7 @@ class PreflightEstimate:
     credit_bucket: str
     is_estimated: bool
     within_free_allowance: bool
+    pricing_found: bool = True
 
 
 class CostEngine:
@@ -195,6 +196,7 @@ class CostEngine:
                 credit_bucket="paid_api",
                 is_estimated=True,
                 within_free_allowance=False,
+                pricing_found=False,
             )
 
         used_this_month = self.get_monthly_units_for_provider(owner_user_id, provider, model, operation_type)
@@ -295,6 +297,8 @@ class CostEngine:
         if operation_type == "voice_narration" and not budget.tts_enabled:
             raise PaidIntegrationDisabledError("google_cloud_tts")
 
+        if not estimate.pricing_found and not estimate.within_free_allowance and not budget.allow_paid_api_calls:
+            raise PaidIntegrationDisabledError(f"unpriced_model:{provider}/{model}")
         if estimate.estimated_cost_usd > 0 and not budget.allow_paid_api_calls:
             raise PaidIntegrationDisabledError("allow_paid_api_calls")
 

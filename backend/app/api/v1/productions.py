@@ -1096,8 +1096,19 @@ async def upload_custom_scene_clip(
     if scene is None:
         raise HTTPException(status_code=404, detail="Scene not found.")
 
-    raw = await file.read()
-    if not raw or len(raw) > 52_428_800:
+    chunks: list[bytes] = []
+    total = 0
+    max_bytes = 52_428_800
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded scene clip exceeds the 50 MB safety limit.")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if not raw:
         raise HTTPException(status_code=400, detail="Uploaded scene clip must be non-empty and under 50 MB.")
 
     mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
@@ -1105,21 +1116,30 @@ async def upload_custom_scene_clip(
     is_video = mime.startswith("video/") or fname_low.endswith((".mp4", ".webm", ".mov"))
     is_image = mime.startswith("image/") or fname_low.endswith((".png", ".jpg", ".jpeg", ".webp"))
     if not (is_video or is_image):
-        raise HTTPException(status_code=400, detail="Supported formats: MP4/WebM video or PNG/JPG/WebP image.")
+        raise HTTPException(status_code=400, detail="Supported formats: MP4/WebM/MOV video or PNG/JPG/WebP image.")
 
-    width, height = 1080, 1920
+    # Verify binary magic bytes match declared media type
     if is_image:
+        is_png = raw.startswith(b"\x89PNG\r\n\x1a\n")
+        is_jpeg = raw.startswith(b"\xff\xd8\xff")
+        is_webp = len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+        if not (is_png or is_jpeg or is_webp):
+            raise HTTPException(status_code=400, detail="File contents do not match a valid PNG, JPEG, or WebP image.")
         with tempfile.NamedTemporaryFile(suffix=".img", delete=True) as tf:
             tf.write(raw)
             tf.flush()
             dims = _probe_image_dimensions_from_bytes(Path(tf.name))
-            if dims:
-                width, height = dims
-        ext = "png" if ("png" in mime or fname_low.endswith(".png")) else ("webp" if "webp" in mime else "jpg")
+            width, height = dims if dims else (1080, 1920)
+        ext = "png" if is_png else ("webp" if is_webp else "jpg")
         norm_mime = f"image/{'jpeg' if ext == 'jpg' else ext}"
         asset_type = "scene_image"
     else:
-        ext = "webm" if ("webm" in mime or fname_low.endswith(".webm")) else "mp4"
+        is_mp4_or_mov = len(raw) >= 12 and raw[4:8] == b"ftyp"
+        is_webm = raw.startswith(b"\x1a\x45\xdf\xa3")
+        if not (is_mp4_or_mov or is_webm):
+            raise HTTPException(status_code=400, detail="File contents do not match a valid MP4, MOV, or WebM video.")
+        width, height = 1080, 1920
+        ext = "webm" if is_webm else "mp4"
         norm_mime = f"video/{ext}"
         asset_type = "stock_video"
 

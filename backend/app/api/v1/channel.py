@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
+from app.core.rate_limit import rate_limit_owner
 from app.db.models import AuditLog, ChannelProfile, ContentIdea
 from app.db.session import get_db
 from app.youtube.analyzer import default_niche_presets, get_latest_channel_analysis
@@ -35,9 +36,9 @@ class ChannelUpsertRequest(BaseModel):
     )
     default_voice_profile: dict[str, Any] = Field(
         default_factory=lambda: {
-            "provider": "google_cloud_tts",
-            "voice_name": "en-US-Neural2-J",
-            "speaking_rate": 1.02,
+            "provider": "kokoro_tts",
+            "voice_name": "am_michael",
+            "speaking_rate": 1.0,
             "pitch": 0.0,
         }
     )
@@ -136,7 +137,7 @@ class NicheAnalyzeRequest(BaseModel):
     use_mock: bool = False
 
 
-@router.post("/analyze-niche")
+@router.post("/analyze-niche", dependencies=[Depends(rate_limit_owner("analyze_niche", 15, 60))])
 def analyze_channel_niche(
     payload: NicheAnalyzeRequest,
     owner: AuthenticatedOwner = Depends(get_current_owner),

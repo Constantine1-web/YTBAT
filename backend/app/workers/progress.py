@@ -5,17 +5,17 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-# Ordered pipeline stages with calibrated baseline budgets (seconds)
+# Ordered pipeline stages with Docker-calibrated baseline budgets (seconds)
 PIPELINE_STAGE_ORDER: tuple[tuple[str, str, int], ...] = (
     ("IDEA_CREATED", "Picking Topic", 5),
-    ("RESEARCHING", "Researching Facts", 12),
-    ("EDITORIAL_EVALUATION", "Checking Originality", 6),
-    ("SCRIPT_DEVELOPMENT", "Writing Script", 10),
-    ("STORYBOARD_GENERATION", "Planning Storyboard & Cuts", 10),
-    ("MEDIA_GENERATION", "Generating Visuals", 35),
-    ("AUDIO_PRODUCTION", "Voiceover, Music & Captions", 16),
-    ("VIDEO_EDITING", "Editing, Effects & Render", 22),
-    ("QUALITY_ASSURANCE", "QA & Policy Check", 5),
+    ("RESEARCHING", "Researching Facts", 15),
+    ("EDITORIAL_EVALUATION", "Checking Originality", 10),
+    ("SCRIPT_DEVELOPMENT", "Writing Script", 18),
+    ("STORYBOARD_GENERATION", "Planning Storyboard & Cuts", 18),
+    ("MEDIA_GENERATION", "Generating Visuals", 220),
+    ("AUDIO_PRODUCTION", "Voiceover, Music & Captions", 160),
+    ("VIDEO_EDITING", "Editing, Effects & Render", 180),
+    ("QUALITY_ASSURANCE", "QA & Policy Check", 8),
 )
 
 STAGE_INDEX_MAP: dict[str, int] = {key: idx for idx, (key, _, _) in enumerate(PIPELINE_STAGE_ORDER)}
@@ -67,7 +67,7 @@ def format_eta_seconds(seconds: int) -> str:
 
 def _stage_budget(stage_key: str, total_scenes: int) -> int:
     if stage_key == "MEDIA_GENERATION" and total_scenes > 0:
-        return max(18, total_scenes * 10)
+        return max(40, total_scenes * 25)
     for key, _, est in PIPELINE_STAGE_ORDER:
         if key == stage_key:
             return est
@@ -239,7 +239,7 @@ def compute_pipeline_progress(
     if cur_key == "MEDIA_GENERATION" and total_scenes > 0:
         scene_fraction = min(1.0, completed_scenes / float(total_scenes))
         stage_fraction = max(scene_fraction, min(0.92, time_fraction))
-        cur_remaining = max(3, int(round((total_scenes - completed_scenes) * 10))) if completed_scenes < total_scenes else 3
+        cur_remaining = max(5, int(round((total_scenes - completed_scenes) * 25))) if completed_scenes < total_scenes else 5
     else:
         stage_fraction = time_fraction
         cur_remaining = max(3, int(round(cur_budget - stage_elapsed_sec)))

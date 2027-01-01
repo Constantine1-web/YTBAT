@@ -52,7 +52,7 @@ def test_compute_pipeline_progress_states_and_scene_ratio():
     prog_media = compute_pipeline_progress(p_media, scenes=scenes, now=now)
     assert prog_media["is_active"] is True
     assert prog_media["scene_progress"] == {"completed": 3, "total": 6}
-    assert 40 <= prog_media["percent"] <= 75
+    assert 20 <= prog_media["percent"] <= 45
     assert prog_media["estimated_remaining_sec"] >= 30
     assert prog_media["current_stage_key"] == "MEDIA_GENERATION"
 

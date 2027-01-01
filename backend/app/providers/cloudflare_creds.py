@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -12,6 +13,8 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.models import AuditLog, OAuthCredential
+
+logger = logging.getLogger("ytbat.cloudflare_creds")
 
 PROVIDER_CF_AI = "cloudflare_ai"
 
@@ -56,8 +59,12 @@ def get_cloudflare_credentials(
             for k in ("r2_access_key_id", "r2_secret_access_key", "r2_bucket_name", "r2_public_base_url"):
                 if str(data.get(k) or "").strip():
                     result[k] = str(data[k]).strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(
+            "Failed to decrypt stored Cloudflare credentials for owner %s (%s); falling back to environment.",
+            owner_user_id,
+            type(exc).__name__,
+        )
     return result
 
 

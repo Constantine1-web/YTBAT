@@ -53,6 +53,14 @@ def test_edge_tts_voice_mapping_and_zero_cost_audio_worker(db_session, seeded_ch
     voice_provider = get_voice_provider(settings=cfg, use_mock=False)
     assert isinstance(voice_provider, EdgeTTSProvider)
 
+    seeded_channel.default_voice_profile = {
+        "provider": "google_cloud_tts",
+        "voice_name": "en-US-Neural2-J",
+        "speaking_rate": 1.02,
+        "pitch": 0.0,
+    }
+    db_session.commit()
+
     prod = Production(
         owner_user_id=OWNER_ID,
         channel_id=seeded_channel.id,

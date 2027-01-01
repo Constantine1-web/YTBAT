@@ -12,8 +12,8 @@ const STUDIO_PILLARS = [
   {
     step: "01",
     icon: Box,
-    title: "Voxel Scene Generation",
-    desc: "Script-driven 3D isometric voxel art prompts framed for 9:16 mobile.",
+    title: "Original Animated Scenes",
+    desc: "Script-driven 3-layer animated scenes matching your niche style (Vox, Kurzgesagt, documentary & more).",
   },
   {
     step: "02",
@@ -157,13 +157,13 @@ export default function LoginPage() {
           <div className="space-y-4">
             <div className="inline-flex items-center gap-2 rounded-full border border-studio-accent/35 bg-studio-accent/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.1em] text-studio-accent">
               <Clapperboard className="h-3.5 w-3.5" />
-              <span>YTBAT // 2.0 Voxel &amp; Shorts Studio</span>
+              <span>YTBAT // AI Video Production Studio</span>
             </div>
             <h1 className="text-[28px] sm:text-[34px] font-display font-bold tracking-tight text-studio-text leading-[1.12]">
-              Turn scripts into animated 9:16 Shorts automatically.
+              Turn ideas into animated YouTube videos automatically.
             </h1>
             <p className="text-[14px] text-studio-muted leading-relaxed max-w-xl">
-              Built for solo creators: research facts, generate voxel-style or documentary scenes, animate in FFmpeg with captions and SFX, and publish safely through a two-stage YouTube gate.
+              Built for solo creators: research verified facts, generate original style-matched motion graphics with Kokoro-82M neural narration, captions and SFX, and publish safely through a two-stage YouTube gate.
             </p>
           </div>
 

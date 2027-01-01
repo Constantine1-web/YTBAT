@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import AuthenticatedOwner, get_current_owner
+from app.core.rate_limit import rate_limit_owner
 from app.db.models import OAuthCredential, YouTubeUpload
 from app.db.session import get_db
 from app.queue.postgres_queue import PostgresJobQueue
@@ -77,7 +78,7 @@ def get_youtube_connection(
     }
 
 
-@router.get("/oauth/start")
+@router.get("/oauth/start", dependencies=[Depends(rate_limit_owner("youtube_oauth_start", 10, 60))])
 def start_youtube_oauth(
     owner: AuthenticatedOwner = Depends(get_current_owner),
     db: Session = Depends(get_db),

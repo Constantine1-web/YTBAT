@@ -83,10 +83,12 @@ def test_caption_and_music_library_api_endpoints(client, owner_headers, db_sessi
     assert rebuild_resp.status_code == 200
     assert rebuild_resp.json()["state"] == "VIDEO_EDITING"
 
+    from app.providers.mocks import build_silent_wav
+
     music_resp = client.post(
         "/api/v1/assets/music-library",
         headers=owner_headers,
-        files={"file": ("ambient.wav", b"RIFF0000WAVEfmt ", "audio/wav")},
+        files={"file": ("ambient.wav", build_silent_wav(duration_sec=0.5), "audio/wav")},
         data={
             "source_type": "youtube_audio_library",
             "license_name": "YouTube Audio Library Free License",

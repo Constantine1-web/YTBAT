@@ -48,8 +48,8 @@ const GUIDES: GuideSection[] = [
     steps: [
       "FREE MODE ACTIVE means the monthly spend cap is $0.00 and Paid API calls are disabled.",
       "Text research, scripting, and storyboarding rotate across available free-tier Gemini models automatically. If one hits a temporary rate limit, the pool switches to the next ready model.",
-      "Voice narration uses free neural Edge TTS voices (Andrew, Brian, Ava, Emma, Christopher, and more) with preserved punctuation pauses.",
-      "Visual sourcing uses commercial-safe Openverse/stock pools with automatic visual-to-narration match scoring. Editorial fallback cards are clearly labeled so you can swap them in Production Studio.",
+      "Voice narration defaults to unlimited local Kokoro-82M Studio Neural voices (Michael, Fenrir, Heart, George, and more) with automatic punctuation pacing and Edge Neural fallback.",
+      "Visuals are produced in 100% original zero-stock mode using 3-layer animated motion graphics matching your niche style (Vox, Kurzgesagt, editorial documentary, and more). You can also swap any scene with custom uploads or regenerate it in Production Studio.",
     ],
     link: { href: "/settings", label: "Open Studio Settings" },
   },

@@ -1,11 +1,14 @@
 """Health check and system readiness endpoints."""
 
 from datetime import datetime, timezone
+import logging
 import shutil
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger("ytbat.health")
 
 from app.config import Settings, get_settings
 from app.core.auth import AuthenticatedOwner, get_current_owner
@@ -26,7 +29,8 @@ def health_check(
     try:
         db.execute(text("SELECT 1"))
     except Exception as exc:
-        db_status = f"error: {exc}"
+        logger.warning("Health check database probe failed: %s", type(exc).__name__)
+        db_status = "error: database unavailable"
 
     return HealthResponse(
         status="ok" if db_status == "ok" else "degraded",

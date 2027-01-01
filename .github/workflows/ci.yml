@@ -62,8 +62,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run frontend status & helper tests
+        run: node --test tests/status.test.mjs
+
       - name: TypeScript typecheck
         run: npx tsc --noEmit
+
+      - name: ESLint check
+        run: npm run lint
 
       - name: Production Next.js build
         env:
