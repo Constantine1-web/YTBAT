@@ -388,15 +388,27 @@ class ChannelAlgorithmAdvisor:
                 total_comments_scanned += len(fetched_texts)
                 comments_by_video.append({**v, "top_comments": fetched_texts})
 
-        llm = get_llm_provider(use_mock=self.use_mock)
-        CostEngine(self.db).check_preflight_budget(
+        from app.cost.hooks import ProviderCostHooks
+
+        llm_hooks = ProviderCostHooks(
+            db=self.db,
             owner_user_id=owner_user_id,
-            provider=llm.provider_name,
-            model=llm.model_name,
             operation_type="text_generation",
             expected_units=1.6,
-            is_mock=llm.is_mock,
+            scope="sequel_mining",
+            is_mock=self.use_mock,
+            record_ledger=True,
         )
+        llm = get_llm_provider(use_mock=self.use_mock, cost_hooks=llm_hooks)
+        if llm.is_mock:
+            CostEngine(self.db).check_preflight_budget(
+                owner_user_id=owner_user_id,
+                provider=llm.provider_name,
+                model=llm.model_name,
+                operation_type="text_generation",
+                expected_units=1.6,
+                is_mock=True,
+            )
 
         run = AgentRun(
             owner_user_id=owner_user_id,

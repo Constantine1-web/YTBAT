@@ -60,15 +60,30 @@ class ContentDirectorWorker:
         except Exception:
             live_trends = []
 
-        llm = get_llm_provider(use_mock=self.use_mock)
+        from app.cost.hooks import ProviderCostHooks
+
         cost_engine = CostEngine(self.db)
-        estimate = cost_engine.check_preflight_budget(
+        llm_hooks = ProviderCostHooks(
+            db=self.db,
             owner_user_id=owner_user_id,
-            provider=llm.provider_name,
-            model=llm.model_name,
             operation_type="text_generation",
             expected_units=1.5,
-            is_mock=llm.is_mock,
+            scope="content_director",
+            is_mock=self.use_mock,
+            record_ledger=True,
+        )
+        llm = get_llm_provider(use_mock=self.use_mock, cost_hooks=llm_hooks)
+        estimate = (
+            cost_engine.check_preflight_budget(
+                owner_user_id=owner_user_id,
+                provider=llm.provider_name,
+                model=llm.model_name,
+                operation_type="text_generation",
+                expected_units=1.5,
+                is_mock=True,
+            )
+            if llm.is_mock
+            else None
         )
 
         run = AgentRun(
@@ -160,17 +175,18 @@ class ContentDirectorWorker:
                 created.append(idea)
 
             total_k_tokens = max(0.1, (result.input_tokens + result.output_tokens) / 1000.0)
-            cost_engine.record_usage(
-                owner_user_id=owner_user_id,
-                provider=llm.provider_name,
-                model=llm.model_name,
-                operation_type="text_generation",
-                usage_units=total_k_tokens,
-                unit_type="1k_tokens",
-                estimated_cost_usd=estimate.estimated_cost_usd,
-                credit_bucket=estimate.credit_bucket,
-                is_estimated=True,
-            )
+            if llm.is_mock and estimate is not None:
+                cost_engine.record_usage(
+                    owner_user_id=owner_user_id,
+                    provider=llm.provider_name,
+                    model=llm.model_name,
+                    operation_type="text_generation",
+                    usage_units=total_k_tokens,
+                    unit_type="1k_tokens",
+                    estimated_cost_usd=estimate.estimated_cost_usd,
+                    credit_bucket=estimate.credit_bucket,
+                    is_estimated=True,
+                )
 
             run.status = "completed"
             run.output_summary = {

@@ -125,10 +125,34 @@ class VideoGenerationWorker:
 
             alignment: dict | None = None
             if use_original_ai:
+                from app.cost.hooks import ProviderCostHooks
                 from app.providers.cloudflare_creds import get_cloudflare_credentials
                 from app.providers.free_media import derive_viewer_card_headline
                 from app.providers.original_visuals import OriginalVisualGenerator
                 from app.workers.visual_matcher import evaluate_clip_narration_alignment, extract_keyframe_bytes
+
+                # Pre-flight original visual generation BEFORE invoking any external API/LLM
+                preflight_provider = "procedural_vox_svg" if self.use_mock else "gemini_vox_svg"
+                preflight_model = "procedural-motion-v2" if self.use_mock else "gemini-animated-motion-v2"
+                cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=preflight_provider,
+                    model=preflight_model,
+                    operation_type="image_generation",
+                    expected_units=1,
+                    production_id=production.id,
+                    is_mock=self.use_mock,
+                )
+                svg_llm_hooks = ProviderCostHooks(
+                    db=self.db,
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    operation_type="text_generation",
+                    expected_units=2.0,
+                    scope=f"svg_scene_{scene.scene_number}",
+                    is_mock=self.use_mock,
+                    record_ledger=True,
+                )
 
                 cf_creds = get_cloudflare_credentials(self.db, production.owner_user_id, self.settings)
                 orig_gen = OriginalVisualGenerator(
@@ -136,6 +160,7 @@ class VideoGenerationWorker:
                     use_mock=self.use_mock,
                     cloudflare_account_id=cf_creds["account_id"],
                     cloudflare_api_token=cf_creds["ai_api_token"],
+                    llm_cost_hooks=svg_llm_hooks,
                 )
                 clean_headline = derive_viewer_card_headline(
                     on_screen_text=scene.on_screen_text,
@@ -184,6 +209,9 @@ class VideoGenerationWorker:
                     provider_name=res_orig.provider,
                     settings=self.settings,
                     use_mock=self.use_mock,
+                    db=self.db,
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
                 )
                 if not self.use_mock and not alignment.get("aligned", True) and alignment.get("match_score", 100) < 55:
                     reason_hint = str(alignment.get("reason") or "Match the exact spoken line visually.")
@@ -224,6 +252,9 @@ class VideoGenerationWorker:
                         provider_name=alt_orig.provider,
                         settings=self.settings,
                         use_mock=self.use_mock,
+                        db=self.db,
+                        owner_user_id=production.owner_user_id,
+                        production_id=production.id,
                     )
                     if alt_align.get("match_score", 0) >= alignment.get("match_score", 0):
                         res_orig = alt_orig
@@ -298,6 +329,16 @@ class VideoGenerationWorker:
                         if s.title and not s.title.lower().startswith("list of ")
                     ]
 
+                # Pre-flight stock archive fetch BEFORE hitting external archive APIs
+                cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider="ffmpeg_editorial",
+                    model="editorial-card-1080x1920",
+                    operation_type="stock_media",
+                    expected_units=1,
+                    production_id=production.id,
+                    is_mock=False,
+                )
                 free_provider = FreeMediaProvider(settings=self.settings)
                 clean_headline = derive_viewer_card_headline(
                     on_screen_text=scene.on_screen_text,
@@ -327,6 +368,9 @@ class VideoGenerationWorker:
                     provider_name=res_free.provider,
                     settings=self.settings,
                     use_mock=self.use_mock,
+                    db=self.db,
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
                 )
                 # Auto-heal once if Vision detects a mismatched or watermarked image
                 if not alignment.get("aligned", True) and res_free.provider != "ffmpeg_editorial":
@@ -354,6 +398,9 @@ class VideoGenerationWorker:
                             provider_name=alt.provider,
                             settings=self.settings,
                             use_mock=self.use_mock,
+                            db=self.db,
+                            owner_user_id=production.owner_user_id,
+                            production_id=production.id,
                         )
                         if alt_align.get("match_score", 0) > alignment.get("match_score", 0):
                             res_free = alt
@@ -362,7 +409,7 @@ class VideoGenerationWorker:
                     owner_user_id=production.owner_user_id,
                     provider=res_free.provider,
                     model=res_free.model,
-                    operation_type="image_generation",
+                    operation_type="stock_media",
                     expected_units=1,
                     production_id=production.id,
                     is_mock=False,
@@ -745,6 +792,9 @@ class VideoGenerationWorker:
             provider_name=provider_label,
             settings=self.settings,
             use_mock=self.use_mock,
+            db=self.db,
+            owner_user_id=production.owner_user_id,
+            production_id=production.id,
         )
 
         if attribution_required and attribution_text:

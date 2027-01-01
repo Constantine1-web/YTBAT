@@ -852,8 +852,10 @@ def _sanitize_blueprint(raw: dict[str, Any], fallback_niche: str) -> dict[str, A
 class NicheBlueprintAnalyzer:
     """Researches a requested niche & video style online, then builds a reproducible editing, palette, voice & SFX blueprint."""
 
-    def __init__(self, use_mock: bool = False):
+    def __init__(self, use_mock: bool = False, db: Any = None, owner_user_id: Any = None):
         self.use_mock = use_mock
+        self.db = db
+        self.owner_user_id = owner_user_id
 
     def analyze(
         self,
@@ -886,7 +888,23 @@ class NicheBlueprintAnalyzer:
             return _sanitize_blueprint(bp, fallback_niche=niche)
 
         try:
-            llm = get_llm_provider(use_mock=False)
+            cost_hooks = None
+            if self.db is not None and self.owner_user_id is not None:
+                from app.cost.hooks import ProviderCostHooks
+
+                cost_hooks = ProviderCostHooks(
+                    db=self.db,
+                    owner_user_id=self.owner_user_id,
+                    operation_type="text_generation",
+                    expected_units=1.0,
+                    scope="niche_blueprint",
+                    record_ledger=True,
+                )
+            elif not self.use_mock:
+                # Fail safe: never execute an unpreflighted live LLM call without DB cost context
+                logger.info("Niche blueprint live LLM refinement skipped (no DB cost context provided).")
+                return _sanitize_blueprint(bp, fallback_niche=niche)
+            llm = get_llm_provider(use_mock=False, cost_hooks=cost_hooks)
             if llm.is_mock:
                 return _sanitize_blueprint(bp, fallback_niche=niche)
             sources_ctx = research_bundle.get("summary_text") or "No external articles retrieved."

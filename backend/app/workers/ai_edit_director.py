@@ -259,6 +259,9 @@ class AIEditDirectorWorker:
                             provider_name=asset.provider or "",
                             settings=self.settings,
                             use_mock=self.use_mock,
+                            db=self.db,
+                            owner_user_id=production.owner_user_id,
+                            production_id=production.id,
                         )
                         asset.ffprobe_metadata = {**(asset.ffprobe_metadata or {}), "visual_alignment": visual_align}
                 except Exception:
@@ -394,16 +397,29 @@ class AIEditDirectorWorker:
             audio_score = min(audio_score, 82)
         policy_score = max(35, 98 - len(high_flags) * 30 - len(policy_risk["content_flags"] + policy_risk["music_flags"]) * 6)
 
-        llm = get_llm_provider(use_mock=self.use_mock)
-        CostEngine(self.db).check_preflight_budget(
+        from app.cost.hooks import ProviderCostHooks
+
+        llm_hooks = ProviderCostHooks(
+            db=self.db,
             owner_user_id=production.owner_user_id,
-            provider=llm.provider_name,
-            model=llm.model_name,
+            production_id=production.id,
             operation_type="text_generation",
             expected_units=0.8,
-            production_id=production.id,
-            is_mock=llm.is_mock,
+            scope="ai_edit_director",
+            is_mock=self.use_mock,
+            record_ledger=True,
         )
+        llm = get_llm_provider(use_mock=self.use_mock, cost_hooks=llm_hooks)
+        if llm.is_mock:
+            CostEngine(self.db).check_preflight_budget(
+                owner_user_id=production.owner_user_id,
+                provider=llm.provider_name,
+                model=llm.model_name,
+                operation_type="text_generation",
+                expected_units=0.8,
+                production_id=production.id,
+                is_mock=True,
+            )
 
         run = AgentRun(
             owner_user_id=production.owner_user_id,

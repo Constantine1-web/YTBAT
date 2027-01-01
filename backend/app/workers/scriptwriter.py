@@ -83,18 +83,34 @@ class ScriptwriterWorker:
             perf_summary = YouTubeAnalyticsService(self.db).get_channel_performance_summary(production.owner_user_id)
             dna = ChannelAlgorithmAdvisor(self.db, use_mock=self.use_mock).analyze_channel_dna(production.owner_user_id)
 
-            llm = get_llm_provider(use_mock=self.use_mock)
-            run.provider = llm.provider_name
-            run.model = llm.model_name
+            from app.cost.hooks import ProviderCostHooks
+
             cost_engine = CostEngine(self.db)
-            estimate = cost_engine.check_preflight_budget(
+            llm_hooks = ProviderCostHooks(
+                db=self.db,
                 owner_user_id=production.owner_user_id,
-                provider=llm.provider_name,
-                model=llm.model_name,
+                production_id=production.id,
                 operation_type="text_generation",
                 expected_units=1.8,
-                production_id=production.id,
-                is_mock=llm.is_mock,
+                scope="scriptwriter",
+                is_mock=self.use_mock,
+                record_ledger=True,
+            )
+            llm = get_llm_provider(use_mock=self.use_mock, cost_hooks=llm_hooks)
+            run.provider = llm.provider_name
+            run.model = llm.model_name
+            estimate = (
+                cost_engine.check_preflight_budget(
+                    owner_user_id=production.owner_user_id,
+                    provider=llm.provider_name,
+                    model=llm.model_name,
+                    operation_type="text_generation",
+                    expected_units=1.8,
+                    production_id=production.id,
+                    is_mock=True,
+                )
+                if llm.is_mock
+                else None
             )
 
             fmt = get_format_profile(getattr(production, "output_format", "shorts_9x16"))
@@ -259,18 +275,19 @@ class ScriptwriterWorker:
                 idea.brief = updated_brief
 
             usage_k_tokens = max(0.1, (result.input_tokens + result.output_tokens) / 1000.0)
-            cost_engine.record_usage(
-                owner_user_id=production.owner_user_id,
-                production_id=production.id,
-                provider=llm.provider_name,
-                model=llm.model_name,
-                operation_type="text_generation",
-                usage_units=usage_k_tokens,
-                unit_type="1k_tokens",
-                estimated_cost_usd=estimate.estimated_cost_usd,
-                credit_bucket=estimate.credit_bucket,
-                is_estimated=estimate.is_estimated,
-            )
+            if llm.is_mock and estimate is not None:
+                cost_engine.record_usage(
+                    owner_user_id=production.owner_user_id,
+                    production_id=production.id,
+                    provider=llm.provider_name,
+                    model=llm.model_name,
+                    operation_type="text_generation",
+                    usage_units=usage_k_tokens,
+                    unit_type="1k_tokens",
+                    estimated_cost_usd=estimate.estimated_cost_usd,
+                    credit_bucket=estimate.credit_bucket,
+                    is_estimated=estimate.is_estimated,
+                )
 
             run.status = "completed"
             run.completed_at = datetime.now(timezone.utc)

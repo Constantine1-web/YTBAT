@@ -96,6 +96,9 @@ def evaluate_clip_narration_alignment(
     provider_name: str = "",
     settings: Settings | None = None,
     use_mock: bool = False,
+    db: Any = None,
+    owner_user_id: Any = None,
+    production_id: Any = None,
 ) -> dict[str, Any]:
     """Use free-tier Gemini Vision to score whether a visual frame actually fits the narration spoken over it."""
     if provider_name == "ffmpeg_editorial":
@@ -126,6 +129,16 @@ def evaluate_clip_narration_alignment(
             "model_used": "heuristic_skip",
         }
 
+    # CostEngine v2 guard: never execute an unpreflighted direct GenAI call without DB cost context
+    if db is None or owner_user_id is None:
+        return {
+            "match_score": 75,
+            "aligned": True,
+            "has_watermark_or_text_clutter": False,
+            "reason": "Vision check skipped (no DB cost context for preflight reservation).",
+            "model_used": "cost_preflight_skip",
+        }
+
     try:
         client = build_genai_client(cfg)
     except Exception:
@@ -136,6 +149,18 @@ def evaluate_clip_narration_alignment(
             "reason": "Vision client initialization skipped.",
             "model_used": "heuristic_skip",
         }
+
+    from app.cost.hooks import ProviderCostHooks
+
+    vision_hooks = ProviderCostHooks(
+        db=db,
+        owner_user_id=owner_user_id,
+        production_id=production_id,
+        operation_type="text_generation",
+        expected_units=0.6,
+        scope="visual_matcher",
+        record_ledger=True,
+    )
 
     prompt = (
         f"You are inspecting ONE frame selected for a YouTube Short.\n"
@@ -152,7 +177,9 @@ def evaluate_clip_narration_alignment(
     ]
 
     for model_id in candidate_models[:2]:
+        res_id = None
         try:
+            res_id = vision_hooks.preflight("google_gemini", model_id)
             resp = client.models.generate_content(
                 model=model_id,
                 contents=[
@@ -164,6 +191,16 @@ def evaluate_clip_narration_alignment(
                     response_schema=VisualAlignmentOutput,
                     temperature=0.1,
                 ),
+            )
+            usage = getattr(resp, "usage_metadata", None)
+            toks = int(getattr(usage, "prompt_token_count", 0) or 0) + int(
+                getattr(usage, "candidates_token_count", 0) or 0
+            )
+            vision_hooks.settle(
+                res_id,
+                provider="google_gemini",
+                model=model_id,
+                actual_units=round(max(0.01, toks / 1000.0), 4) if toks > 0 else None,
             )
             parsed = _parse_json_lenient(resp.text or "")
             if parsed and "match_score" in parsed:
@@ -178,6 +215,8 @@ def evaluate_clip_narration_alignment(
                     "model_used": model_id,
                 }
         except Exception as exc:
+            if res_id is not None:
+                vision_hooks.release(res_id, reason=f"{type(exc).__name__}:{str(exc)[:120]}")
             logger.debug("Vision check failed on %s: %s", model_id, exc)
             continue
 

@@ -140,7 +140,9 @@ def test_extract_yt_initial_videos_and_style_blueprint_research():
     assert bp["palette_colors"]["accent"].startswith("#")
 
 
-def test_online_style_research_feeds_gemini_style_replication():
+def test_online_style_research_feeds_gemini_style_replication(db_session):
+    from tests.conftest import OWNER_ID
+
     fake_research = {
         "query": "Kurzgesagt",
         "sources": [
@@ -183,7 +185,7 @@ def test_online_style_research_feeds_gemini_style_replication():
         patch.object(VideoStyleResearcher, "research", return_value=fake_research),
         patch("app.workers.niche_blueprint.get_llm_provider", return_value=fake_llm),
     ):
-        bp = NicheBlueprintAnalyzer(use_mock=False).analyze(
+        bp = NicheBlueprintAnalyzer(use_mock=False, db=db_session, owner_user_id=OWNER_ID).analyze(
             niche="Space & Physics",
             reference_style="Kurzgesagt flat vector explainers",
         )

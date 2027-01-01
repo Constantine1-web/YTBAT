@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     owner_user_id: str = ""
     dev_auth_bypass: bool = False
     dev_owner_user_id: str = "00000000-0000-0000-0000-000000000001"
+    trusted_proxy_cidrs: str = ""
 
     # Supabase & PostgreSQL
     next_public_supabase_url: str = ""
@@ -40,6 +41,7 @@ class Settings(BaseSettings):
     # LLM provider ('google_gemini' for AI Studio/Vertex, or 'openai_compat' for Groq/OpenRouter/Ollama)
     llm_provider: Literal["google_gemini", "openai_compat"] = "google_gemini"
     google_api_key: str = ""
+    google_billing_mode: Literal["ai_studio_free", "ai_studio_paid", "vertex_paid"] = "ai_studio_free"
     google_genai_use_vertexai: Literal["auto", "true", "false"] = "false"
     google_cloud_project: str = ""
     google_cloud_location: str = "us-central1"

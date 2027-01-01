@@ -51,11 +51,12 @@ class OpenAICompatLLMProvider:
     provider_name = "openai_compat_free"
     is_mock = False
 
-    def __init__(self, model_name: str | None = None, settings: Settings | None = None):
+    def __init__(self, model_name: str | None = None, settings: Settings | None = None, cost_hooks: Any = None):
         self.settings = settings or get_settings()
         self.base_url = self.settings.openai_compat_base_url.rstrip("/")
         self.api_key = self.settings.openai_compat_api_key.strip()
         self.model_name = model_name or self.settings.openai_compat_model
+        self.cost_hooks = cost_hooks
         if not self.base_url:
             raise RuntimeError("OPENAI_COMPAT_BASE_URL must be configured for openai_compat LLM provider.")
         if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url and "host.docker.internal" not in self.base_url:
@@ -105,6 +106,9 @@ class OpenAICompatLLMProvider:
 
         for candidate_model in self._candidate_models():
             used_model = candidate_model
+            res_id = None
+            if self.cost_hooks is not None:
+                res_id = self.cost_hooks.preflight(self.provider_name, candidate_model)
             payload: dict[str, Any] = {
                 "model": candidate_model,
                 "messages": messages,
@@ -122,6 +126,11 @@ class OpenAICompatLLMProvider:
                 )
                 resp.raise_for_status()
                 body = resp.json()
+                usage = body.get("usage") or {}
+                if self.cost_hooks is not None and res_id is not None:
+                    tot = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
+                    actual_k = round(max(0.01, tot / 1000.0), 4) if tot > 0 else None
+                    self.cost_hooks.settle(res_id, provider=self.provider_name, model=candidate_model, actual_units=actual_k)
                 break
             except Exception as exc:
                 last_exc = exc
@@ -138,9 +147,16 @@ class OpenAICompatLLMProvider:
                         )
                         resp.raise_for_status()
                         body = resp.json()
+                        usage = body.get("usage") or {}
+                        if self.cost_hooks is not None and res_id is not None:
+                            tot = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
+                            actual_k = round(max(0.01, tot / 1000.0), 4) if tot > 0 else None
+                            self.cost_hooks.settle(res_id, provider=self.provider_name, model=candidate_model, actual_units=actual_k)
                         break
                     except Exception as inner_exc:
                         last_exc = inner_exc
+                if self.cost_hooks is not None and res_id is not None:
+                    self.cost_hooks.release(res_id, reason=f"{type(last_exc).__name__}:{str(last_exc)[:120]}")
                 logger.warning("OpenAI-compat model '%s' failed (%s); cascading if fallbacks remain.", candidate_model, exc)
 
         if body is None and last_exc is not None:

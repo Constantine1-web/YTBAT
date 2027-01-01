@@ -723,9 +723,10 @@ class GeminiVoxSVGGenerator:
     provider_name = "gemini_vox_svg"
     model_name = "gemini-animated-motion-v2"
 
-    def __init__(self, settings: Settings | None = None, use_mock: bool = False):
+    def __init__(self, settings: Settings | None = None, use_mock: bool = False, cost_hooks: Any = None):
         self.settings = settings or get_settings()
         self.use_mock = use_mock
+        self.cost_hooks = cost_hooks
 
     def generate(
         self,
@@ -865,7 +866,7 @@ class GeminiVoxSVGGenerator:
 
         from app.providers.factory import get_llm_provider
 
-        llm = get_llm_provider(use_mock=False)
+        llm = get_llm_provider(use_mock=False, cost_hooks=self.cost_hooks)
         variation_note = f"Creative variation #{seed_offset + 1}: use a fresh visual metaphor & composition." if seed_offset > 0 else ""
         hint_note = f"IMPORTANT CORRECTION: {corrective_hint}" if corrective_hint else ""
         safe_bounds_txt = "x=160..1760, y=140..880" if is_wide else "x=90..990, y=390..1420"
@@ -1094,10 +1095,11 @@ class OriginalVisualGenerator:
         use_mock: bool = False,
         cloudflare_account_id: str = "",
         cloudflare_api_token: str = "",
+        llm_cost_hooks: Any = None,
     ):
         self.settings = settings or get_settings()
         self.use_mock = use_mock
-        self.svg_gen = GeminiVoxSVGGenerator(settings=self.settings, use_mock=use_mock)
+        self.svg_gen = GeminiVoxSVGGenerator(settings=self.settings, use_mock=use_mock, cost_hooks=llm_cost_hooks)
         self.cf_gen = CloudflareFluxGenerator(
             settings=self.settings,
             account_id_override=cloudflare_account_id,

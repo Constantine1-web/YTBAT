@@ -75,7 +75,7 @@ class ResilientLLMProvider:
 
 def get_llm_pool_status(settings: Settings | None = None, db: Any = None) -> dict[str, Any]:
     """Return non-secret telemetry describing active free-tier LLM rotation and cross-provider failover."""
-    from app.providers.gemini_llm import get_model_cooldown_status
+    from app.providers.gemini_llm import get_cooldown_sync_metadata, get_model_cooldown_status
 
     cfg = settings or get_settings()
     gemini_candidates = [cfg.gemini_text_model] + [
@@ -92,11 +92,20 @@ def get_llm_pool_status(settings: Settings | None = None, db: Any = None) -> dic
     has_compat = _has_openai_compat_configured(cfg)
 
     gemini_statuses = get_model_cooldown_status(gemini_candidates, api_key=cfg.google_api_key, db=db)
+    sync_meta = get_cooldown_sync_metadata()
+    google_mode = (
+        "vertex_paid"
+        if str(cfg.google_genai_use_vertexai).lower() == "true"
+        else str(getattr(cfg, "google_billing_mode", "ai_studio_free")).lower()
+    )
     return {
         "primary_provider": cfg.llm_provider,
         "auto_failover_enabled": bool(getattr(cfg, "llm_auto_failover", True)),
         "google_ai_studio_configured": has_google,
-        "google_free_tier_mode": str(cfg.google_genai_use_vertexai).lower() != "true",
+        "google_billing_mode": google_mode,
+        "google_free_tier_mode": google_mode == "ai_studio_free",
+        "cooldown_sync_status": sync_meta["cooldown_sync_status"],
+        "last_synced_at": sync_meta["last_synced_at"],
         "gemini_models": gemini_statuses,
         "available_gemini_count": sum(1 for item in gemini_statuses if item["status"] == "available"),
         "secondary_openai_compat_configured": has_compat,
@@ -105,7 +114,12 @@ def get_llm_pool_status(settings: Settings | None = None, db: Any = None) -> dic
     }
 
 
-def get_llm_provider(model_name: str | None = None, settings: Settings | None = None, use_mock: bool = False) -> LLMProvider:
+def get_llm_provider(
+    model_name: str | None = None,
+    settings: Settings | None = None,
+    use_mock: bool = False,
+    cost_hooks: Any = None,
+) -> LLMProvider:
     if use_mock:
         return MockLLMProvider()
     cfg = settings or get_settings()
@@ -114,27 +128,27 @@ def get_llm_provider(model_name: str | None = None, settings: Settings | None = 
     if cfg.llm_provider == "openai_compat":
         from app.providers.openai_compat_llm import OpenAICompatLLMProvider
 
-        primary = OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
+        primary = OpenAICompatLLMProvider(model_name=model_name, settings=cfg, cost_hooks=cost_hooks)
         if auto_failover and cfg.google_api_key:
             from app.providers.gemini_llm import GeminiLLMProvider
 
-            return ResilientLLMProvider([primary, GeminiLLMProvider(settings=cfg)])
+            return ResilientLLMProvider([primary, GeminiLLMProvider(settings=cfg, cost_hooks=cost_hooks)])
         return primary
 
     if not cfg.google_api_key:
         if auto_failover and _has_openai_compat_configured(cfg):
             from app.providers.openai_compat_llm import OpenAICompatLLMProvider
 
-            return OpenAICompatLLMProvider(model_name=model_name, settings=cfg)
+            return OpenAICompatLLMProvider(model_name=model_name, settings=cfg, cost_hooks=cost_hooks)
         raise PaidIntegrationDisabledError("google_gemini (GOOGLE_API_KEY is not configured)")
 
     from app.providers.gemini_llm import GeminiLLMProvider
 
-    primary_gemini = GeminiLLMProvider(model_name=model_name, settings=cfg)
+    primary_gemini = GeminiLLMProvider(model_name=model_name, settings=cfg, cost_hooks=cost_hooks)
     if auto_failover and _has_openai_compat_configured(cfg):
         from app.providers.openai_compat_llm import OpenAICompatLLMProvider
 
-        return ResilientLLMProvider([primary_gemini, OpenAICompatLLMProvider(settings=cfg)])
+        return ResilientLLMProvider([primary_gemini, OpenAICompatLLMProvider(settings=cfg, cost_hooks=cost_hooks)])
     return primary_gemini
 
 
@@ -183,10 +197,11 @@ class ResilientVoiceProvider:
 
     is_mock = False
 
-    def __init__(self, providers: list[VoiceProvider]):
+    def __init__(self, providers: list[VoiceProvider], cost_hooks: Any = None):
         if not providers:
             raise ValueError("ResilientVoiceProvider requires at least one VoiceProvider.")
         self.providers = providers
+        self.cost_hooks = cost_hooks
         self.provider_name = providers[0].provider_name
         self.model_name = providers[0].model_name
 
@@ -199,6 +214,9 @@ class ResilientVoiceProvider:
     ):
         last_exc: Exception | None = None
         for idx, prov in enumerate(self.providers):
+            res_id = None
+            if self.cost_hooks is not None:
+                res_id = self.cost_hooks.preflight(prov.provider_name, prov.model_name)
             try:
                 res = prov.synthesize(
                     text=text,
@@ -208,9 +226,19 @@ class ResilientVoiceProvider:
                 )
                 self.provider_name = res.provider or prov.provider_name
                 self.model_name = res.model or prov.model_name
+                if self.cost_hooks is not None and res_id is not None:
+                    self.cost_hooks.settle(
+                        res_id,
+                        provider=self.provider_name,
+                        model=self.model_name,
+                        actual_units=len(text),
+                        metadata={"voice_name": voice_name},
+                    )
                 return res
             except Exception as exc:
                 last_exc = exc
+                if self.cost_hooks is not None and res_id is not None:
+                    self.cost_hooks.release(res_id, reason=f"{type(exc).__name__}:{str(exc)[:120]}")
                 if idx < len(self.providers) - 1:
                     logger.warning(
                         "Voice provider '%s' failed (%s); falling back to '%s'.",
@@ -229,6 +257,7 @@ def get_voice_provider(
     provider_override: str | None = None,
     db: Any = None,
     owner_user_id: Any = None,
+    cost_hooks: Any = None,
 ) -> VoiceProvider:
     if use_mock:
         return MockVoiceProvider()
@@ -300,9 +329,9 @@ def get_voice_provider(
         _add_edge()
 
     if len(chain) == 1:
-        return chain[0]
+        return chain[0] if cost_hooks is None else ResilientVoiceProvider(chain, cost_hooks=cost_hooks)
     if len(chain) > 1:
-        return ResilientVoiceProvider(chain)
+        return ResilientVoiceProvider(chain, cost_hooks=cost_hooks)
 
     tts_enabled = cfg.google_cloud_tts_enabled if tts_enabled_override is None else tts_enabled_override
     if not tts_enabled:

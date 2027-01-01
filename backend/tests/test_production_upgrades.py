@@ -292,10 +292,10 @@ def test_analytics_feedback_loop_and_strict_schema_forwarding(db_session, seeded
             captured.append((prompt, response_schema))
             return real_mock.generate(prompt, system_instruction, response_schema)
 
-    monkeypatch.setattr("app.workers.content_director.get_llm_provider", lambda use_mock=False: SpyLLMProvider())
-    monkeypatch.setattr("app.workers.editorial_worker.get_llm_provider", lambda use_mock=False: SpyLLMProvider())
-    monkeypatch.setattr("app.workers.scriptwriter.get_llm_provider", lambda use_mock=False: SpyLLMProvider())
-    monkeypatch.setattr("app.workers.visual_director.get_llm_provider", lambda use_mock=False: SpyLLMProvider())
+    monkeypatch.setattr("app.workers.content_director.get_llm_provider", lambda use_mock=False, **_kw: SpyLLMProvider())
+    monkeypatch.setattr("app.workers.editorial_worker.get_llm_provider", lambda use_mock=False, **_kw: SpyLLMProvider())
+    monkeypatch.setattr("app.workers.scriptwriter.get_llm_provider", lambda use_mock=False, **_kw: SpyLLMProvider())
+    monkeypatch.setattr("app.workers.visual_director.get_llm_provider", lambda use_mock=False, **_kw: SpyLLMProvider())
 
     ideas = ContentDirectorWorker(db_session, use_mock=True).suggest_topics(OWNER_ID, seeded_channel, count=2)
     assert len(ideas) == 2

@@ -244,7 +244,7 @@ def test_youtube_channel_analyzer_and_niche_switching(
                 is_mock=True,
             )
 
-    monkeypatch.setattr("app.youtube.analyzer.get_llm_provider", lambda use_mock=False: _AnalyzerSpyLLM())
+    monkeypatch.setattr("app.youtube.analyzer.get_llm_provider", lambda use_mock=False, **_kw: _AnalyzerSpyLLM())
     analysis = YouTubeChannelAnalyzer(db_session, use_mock=False).analyze(OWNER_ID, yt_client=fake_yt)
     assert analysis["detected_niche"] == "Declassified history & unsolved archival mysteries"
     assert analysis["analyzed_video_count"] == 2
