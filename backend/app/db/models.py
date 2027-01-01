@@ -148,11 +148,11 @@ class Production(Base):
     paused_reason: Mapped[str | None] = mapped_column(Text)
     final_video_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
-        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_final_video_asset"),
+        ForeignKey("media_assets.id", ondelete="RESTRICT", use_alter=True, name="fk_productions_final_video_asset"),
     )
     thumbnail_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
-        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_thumbnail_asset"),
+        ForeignKey("media_assets.id", ondelete="RESTRICT", use_alter=True, name="fk_productions_thumbnail_asset"),
     )
     captions_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
@@ -160,7 +160,7 @@ class Production(Base):
     )
     music_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
-        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_productions_music_asset"),
+        ForeignKey("media_assets.id", ondelete="RESTRICT", use_alter=True, name="productions_music_asset_id_fkey"),
     )
     published_youtube_id: Mapped[str | None] = mapped_column(Text)
     published_url: Mapped[str | None] = mapped_column(Text)
@@ -239,7 +239,10 @@ class ProductionScene(Base):
     visual_type: Mapped[str] = mapped_column(String(40), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
     regen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    selected_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    selected_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("media_assets.id", ondelete="SET NULL", use_alter=True, name="fk_scene_selected_asset"),
+    )
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
@@ -478,11 +481,63 @@ class ProviderPricing(Base):
     is_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     source_url: Mapped[str | None] = mapped_column(Text)
     last_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    billing_tier: Mapped[str] = mapped_column(String(32), nullable=False, default="paid_api")
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
-    __table_args__ = (UniqueConstraint("provider", "model", "operation_type", name="uq_provider_model_op"),)
+    __table_args__ = (
+        UniqueConstraint("provider", "model", "operation_type", name="uq_provider_model_op"),
+        CheckConstraint(
+            "billing_tier IN ('free_tier', 'local_free', 'paid_api', 'developer_credits')",
+            name="chk_provider_pricing_billing_tier",
+        ),
+    )
+
+
+class UsageReservation(Base):
+    __tablename__ = "usage_reservations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    idempotency_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    production_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("productions.id", ondelete="SET NULL"))
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    operation_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    credit_bucket: Mapped[str] = mapped_column(String(32), nullable=False)
+    expected_units: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False, default=Decimal("0"))
+    unit_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    reserved_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False, default=Decimal("0"))
+    actual_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="held")
+    release_reason: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("reserved_usd >= 0", name="usage_reservations_reserved_usd_check"),
+        CheckConstraint("status IN ('held', 'settled', 'released', 'expired')", name="usage_reservations_status_check"),
+        Index("idx_usage_reservations_owner_status", "owner_user_id", "status", "expires_at"),
+    )
+
+
+class ApiRateLimit(Base):
+    __tablename__ = "api_rate_limits"
+
+    bucket_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("hit_count >= 1", name="api_rate_limits_hit_count_check"),
+        Index("idx_api_rate_limits_expires", "expires_at"),
+    )
 
 
 class BudgetSettings(Base):
