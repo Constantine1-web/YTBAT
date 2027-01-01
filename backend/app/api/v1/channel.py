@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -42,11 +42,19 @@ class ChannelUpsertRequest(BaseModel):
             "pitch": 0.0,
         }
     )
-    default_duration_target_sec: int = Field(default=55, ge=15, le=900)
+    default_duration_target_sec: int = Field(default=55, ge=15, le=1800)
     default_output_format: str = Field(default="shorts_9x16", pattern="^(shorts_9x16|longform_16x9)$")
     require_storyboard_approval: bool = True
     default_contains_synthetic_media: bool = True
     default_made_for_kids: bool = False
+
+    @model_validator(mode="after")
+    def _validate_duration_matches_format(self) -> "ChannelUpsertRequest":
+        if self.default_output_format == "shorts_9x16" and self.default_duration_target_sec > 180:
+            raise ValueError("shorts_9x16 default_duration_target_sec must be between 15 and 180 seconds.")
+        if self.default_output_format == "longform_16x9" and self.default_duration_target_sec < 180:
+            raise ValueError("longform_16x9 default_duration_target_sec must be between 180 and 1800 seconds.")
+        return self
 
 
 class ChannelProfileOut(BaseModel):
