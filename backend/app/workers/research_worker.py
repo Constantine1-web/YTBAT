@@ -17,8 +17,52 @@ from app.schemas.llm_outputs import ResearchClaimsOutput
 QUERY_STOPWORDS = {
     "why", "how", "what", "when", "where", "who", "did", "does", "the", "a", "an",
     "of", "in", "on", "to", "for", "with", "about", "behind", "truth", "secret",
-    "real", "story", "explained", "actually", "really", "really", "were", "was", "is",
+    "real", "story", "explained", "actually", "really", "were", "was", "is", "are",
+    "have", "has", "had", "from", "that", "this", "they", "them", "their", "into",
+    "under", "over", "always", "never", "most", "make", "made", "used", "using",
 }
+
+
+def _topic_keywords(text: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    return {t for t in tokens if t not in QUERY_STOPWORDS}
+
+
+def filter_relevant_sources(topic: str, sources: list[dict], limit: int = 4) -> list[dict]:
+    """Rank candidate research sources by topic keyword overlap and drop tangential distractors."""
+    if not sources:
+        return []
+    t_keys = _topic_keywords(topic)
+    if not t_keys:
+        return sources[:limit]
+
+    scored: list[tuple[int, int, float, int, dict]] = []
+    for idx, src in enumerate(sources):
+        title_str = str(src.get("title") or "").lower()
+        body_str = str(src.get("summary") or "").lower()
+        title_keys = _topic_keywords(title_str)
+        body_keys = _topic_keywords(body_str)
+
+        def _matches_any(key_set: set[str], k: str) -> bool:
+            stem = k[:-1] if len(k) > 4 and k.endswith("s") else k
+            return any(cand == k or cand.startswith(stem) or k.startswith(cand[: max(4, len(cand) - 1)]) for cand in key_set)
+
+        title_matched = {k for k in t_keys if _matches_any(title_keys, k)}
+        body_matched = {k for k in t_keys if _matches_any(body_keys, k)}
+        unique_hits = len(title_matched | body_matched)
+        # Penalty for obvious tangential list/disambiguation pages
+        penalty = -2 if title_str.startswith("list of ") or "disambiguation" in title_str else 0
+        weighted_score = (len(title_matched) * 2) + len(body_matched) + penalty
+        cred = float(src.get("credibility_score") or 70.0)
+        scored.append((unique_hits, weighted_score, cred, -idx, src))
+
+    scored.sort(reverse=True)
+    # Require >=2 distinct topic keyword matches when strong matches exist so 1-word tangential
+    # articles (e.g. "Viking ship" / "Ship camouflage") don't dilute focused research.
+    strong = [row[4] for row in scored if row[0] >= 2 and row[1] >= 2]
+    if strong:
+        return strong[:limit]
+    return [row[4] for row in scored[:limit]]
 
 
 def extract_search_queries(topic: str) -> list[str]:
@@ -79,12 +123,13 @@ class ResearchWorker:
             ]
 
         queries = extract_search_queries(query) or [query]
+        fetch_limit = max(limit * 2, 6)
         results: list[dict] = []
         seen_urls: set[str] = set()
         last_exc: Exception | None = None
 
         for q in queries:
-            if len(results) >= limit:
+            if len(results) >= fetch_limit:
                 break
             try:
                 resp = httpx.get(
@@ -93,7 +138,7 @@ class ResearchWorker:
                         "action": "query",
                         "generator": "search",
                         "gsrsearch": q,
-                        "gsrlimit": limit,
+                        "gsrlimit": fetch_limit,
                         "prop": "extracts|info",
                         "inprop": "url",
                         "exintro": 1,
@@ -128,7 +173,7 @@ class ResearchWorker:
                             "credibility_score": 78.0,
                         }
                     )
-                    if len(results) >= limit:
+                    if len(results) >= fetch_limit:
                         break
             except Exception as exc:
                 last_exc = exc
@@ -144,14 +189,14 @@ class ResearchWorker:
                     if n_url and n_url not in seen_urls:
                         seen_urls.add(n_url)
                         results.append(n_item)
-                        if len(results) >= limit:
+                        if len(results) >= fetch_limit:
                             break
             except Exception:
                 pass
 
         if not results and last_exc is not None:
             raise RuntimeError(f"Source lookup failed for '{query}': {last_exc}") from last_exc
-        return results
+        return filter_relevant_sources(query, results, limit=limit)
 
     def run(self, production: Production) -> tuple[list[ResearchSource], list[FactualClaim]]:
         """Gather sources and extract verified vs speculative factual claims."""

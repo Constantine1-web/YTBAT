@@ -26,6 +26,18 @@ from app.youtube.algorithm_intel import ChannelAlgorithmAdvisor
 from app.youtube.analytics import YouTubeAnalyticsService
 
 
+KOKORO_EFFECTIVE_WPS = 2.15
+
+
+def compute_script_word_budget(target_duration_sec: int, words_per_sec: float = KOKORO_EFFECTIVE_WPS) -> tuple[int, int, int]:
+    """Return (min_words, target_words, max_words) calibrated to real TTS speaking pace incl. breath pauses."""
+    eff_wps = max(1.6, min(float(words_per_sec), KOKORO_EFFECTIVE_WPS))
+    target_words = max(32, int(round(max(15, int(target_duration_sec)) * eff_wps)))
+    min_words = max(28, int(round(target_words * 0.90)))
+    max_words = max(min_words + 6, int(round(target_words * 1.06)))
+    return min_words, target_words, max_words
+
+
 def _normalize_pronunciation_notes(raw_notes) -> dict[str, str]:
     if isinstance(raw_notes, dict):
         return {str(k).strip(): str(v).strip() for k, v in raw_notes.items() if str(k).strip()}
@@ -115,9 +127,8 @@ class ScriptwriterWorker:
 
             fmt = resolve_production_format(production)
             target_sec = int(production.target_duration_sec or fmt.default_duration_sec)
-            target_words = max(45, int(round(target_sec * fmt.words_per_sec)))
-            min_words = max(35, int(round(target_words * 0.88)))
-            max_words = int(round(target_words * 1.12))
+            effective_wps = min(float(fmt.words_per_sec), KOKORO_EFFECTIVE_WPS)
+            min_words, target_words, max_words = compute_script_word_budget(target_sec, words_per_sec=effective_wps)
 
             verified_claims = [c.claim_text for c in claims if c.verification_status == "verified"]
             disputed_claims = [c.claim_text for c in claims if c.verification_status in {"disputed", "speculation"}]
@@ -178,7 +189,7 @@ class ScriptwriterWorker:
                 f"Title: {production.title}\n"
                 f"Topic: {production.working_topic}\n"
                 f"Editorial Angle: {(idea.editorial_angle if idea and idea.editorial_angle else 'Original investigative commentary')}\n"
-                f"Target Duration: {target_sec} seconds -> STRICT WORD BUDGET: {min_words}-{max_words} total spoken words (~{fmt.words_per_sec} words/sec).\n"
+                f"Target Duration: {target_sec} seconds -> STRICT WORD BUDGET: {min_words}-{max_words} total spoken words (aim for {target_words}, ~{effective_wps:.2f} words/sec incl. pauses).\n"
                 f"Verified Claims: {json.dumps(verified_claims)}\n"
                 f"Disputed / Speculative Context (MUST attribute explicitly, never state as absolute fact): {json.dumps(disputed_claims)}\n"
                 f"Sources: {[{'title': s.title, 'url': s.url} for s in sources[:5]]}\n"
@@ -233,7 +244,7 @@ class ScriptwriterWorker:
                 {"beat": "conclusion", "text": conclusion, "est_sec": 8},
             ]
             pron_notes = _normalize_pronunciation_notes(data.get("pronunciation_notes"))
-            est_dur = float(data.get("estimated_duration_sec") or round(max(15.0, len(full_narration.split()) / 2.5), 1))
+            est_dur = float(data.get("estimated_duration_sec") or round(max(15.0, len(full_narration.split()) / effective_wps), 1))
 
             script = ScriptVersion(
                 owner_user_id=production.owner_user_id,

@@ -221,6 +221,56 @@ def compute_transition_cut_offsets(clip_durations: list[float], xfade_duration_s
     return offsets
 
 
+def pick_safe_thumbnail_timestamps(
+    duration_val: float,
+    ratios: tuple[tuple[str, float], ...] = (
+        ("frame_20pct", 0.20),
+        ("frame_50pct", 0.50),
+        ("frame_75pct", 0.75),
+    ),
+    cut_offsets: list[float] | None = None,
+    xfade_duration_sec: float = XFADE_DURATION_SEC,
+    guard_pad_sec: float = 0.55,
+) -> list[tuple[str, float]]:
+    """Pick settled candidate cover timestamps strictly outside xfade transition windows."""
+    dur = max(0.3, float(duration_val or 0.3))
+    lo_bound = min(0.6, dur * 0.1)
+    hi_bound = max(lo_bound, dur - 0.35)
+    windows = [
+        (max(0.0, float(c) - guard_pad_sec), min(dur, float(c) + float(xfade_duration_sec) + guard_pad_sec))
+        for c in (cut_offsets or [])
+    ]
+
+    def _is_safe(t: float) -> bool:
+        return all(not (w0 <= t <= w1) for w0, w1 in windows)
+
+    # Precompute midpoints of each settled scene interval as clean fallbacks
+    bounds = [0.0] + [float(c) for c in (cut_offsets or []) if 0.0 < float(c) < dur] + [dur]
+    scene_mids = [
+        round((bounds[i] + bounds[i + 1]) / 2.0, 2)
+        for i in range(len(bounds) - 1)
+        if bounds[i + 1] - bounds[i] > 0.2
+    ]
+
+    picks: list[tuple[str, float]] = []
+    for label, frac in ratios:
+        desired = max(lo_bound, min(hi_bound, dur * frac))
+        chosen = desired
+        if windows and not _is_safe(desired):
+            candidates: list[float] = []
+            for w0, w1 in windows:
+                if w0 - 0.15 >= lo_bound:
+                    candidates.append(w0 - 0.15)
+                if w1 + 0.15 <= hi_bound:
+                    candidates.append(w1 + 0.15)
+            candidates.extend(scene_mids)
+            safe_cands = [c for c in candidates if lo_bound <= c <= hi_bound and _is_safe(c)]
+            if safe_cands:
+                chosen = min(safe_cands, key=lambda c: abs(c - desired))
+        picks.append((label, round(chosen, 2)))
+    return picks
+
+
 def synthesize_transition_sfx(ffmpeg_bin: str, out_wav: Path) -> bool:
     """Synthesize a crisp, 100% copyright-free 0.38s whoosh/sub-pulse transition SFX via FFmpeg."""
     if shutil.which(ffmpeg_bin) is None:
@@ -788,14 +838,19 @@ class EditingWorker:
         duration_val: float,
         production: Production,
         work_dir: Path,
+        cut_offsets: list[float] | None = None,
+        xfade_duration_sec: float = XFADE_DURATION_SEC,
     ) -> list[tuple[str, Path]]:
-        """Extract 3 candidate scene frames (20%, 50%, 75%) plus 1 bold title-overlay cover variant."""
+        """Extract 3 settled candidate frames (avoiding xfade transition windows) plus 1 bold cover variant."""
         ffmpeg = self.settings.ffmpeg_bin
         candidates: list[tuple[str, Path]] = []
-        ratios = (("frame_20pct", 0.20), ("frame_50pct", 0.50), ("frame_75pct", 0.75))
+        picks = pick_safe_thumbnail_timestamps(
+            duration_val,
+            cut_offsets=cut_offsets,
+            xfade_duration_sec=xfade_duration_sec,
+        )
 
-        for label, frac in ratios:
-            ts = max(0.1, min(max(0.1, duration_val - 0.15), duration_val * frac))
+        for label, ts in picks:
             out_png = work_dir / f"thumb_{label}.png"
             subprocess.run(
                 [
@@ -1217,10 +1272,15 @@ class EditingWorker:
                 a_stream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "audio"), {})
                 duration_val = float(probe.get("format", {}).get("duration", 0.0))
 
-                # Extract cover thumbnails from pre-caption video_only so bold_cover_variant never collides with burned subtitles!
+                # Extract cover thumbnails from pre-caption video_only, strictly avoiding xfade transitions!
                 thumb_source = video_only if video_only.exists() else final_mp4
                 candidate_thumbs = self._extract_candidate_thumbnails(
-                    thumb_source, duration_val, production, work_dir
+                    thumb_source,
+                    duration_val,
+                    production,
+                    work_dir,
+                    cut_offsets=cut_offsets,
+                    xfade_duration_sec=xfade_dur,
                 )
 
                 # Mandatory fencing check BEFORE promoting ANY staged artifact or overwriting production pointers

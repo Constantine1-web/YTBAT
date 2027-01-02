@@ -8,6 +8,8 @@ import threading
 import time
 from uuid import UUID
 
+from sqlalchemy.exc import OperationalError
+
 from app.config import get_settings
 from app.db.session import get_session_factory, init_db_for_dev
 from app.queue.postgres_queue import PostgresJobQueue
@@ -36,15 +38,34 @@ def run_worker_loop(stop_event: threading.Event | None = None, lane: str | None 
     factory = get_session_factory()
     last_recovery = 0.0
     last_maintenance = 0.0
+    transient_failures = 0
+
+    def _sleep_backoff(exc: Exception, phase: str) -> None:
+        nonlocal transient_failures
+        transient_failures += 1
+        delay = min(15.0, float(2 ** min(transient_failures - 1, 4)))
+        logger.warning(
+            "Transient DB error during %s (%s); retrying in %.1fs (streak=%d)",
+            phase,
+            str(exc).splitlines()[0][:180],
+            delay,
+            transient_failures,
+        )
+        time.sleep(delay)
 
     while stop_event is None or not stop_event.is_set():
         now = time.monotonic()
         if now - last_recovery >= 30.0:
-            with factory() as db:
-                recovered = PostgresJobQueue(db).recover_abandoned()
-                if recovered:
-                    logger.warning("Recovered %d abandoned jobs", recovered)
-            last_recovery = now
+            try:
+                with factory() as db:
+                    recovered = PostgresJobQueue(db).recover_abandoned()
+                    if recovered:
+                        logger.warning("Recovered %d abandoned jobs", recovered)
+                last_recovery = now
+                transient_failures = 0
+            except OperationalError as exc:
+                _sleep_backoff(exc, "recover_abandoned")
+                continue
 
         if now - last_maintenance >= 300.0:
             try:
@@ -58,13 +79,21 @@ def run_worker_loop(stop_event: threading.Event | None = None, lane: str | None 
                         or tick_res.get("autopilot_pitched")
                     ):
                         logger.info("Autopilot maintenance tick summary: %s", tick_res)
+            except OperationalError as exc:
+                _sleep_backoff(exc, "maintenance_tick")
+                continue
             except Exception:
                 logger.exception("Autopilot periodic maintenance tick encountered an error")
             last_maintenance = now
 
-        with factory() as db:
-            queue = PostgresJobQueue(db)
-            job = queue.claim_next(worker_id, lease_seconds=settings.queue_lease_seconds, lane=active_lane)
+        try:
+            with factory() as db:
+                queue = PostgresJobQueue(db)
+                job = queue.claim_next(worker_id, lease_seconds=settings.queue_lease_seconds, lane=active_lane)
+            transient_failures = 0
+        except OperationalError as exc:
+            _sleep_backoff(exc, "claim_next")
+            continue
 
         if job is None:
             time.sleep(settings.queue_poll_interval_seconds)

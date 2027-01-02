@@ -172,6 +172,13 @@ class VideoGenerationWorker:
                 anim_preset = str(blueprint.get("animation_preset") or "editorial_cutout")
                 style_notes = str(blueprint.get("visual_treatment_notes") or blueprint.get("style_summary") or "")
                 ref_style = str(blueprint.get("reference_style") or "")
+                from app.providers.original_visuals import resolve_locked_palette_theme
+
+                expected_theme, *_ = resolve_locked_palette_theme(
+                    pal_colors, style_notes=style_notes, reference_style=ref_style
+                )
+                ch_niche = str(channel.niche or "") if channel else ""
+                ch_style_guide = str(channel.visual_style_guide or "") if channel else ""
 
                 res_orig = orig_gen.generate_visual_for_scene(
                     narration_segment=scene.narration_segment,
@@ -207,14 +214,27 @@ class VideoGenerationWorker:
                     narration_segment=scene.narration_segment,
                     visual_description=scene.visual_description,
                     provider_name=res_orig.provider,
+                    channel_niche=ch_niche,
+                    visual_style_guide=ch_style_guide,
+                    expected_palette_theme=expected_theme,
                     settings=self.settings,
                     use_mock=self.use_mock,
                     db=self.db,
                     owner_user_id=production.owner_user_id,
                     production_id=production.id,
                 )
-                if not self.use_mock and not alignment.get("aligned", True) and alignment.get("match_score", 100) < 55:
+                needs_heal = (
+                    not alignment.get("aligned", True)
+                    and (
+                        alignment.get("match_score", 100) < 62
+                        or not alignment.get("style_consistent", True)
+                        or bool(alignment.get("visual_defects"))
+                    )
+                )
+                if not self.use_mock and needs_heal:
                     reason_hint = str(alignment.get("reason") or "Match the exact spoken line visually.")
+                    defect_hint = ", ".join(alignment.get("visual_defects") or [])
+                    combined_hint = f"Fix alignment/style issue: {reason_hint}" + (f" (Avoid: {defect_hint})" if defect_hint else "")
                     alt_orig = orig_gen.generate_visual_for_scene(
                         narration_segment=scene.narration_segment,
                         visual_description=scene.visual_description,
@@ -227,7 +247,7 @@ class VideoGenerationWorker:
                         vox_mode=vox_mode,
                         voxel_mode=voxel_mode,
                         seed_offset=scene.regen_count + 2,
-                        corrective_hint=f"Fix alignment issue: {reason_hint}",
+                        corrective_hint=combined_hint,
                         palette_colors=pal_colors,
                         animation_preset=anim_preset,
                         style_notes=style_notes,
@@ -250,6 +270,9 @@ class VideoGenerationWorker:
                         narration_segment=scene.narration_segment,
                         visual_description=scene.visual_description,
                         provider_name=alt_orig.provider,
+                        channel_niche=ch_niche,
+                        visual_style_guide=ch_style_guide,
+                        expected_palette_theme=expected_theme,
                         settings=self.settings,
                         use_mock=self.use_mock,
                         db=self.db,
@@ -360,12 +383,16 @@ class VideoGenerationWorker:
                     mime_type=res_free.mime_type,
                     ffmpeg_bin=self.settings.ffmpeg_bin,
                 )
+                ch_niche = str(channel.niche or "") if channel else ""
+                ch_style_guide = str(channel.visual_style_guide or "") if channel else ""
                 alignment = evaluate_clip_narration_alignment(
                     image_bytes=frame_probe[0] if frame_probe else None,
                     mime_type=frame_probe[1] if frame_probe else res_free.mime_type,
                     narration_segment=scene.narration_segment,
                     visual_description=scene.visual_description,
                     provider_name=res_free.provider,
+                    channel_niche=ch_niche,
+                    visual_style_guide=ch_style_guide,
                     settings=self.settings,
                     use_mock=self.use_mock,
                     db=self.db,

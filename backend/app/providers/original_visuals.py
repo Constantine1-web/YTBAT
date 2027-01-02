@@ -35,14 +35,67 @@ HARD RULES:
 1. Output ONLY raw valid XML starting with <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920"> and ending with </svg>. No markdown fences or prose.
 2. NEVER use <script>, <image>, <foreignObject>, <iframe>, external URLs, or event handler attributes.
 3. MANDATORY 3-LAYER STRUCTURE inside <svg> (in this exact order after <defs>):
-   - <g id="layer-bg"> : Full-canvas backdrop rect + subtle grid lines / environmental atmosphere.
-   - <g id="layer-subject"> : Primary hero artwork (vehicles, buildings, maps, devices, silhouettes, bar charts, cutaways) centered inside SAFE ZONE x=90..990, y=390..1420.
-   - <g id="layer-callout"> : Foreground overlays (accent arrows, highlight circles, connecting dotted lines, minimal 1-3 word callouts/numbers in font-family="Liberation Sans, DejaVu Sans, sans-serif"). Keeps top y=0..360 and bottom y=1470..1920 completely clear!
-4. VISUAL CRAFT:
+   - <g id="layer-bg"> : Full-canvas backdrop rect + subtle grid lines / environmental atmosphere using the EXACT locked theme backdrop color given in the prompt (do NOT flip light/dark between scenes).
+   - <g id="layer-subject"> : Primary hero artwork (vehicles, buildings, maps, devices, silhouettes, bar charts, cutaways) centered inside SAFE ZONE x=110..970, y=400..1380.
+   - <g id="layer-callout"> : Foreground overlays (accent arrows, highlight circles, connecting dotted lines, minimal 1-3 word callouts/numbers in font-family="Liberation Sans, DejaVu Sans, sans-serif"). Keeps top y=0..360 and bottom y=1440..1920 completely clear!
+4. VISUAL & FACTUAL CRAFT:
    - Define 2-4 crisp <linearGradient> / <radialGradient> fills in <defs> for depth.
    - Draw 22 to 48 concrete layered vector shapes depicting the ACTUAL subject and action in the narration line, honoring the requested creator style and color palette!
+   - Use organic rounded ellipses/bezier paths for natural objects (algae, barnacles, clouds, terrain) — never crude blocky domino squares or stick shapes.
+   - NEVER invent unverified statistics, percentages, dollar figures, or fake numeric chart ticks (like "-40%", "+140%", "$10M") unless that EXACT number appears in the spoken narration or direction. Use clean qualitative labels (e.g. "LOW DRAG", "HIGH DRAG") when no sourced number is provided.
+   - Keep ALL text labels strictly inside x=110..970 with >=24px edge padding so nothing clips (no "ATERLINE" cutoffs), and NEVER draw horizontal divider lines, underlines, or accent rules through text labels or pill badges.
    - Never leave a blank empty center or use long paragraphs inside SVG text.
 """
+
+
+def _is_dark_hex(color: str) -> bool:
+    h = (color or "").strip().lstrip("#")
+    if len(h) == 6:
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            return (0.299 * r + 0.587 * g + 0.114 * b) < 128.0
+        except ValueError:
+            pass
+    return False
+
+
+def resolve_locked_palette_theme(
+    palette_colors: dict[str, str] | None = None,
+    style_notes: str = "",
+    reference_style: str = "",
+) -> tuple[str, str, str, str, str]:
+    """Return a single cohesive (theme_mode, bg_hex, ink_hex, accent_hex, sec_hex) locked across every scene."""
+    pal = palette_colors or {}
+    cue = f"{style_notes} {reference_style}".lower()
+    raw_bg = str(pal.get("bg") or "").strip()
+    raw_ink = str(pal.get("ink") or "").strip()
+    raw_bg_alt = str(pal.get("bg_alt") or "").strip()
+    raw_ink_alt = str(pal.get("ink_alt") or "").strip()
+
+    # Keep a consistent single theme per video instead of flip-flopping dark/light every odd/even scene.
+    wants_light = any(k in cue for k in ("newsprint", "warm paper", "off-white", "paper collage", "bright pastel"))
+    wants_dark = any(k in cue for k in ("dark", "noir", "investigative", "night", "cosmic", "space", "cyber"))
+
+    if wants_light and not wants_dark:
+        bg_hex = raw_bg if (raw_bg and not _is_dark_hex(raw_bg)) else (raw_bg_alt if (raw_bg_alt and not _is_dark_hex(raw_bg_alt)) else "#EFECE4")
+        ink_hex = raw_ink if (raw_ink and _is_dark_hex(raw_ink)) else "#18181B"
+        theme = "light"
+    elif wants_dark or (raw_bg and _is_dark_hex(raw_bg)):
+        bg_hex = raw_bg if (raw_bg and _is_dark_hex(raw_bg)) else (raw_bg_alt if (raw_bg_alt and _is_dark_hex(raw_bg_alt)) else "#13161E")
+        ink_hex = raw_ink if (raw_ink and not _is_dark_hex(raw_ink)) else (raw_ink_alt if (raw_ink_alt and not _is_dark_hex(raw_ink_alt)) else "#F3F1F8")
+        theme = "dark"
+    elif raw_bg:
+        bg_hex = raw_bg
+        theme = "dark" if _is_dark_hex(bg_hex) else "light"
+        ink_hex = raw_ink or ("#F3F1F8" if theme == "dark" else "#18181B")
+    else:
+        theme = "dark"
+        bg_hex = "#13161E"
+        ink_hex = "#F3F1F8"
+
+    accent_hex = str(pal.get("accent") or "#FACC15")
+    sec_hex = str(pal.get("secondary") or ("#38BDF8" if theme == "dark" else "#2563EB"))
+    return theme, bg_hex, ink_hex, accent_hex, sec_hex
 
 
 @dataclass(frozen=True)
@@ -534,22 +587,14 @@ def build_procedural_vox_svg(
     seed_offset: int = 0,
     palette_colors: dict[str, str] | None = None,
 ) -> str:
-    """Deterministic 3-layer 1080x1920 editorial SVG vector graphic adapting to researched style palettes."""
-    warm = (scene_index + seed_offset) % 2 == 0
+    """Deterministic 3-layer 1080x1920 editorial SVG vector graphic using a single locked video palette."""
     pal = palette_colors or {}
-    bg = pal.get("bg") if warm and pal.get("bg") else (pal.get("bg_alt") if (not warm and pal.get("bg_alt")) else ("#EFECE4" if warm else "#13161E"))
-    ink = pal.get("ink") if warm and pal.get("ink") else (pal.get("ink_alt") if (not warm and pal.get("ink_alt")) else ("#18181B" if warm else "#F3F1F8"))
-    bg_is_dark = bg.lstrip("#")[:2].lower() in {"00", "0a", "0b", "0c", "0d", "0e", "0f", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "1a", "1b", "1c", "1d", "1e", "1f", "20"}
-    if bg_is_dark and ink.lstrip("#")[:2].lower() in {"00", "11", "18", "1c"}:
-        ink = "#F3F1F8"
-    elif (not bg_is_dark) and ink.lstrip("#")[:2].lower() in {"f1", "f3", "f4", "f8", "fa", "ff"}:
-        ink = "#18181B"
+    theme, bg, ink, accent, secondary = resolve_locked_palette_theme(pal)
+    bg_is_dark = theme == "dark"
 
     card = "#1B1F2B" if bg_is_dark else "#FFFFFF"
     muted = "#94A3B8" if bg_is_dark else "#64748B"
     grid = "#FFFFFF" if bg_is_dark else "#18181B"
-    accent = pal.get("accent") or "#FACC15"
-    secondary = pal.get("secondary") or ("#38BDF8" if bg_is_dark else "#2563EB")
     tertiary = "#F87171" if bg_is_dark else "#DC2626"
     shadow_op = "0.42" if bg_is_dark else "0.14"
 
@@ -750,14 +795,13 @@ class GeminiVoxSVGGenerator:
         height: int = 1920,
     ) -> OriginalVisualResult:
         pal = palette_colors or {}
-        warm = (scene_index + seed_offset) % 2 == 0
-        bg_hex = (pal.get("bg") if warm else pal.get("bg_alt")) or ("#EFECE4" if warm else "#13161E")
-        ink_hex = (pal.get("ink") if warm else pal.get("ink_alt")) or ("#18181B" if warm else "#F3F1F8")
-        accent_hex = pal.get("accent") or "#FACC15"
-        sec_hex = pal.get("secondary") or "#38BDF8"
+        theme_mode, bg_hex, ink_hex, accent_hex, sec_hex = resolve_locked_palette_theme(
+            pal, style_notes=style_notes, reference_style=reference_style
+        )
         is_wide = width > height
 
         palette_note = (
+            f"LOCKED {theme_mode.upper()} THEME (keep EXACT same backdrop across every scene — do NOT switch light/dark): "
             f"Backdrop {bg_hex}, main ink/strokes {ink_hex}, primary accent {accent_hex}, secondary accent {sec_hex}."
         )
         style_directive = reference_style or style_notes or "Vox-style investigative visual journalism"
@@ -883,7 +927,8 @@ class GeminiVoxSVGGenerator:
             f"Color Palette: {palette_note}\n"
             f"Use <g id=\"layer-bg\">, <g id=\"layer-subject\">, and <g id=\"layer-callout\">.\n"
             f"{variation_note}\n{hint_note}\n"
-            f"Keep ALL primary artwork inside {safe_bounds_txt}. Return ONLY raw <svg width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">...</svg>."
+            f"Keep ALL primary artwork inside {safe_bounds_txt}. Do NOT invent unsourced percentages/numbers or draw divider lines across text. "
+            f"Return ONLY raw <svg width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">...</svg>."
         )
 
         last_err = ""

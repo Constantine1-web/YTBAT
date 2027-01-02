@@ -20,7 +20,43 @@ logger = logging.getLogger("ytbat.visual_matcher")
 class VisualAlignmentOutput(BaseModel):
     match_score: int = Field(ge=0, le=100)
     has_watermark_or_text_clutter: bool = False
+    style_consistent: bool = True
+    visual_defects: list[str] = Field(default_factory=list)
     reason: str
+
+
+def detect_visual_rubric(channel_niche: str = "", visual_style_guide: str = "") -> dict[str, str]:
+    """Return niche-tailored rubric instructions so Gemini Vision judges clips against the right aesthetic."""
+    hay = f"{channel_niche} {visual_style_guide}".lower()
+    if any(k in hay for k in ("voxel", "blocky", "minecraft", "isometric cube", "3d voxel")):
+        return {
+            "key": "voxel_3d",
+            "label": "3D Voxel Studio",
+            "guidance": "Expect stylized 3D cubic/voxel geometry matching the spoken action. Penalize flat stock photos or unrelated diagrams.",
+        }
+    if any(k in hay for k in ("vox", "editorial", "explainer", "investigative", "visual journalism", "diagram", "cutaway")):
+        return {
+            "key": "vox_editorial",
+            "label": "Vox Editorial Explainer",
+            "guidance": "Expect crisp annotated vector diagrams, maps, cutaways, or editorial graphics. Flag crude primitive placeholders (e.g. square domino blobs), clipped edge text, overlapping rules across pill badges, or unsourced fake numeric stats.",
+        }
+    if any(k in hay for k in ("science", "physics", "space", "engineering", "math", "data", "kurzgesagt", "biology")):
+        return {
+            "key": "science_data",
+            "label": "Science & Data Explainer",
+            "guidance": "Expect accurate visual metaphors/schematics matching the concept spoken. Penalize misleading labels, clipped text, or invented percentages.",
+        }
+    if any(k in hay for k in ("documentary", "history", "true crime", "biography", "mystery", "geopolit", "archive")):
+        return {
+            "key": "documentary",
+            "label": "Documentary & Archive",
+            "guidance": "Expect period-accurate, atmospheric visuals matching the spoken timeline. Penalize off-era imagery, watermarks, or distracting UI clutter.",
+        }
+    return {
+        "key": "general",
+        "label": "Creator Standard",
+        "guidance": "Expect clear, engaging visual relevance with clean edges, legible labels, and zero watermarks.",
+    }
 
 
 def extract_keyframe_bytes(
@@ -94,18 +130,25 @@ def evaluate_clip_narration_alignment(
     narration_segment: str,
     visual_description: str = "",
     provider_name: str = "",
+    channel_niche: str = "",
+    visual_style_guide: str = "",
+    expected_palette_theme: str = "",
     settings: Settings | None = None,
     use_mock: bool = False,
     db: Any = None,
     owner_user_id: Any = None,
     production_id: Any = None,
 ) -> dict[str, Any]:
-    """Use free-tier Gemini Vision to score whether a visual frame actually fits the narration spoken over it."""
+    """Use free-tier Gemini Vision to score niche fit, palette consistency, layout defects & narration alignment."""
+    rubric = detect_visual_rubric(channel_niche, visual_style_guide)
     if provider_name == "ffmpeg_editorial":
         return {
             "match_score": 45,
             "aligned": False,
             "has_watermark_or_text_clutter": False,
+            "style_consistent": False,
+            "visual_defects": ["fallback_text_card"],
+            "niche_rubric": rubric["key"],
             "reason": "Fallback text card used instead of photographic/video footage; swap for real B-roll.",
             "model_used": "deterministic_fallback_check",
         }
@@ -115,6 +158,9 @@ def evaluate_clip_narration_alignment(
             "match_score": 88,
             "aligned": True,
             "has_watermark_or_text_clutter": False,
+            "style_consistent": True,
+            "visual_defects": [],
+            "niche_rubric": rubric["key"],
             "reason": "Mock visual alignment check passed.",
             "model_used": "mock_vision",
         }
@@ -162,12 +208,21 @@ def evaluate_clip_narration_alignment(
         record_ledger=True,
     )
 
+    theme_line = (
+        f"Expected consistent backdrop theme across the video: {expected_palette_theme.upper()} (flag style_consistent=false if it blatantly flips to the opposite background polarity).\n"
+        if expected_palette_theme in {"dark", "light"}
+        else ""
+    )
     prompt = (
-        f"You are inspecting ONE frame selected for a YouTube Short.\n"
+        f"You are inspecting ONE frame selected for a YouTube Short in the niche rubric '{rubric['label']}'.\n"
+        f"Rubric guidance: {rubric['guidance']}\n"
+        f"{theme_line}"
         f"Narrator says during this scene: \"{narration_segment[:260]}\"\n"
         f"Intended scene description: \"{visual_description[:220]}\"\n\n"
-        "Score 0-100 how accurately this visual fits the narration (or provides relevant B-roll atmosphere) AND check for intrusive stock watermarks/heavy unreadable baked text.\n"
-        "Scoring rubric: 80-100 clear visual match; 60-79 acceptable thematic B-roll; 0-59 unrelated/off-topic/watermarked."
+        "Score 0-100 how accurately this visual fits the narration AND inspect for:\n"
+        "- Intrusive stock watermarks or heavy unreadable baked text (`has_watermark_or_text_clutter`)\n"
+        "- Clipped edge labels (e.g. cut-off words), horizontal lines cutting across text pills, ugly crude shapes, or wrong dark/light theme (`visual_defects` list + `style_consistent`).\n"
+        "Scoring rubric: 80-100 clear visual & style match; 60-79 acceptable thematic match with minor flaws; 0-59 unrelated, off-topic, severely defective, or watermarked."
     )
 
     candidate_models = [cfg.gemini_text_model] + [
@@ -206,11 +261,17 @@ def evaluate_clip_narration_alignment(
             if parsed and "match_score" in parsed:
                 score = max(0, min(100, int(parsed["match_score"])))
                 clutter = bool(parsed.get("has_watermark_or_text_clutter", False))
-                aligned = score >= 60 and not clutter
+                style_ok = bool(parsed.get("style_consistent", True))
+                raw_defects = parsed.get("visual_defects")
+                defects = [str(d).strip()[:80] for d in raw_defects if str(d).strip()][:5] if isinstance(raw_defects, list) else []
+                aligned = score >= 60 and not clutter and style_ok
                 return {
                     "match_score": score,
                     "aligned": aligned,
                     "has_watermark_or_text_clutter": clutter,
+                    "style_consistent": style_ok,
+                    "visual_defects": defects,
+                    "niche_rubric": rubric["key"],
                     "reason": str(parsed.get("reason") or "Evaluated by Gemini Vision.").strip()[:280],
                     "model_used": model_id,
                 }
